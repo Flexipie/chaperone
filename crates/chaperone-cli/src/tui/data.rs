@@ -1,7 +1,7 @@
 //! What the screen shows, read as the commands read it, and the writes it
 //! asks for.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
@@ -16,15 +16,16 @@ use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, Refusal};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::queue::{Level, QueueAdd, SourceText};
 use chaperone_core::work::LaneStory;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use crate::cli::ActorArgs;
+use crate::cli::{ActorArgs, BotArgs, BotsCmd};
 use crate::inbox::PrStates;
-use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
+use crate::machines::{INBOX, LANES, Machines, QUEUE, View, unread};
 use crate::merge::typed_from;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue::{Others, issue_text};
-use crate::{checks, inbox, issues, lanes, merge, orchestrate, plans, work};
+use crate::{bots, checks, inbox, issues, lanes, merge, orchestrate, plans, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
@@ -36,6 +37,7 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 /// The repos asked of GitHub, last pushed first; its largest page.
 pub const REPOS: usize = 100;
+const BOTS_FILE: &str = "bots.toml";
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -238,6 +240,9 @@ pub enum Read {
     KeptPlans,
     /// What `lanes --merge-queue` says, each repo with the time (`at`) of its reading.
     MergeQueues,
+    /// What `bots list` says, asking the other machines when true, else as last kept; and after
+    /// how many actions on a bot it was asked.
+    Bots(bool, usize),
 }
 
 impl Read {
@@ -293,6 +298,7 @@ impl Read {
                 }
                 Ok(vec![json!({ "rows": rows, "repos": repos })])
             }
+            Read::Bots(live, _) => Ok(vec![read_bots(db, machines, *live)]),
             Read::Plans(_) | Read::KeptPlans => {
                 let max_age = match self {
                     Read::Plans(max_age) => Some(*max_age),
@@ -315,6 +321,40 @@ impl Read {
             }
         }
     }
+}
+
+/// The bots, each with the time (`at`) of its reading; what was `unread` and why, by machine; and
+/// whether the setting is made (`set`).
+fn read_bots(db: &Path, machines: &Machines, live: bool) -> Value {
+    let (list, mut meta) = (BotsCmd::List { live }, Meta::default());
+    let read = Ledger::open(db).map_err(CliError::from);
+    let read = read.and_then(|l| bots::run(&l, db, machines, None, list, &[], &mut meta));
+    let fresh = meta.source_freshness.unwrap_or_default();
+    let (mut rows, mut why) = (Vec::new(), BTreeMap::new());
+    match read {
+        Ok(Outcome::Page(page)) => rows = page.items,
+        Ok(_) => {}
+        Err(e) => drop(why.insert(&*machines.machine, ErrorBody::from_cli(&e).message)),
+    }
+    if let Some(own) = fresh["machines"][&machines.machine]["error"].as_str() {
+        why.insert(&machines.machine, own.into());
+    }
+    for view in ["machines", "queue", "lanes"] {
+        for (name, read) in fresh[view].as_object().into_iter().flatten() {
+            if let (false, Some(not)) = (why.contains_key(&**name), unread(read)) {
+                why.insert(name, not);
+            }
+        }
+    }
+    if let Some(not) = fresh["github"]["error"].as_str() {
+        why.insert("GitHub", not.into());
+    }
+    for row in &mut rows {
+        row["at"] = json!(now() - row["age_secs"].as_u64().unwrap_or(0));
+    }
+    // A machine whose command fails names the file in its error; one without the file names none.
+    let set = db.with_file_name(BOTS_FILE).exists() || why.values().any(|w| w.contains(BOTS_FILE));
+    json!({ "rows": rows, "unread": why, "set": set })
 }
 
 /// Identity taken when the UI opens; `replaced` compares against it.
@@ -419,6 +459,12 @@ pub enum Job {
     /// Lanes at once, by machine and repo; no repo is the whole machine.
     Limit(Vec<(Option<String>, Option<String>, u32)>),
     Level(Vec<(Option<String>, String, Level)>),
+    /// `run`, `pause` or `resume` a bot.
+    Bot {
+        machine: Option<String>,
+        act: &'static str,
+        id: String,
+    },
 }
 
 impl Job {
@@ -482,7 +528,17 @@ impl Job {
                     }
                     None => {
                         let by = by.as_deref();
-                        let out = merge::merge(&ledger, db, work, Some(head), None, by, &actor);
+                        let out = merge::merge(
+                            &ledger,
+                            db,
+                            work,
+                            Some(head),
+                            None,
+                            by,
+                            &actor,
+                            &|_| (),
+                            None,
+                        );
                         (one(out.map_err(said)?), String::new())
                     }
                 };
@@ -490,6 +546,11 @@ impl Job {
                     Some(sha) => format!("Merged {} as {}{on}", str(&out, "pr"), short(sha)),
                     None => format!("{} is in GitHub's merge queue", str(&out, "pr")),
                 };
+                let warnings = out["warnings"].as_array().into_iter().flatten();
+                let mut warnings = warnings.filter_map(Value::as_str);
+                if let Some(why) = warnings.find_map(|w| w.strip_prefix("fits: ")) {
+                    said += &format!(", {why}");
+                }
                 if let Some(why) = out["tell_error"].as_str() {
                     said += &format!(", but the lane was not told: {why}");
                 }
@@ -726,6 +787,25 @@ impl Job {
                 }
                 Ok(told.join(". "))
             }
+            Job::Bot { machine, act, id } => {
+                let ledger = open("bots")?;
+                let machines = Machines::load(db).map_err(said)?;
+                let who = who()?;
+                let there = as_actor(vec!["bots", act, &id], "--agent", &who);
+                let bot = BotArgs {
+                    id: id.clone(),
+                    actor: owner.clone(),
+                };
+                let (cmd, done) = match act {
+                    "run" => (BotsCmd::Run(bot), "Started"),
+                    "pause" => (BotsCmd::Pause(bot), "Paused"),
+                    _ => (BotsCmd::Resume(bot), "Resumed"),
+                };
+                let (on, meta) = (machine.as_deref(), &mut Meta::default());
+                bots::run(&ledger, db, &machines, on, cmd, &there, meta).map_err(said)?;
+                let on = on.map_or(String::new(), |m| format!(" on {m}"));
+                Ok(format!("{done} {id}{on}"))
+            }
         }
     }
 }
@@ -952,6 +1032,35 @@ pub fn age(at: &str) -> String {
         s if s < 2 * 86400 => format!("{}h", s / 3600),
         s => format!("{}d", s / 86400),
     }
+}
+
+/// How long a lane has run, `8h30`, in at most 5 characters: until `end`, or now.
+pub fn lasted(start: &str, end: Option<&str>) -> String {
+    let end = end.map_or(Some(now() as i64), epoch);
+    let Some(ran) = end.zip(epoch(start)).map(|(end, start)| end - start) else {
+        return "-".into();
+    };
+    match ran.max(0) / 60 {
+        m if m < 60 => format!("{m}m"),
+        m if m < 48 * 60 => format!("{}h{:02}", m / 60, m % 60),
+        m if m < 10 * 1440 => format!("{}d{}h", m / 1440, m % 1440 / 60),
+        m => format!("{}d", m / 1440),
+    }
+}
+
+/// `at` in local time: `09:12`, or `24 Dec 09:12` when that is not today.
+pub fn local(at: &str) -> String {
+    thread_local!(static CLOCK: Option<Connection> = Connection::open_in_memory().ok());
+    let sql = "SELECT iif(date(at) = date('now', 'localtime'), '', strftime('%d ', at)
+        || substr('JanFebMarAprMayJunJulAugSepOctNovDec', 3 * strftime('%m', at) - 2, 3) || ' ')
+        || strftime('%H:%M', at) FROM (SELECT datetime(?1, 'localtime') AS at)";
+    let read = |c: &Connection| {
+        let mut read = c.prepare_cached(sql).ok()?;
+        read.query_row([at], |r| r.get(0)).ok()
+    };
+    CLOCK
+        .with(|c| c.as_ref().and_then(read))
+        .unwrap_or("-".into())
 }
 
 /// The seconds since 1970 of `YYYY-MM-DDTHH:MM:SS...`, by Howard Hinnant's

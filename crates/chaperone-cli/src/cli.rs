@@ -1695,6 +1695,17 @@ pub enum QueueCmd {
         /// lane starts and its reviewers read it on a machine without daisy
         #[arg(long)]
         source_text_stdin: bool,
+        /// Why the work exists, in one to three plain sentences on one line: what happened or who
+        /// asked, and what goes wrong without it. The merge page and the review start with it
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
+        /// When that happened or was asked
+        #[arg(long, value_name = "TEXT", requires = "reason")]
+        when: Option<String>,
+        /// Where it is written down: the message, the error, the lane or the measurement
+        /// (default: the issue)
+        #[arg(long, value_name = "URL", requires = "reason")]
+        link: Option<String>,
         /// The CLI that runs the lane, not you: see --actor-agent
         #[arg(long, value_parser = PossibleValuesParser::new(AGENTS))]
         agent: Option<String>,
@@ -2065,61 +2076,36 @@ pub enum EvidenceCmd {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use clap::Command;
     use clap::error::ErrorKind;
 
-    fn names(block: &str, path: &str) -> bool {
-        block.contains(&format!("`{path}`")) || block.contains(&format!("`{path} "))
-    }
-
-    fn missing(c: &Command, path: &str, blocks: &[String], out: &mut Vec<String>) {
-        let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
-        let named = |b: &str, v: &str| {
-            b.match_indices(v)
-                .any(|(i, _)| !b[..i].ends_with(word) && !b[i + v.len()..].starts_with(word))
-        };
-        for a in c.get_arguments().filter(|a| a.get_action().takes_values()) {
-            for v in a.get_possible_values() {
-                let v = v.get_name();
-                if !blocks
-                    .iter()
-                    .any(|b| (path.is_empty() || names(b, path)) && named(b, v))
-                {
-                    out.push(format!("{path} --{}: {v}", a.get_id()));
-                }
-            }
-        }
+    fn leaves(c: &Command, path: &str, out: &mut Vec<String>) {
         for s in c.get_subcommands() {
             let p = format!("{path} {}", s.get_name()).trim_start().to_string();
-            if !blocks.iter().any(|b| names(b, &p)) {
-                out.push(p.clone());
+            if s.has_subcommands() {
+                leaves(s, &p, out);
+            } else {
+                out.push(p);
             }
-            missing(s, &p, blocks, out);
         }
     }
 
-    fn lacking(blocks: &[String]) -> Vec<String> {
-        let mut table = false;
-        let mut calls = Vec::new();
-        for b in blocks {
-            table = b.starts_with("| Command | Argv") || table && b.starts_with('|');
-            let first = b.split('|').nth(1).filter(|_| table).unwrap_or_default();
-            calls.extend(first.split('`').skip(1).step_by(2));
-            let spans = b.split('`').skip(1).step_by(2);
-            calls.extend(spans.filter_map(|s| s.trim_start().strip_prefix("chaperone ")));
-        }
-        calls.retain(|call| {
-            let argv = std::iter::once("chaperone").chain(call.split_whitespace());
-            super::command().try_get_matches_from(argv).is_err_and(|e| {
-                matches!(
-                    e.kind(),
-                    ErrorKind::InvalidSubcommand | ErrorKind::UnknownArgument
-                )
+    fn lacking(doc: &str) -> Vec<&str> {
+        let spans = doc.split('`').skip(1).step_by(2);
+        let calls = spans.filter_map(|s| s.trim_start().strip_prefix("chaperone "));
+        calls
+            .filter(|call| {
+                let argv = std::iter::once("chaperone").chain(call.split_whitespace());
+                super::command().try_get_matches_from(argv).is_err_and(|e| {
+                    matches!(
+                        e.kind(),
+                        ErrorKind::InvalidSubcommand | ErrorKind::UnknownArgument
+                    )
+                })
             })
-        });
-        calls.into_iter().map(String::from).collect()
+            .collect()
     }
 
     fn owners_without_words(c: &Command, path: &str, out: &mut Vec<String>) {
@@ -2143,31 +2129,26 @@ mod tests {
     }
 
     #[test]
-    fn cli_contract_names_every_command_and_value() {
-        let path = PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/cli-contract.md"
-        ));
-        let doc = std::fs::read_to_string(&path).unwrap();
-        let mut blocks = vec![String::new()];
-        for line in doc.lines() {
-            if line.trim().is_empty() || line.starts_with('|') {
-                blocks.push(String::new());
-            }
-            blocks.last_mut().unwrap().push_str(line);
-            blocks.last_mut().unwrap().push('\n');
+    fn cli_contract_has_one_paragraph_per_command() {
+        let docs = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs"));
+        let groups = std::fs::read_dir(docs.join("cli-contract")).unwrap();
+        let mut text = String::new();
+        for file in groups {
+            text += &std::fs::read_to_string(file.unwrap().path()).unwrap();
+            text += "\n";
         }
-        let mut out = Vec::new();
-        missing(&super::command(), "", &blocks, &mut out);
-        assert!(out.is_empty(), "the doc does not name: {out:#?}");
-        let gone = lacking(&blocks);
-        assert!(gone.is_empty(), "the binary lacks: {gone:#?}");
-        let sample = [
-            "`chaperone jobs get 1` and `chaperone work get --nope`",
-            "| Command | Argv |",
-            "| `queue off` | |",
-        ];
-        let gone = lacking(&sample.map(String::from));
-        assert_eq!(gone, ["jobs get 1", "work get --nope", "queue off"]);
+        let entry = |p: &str| Some(p.trim_start().strip_prefix('`')?.split_once("`:")?.0.into());
+        let names: Vec<String> = text.split("\n\n").filter_map(entry).collect();
+        let mut ours = Vec::new();
+        leaves(&super::command(), "", &mut ours);
+        let count = |all: &[String], c: &String| all.iter().filter(|a| *a == c).count();
+        let off = |c: &String| count(&names, c) != 1 || count(&ours, c) != 1;
+        let off: Vec<_> = names.iter().chain(&ours).filter(|c| off(c)).collect();
+        assert!(off.is_empty(), "no command, or not one paragraph: {off:?}");
+
+        text += &std::fs::read_to_string(docs.join("cli-contract.md")).unwrap();
+        assert_eq!(lacking(&text), [""; 0], "the binary lacks these");
+        let sample = "`chaperone jobs get 1` and `chaperone work get --nope`";
+        assert_eq!(lacking(sample), ["jobs get 1", "work get --nope"]);
     }
 }

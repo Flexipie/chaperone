@@ -10,6 +10,7 @@ use chaperone_core::queue::{
     Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, SourceText, Stop, Told,
 };
 use chaperone_core::stats::Cohort;
+use chaperone_core::why::Cause;
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{actor, assert_consistent};
 use serde_json::json;
@@ -1466,6 +1467,7 @@ fn add_text(ledger: &Ledger, title: &str, body: &str) -> Result<(), Refusal> {
         source_text: Some(SourceText {
             title: title.into(),
             body: Some(body.into()),
+            url: None,
         }),
         ..QueueAdd::default()
     };
@@ -1490,6 +1492,56 @@ fn an_item_keeps_the_title_and_text_it_was_queued_with_last() {
 
     let blank = add_text(&ledger, " \n", "b").unwrap_err();
     assert!(blank.to_string().contains("blank"), "{blank}");
+}
+
+#[test]
+fn a_reason_that_is_not_one_line_queues_nothing() {
+    let (_dir, _, ledger) = ledger();
+    let good = || Cause {
+        why: "w".into(),
+        ..Cause::default()
+    };
+    let two = Some("a\nb".to_string());
+    let bad = [
+        (
+            "--reason",
+            Cause {
+                why: " ".into(),
+                ..good()
+            },
+        ),
+        (
+            "--reason",
+            Cause {
+                why: "w".repeat(501),
+                ..good()
+            },
+        ),
+        (
+            "--when",
+            Cause {
+                when: two.clone(),
+                ..good()
+            },
+        ),
+        (
+            "--link",
+            Cause {
+                link: two,
+                ..good()
+            },
+        ),
+    ];
+    for (flag, cause) in bad {
+        let add = QueueAdd {
+            key: "o/r#1".into(),
+            cause: Some(cause),
+            ..QueueAdd::default()
+        };
+        let refused = ledger.queue_add(&actor("q"), &add, false).unwrap();
+        assert!(refused.unwrap_err().to_string().contains(flag));
+    }
+    assert!(ledger.queue().unwrap().items.is_empty());
 }
 
 #[test]

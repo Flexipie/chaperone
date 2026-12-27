@@ -26,8 +26,8 @@ pub const UNNAMED: &str = "local";
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// `answer` prompts the lane through herdr before it returns.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Longer than the gh and herdr calls of one `merge` may take together.
-const MERGE_TIMEOUT: Duration = Duration::from_secs(240);
+/// Longer than a `merge` that waits for a slot and then builds the PR with its base.
+const MERGE_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 /// Longer than herdr may take to open an orchestrator's session, or to close it once opened.
 const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
@@ -78,6 +78,12 @@ pub const LANES: View = ("lanes", &["lanes"]);
 pub const QUEUE: View = ("queue", &["queue", "list"]);
 pub const BOTS: View = ("bots", &["bots", "list"]);
 pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
+
+/// The `machine` of a check that runs here.
+pub fn ran_on(db: &Path) -> Result<Value, CliError> {
+    let name = Machines::load(db)?.machine;
+    Ok(json!({"name": name, "system": std::env::consts::OS}))
+}
 
 /// Every other machine's rows, being read.
 pub struct Asked(Vec<(String, JoinHandle<Read>)>);
@@ -361,8 +367,15 @@ impl Remote {
 
     /// The text goes on stdin: any user of that machine can read a process's arguments.
     pub fn queue_add(&self, args: &[String], text: Option<&SourceText>) -> Result<Value, CliError> {
+        let old = |e| {
+            self.too_old(
+                e,
+                "'--reason'",
+                "why the work exists, and nothing was queued",
+            )
+        };
         let Some(text) = text else {
-            return self.full_send(args);
+            return self.full_send(args).map_err(old);
         };
         let mut args = args.to_vec();
         let at = args.iter().position(|a| a == "add").map_or(0, |at| at + 1);
@@ -371,7 +384,7 @@ impl Remote {
         let added = self.call_fed(&args, None, Some(input.as_bytes()), WRITE_TIMEOUT, "");
         added.map_err(|e| {
             let what = "the issue's title and text, and nothing was queued";
-            self.too_old(self.no_full_send(e), STDIN_FLAG, what)
+            old(self.too_old(self.no_full_send(e), STDIN_FLAG, what))
         })
     }
 
@@ -491,7 +504,8 @@ impl Remote {
             }
         }
         let mut cmd = Command::new("ssh");
-        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
+        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"])
+            .args(["-o", "ServerAliveInterval=30", "--"])
             .arg(&self.ssh)
             .arg(format!("env {env} chaperone {}", quoted.join(" ")));
         let out = child::run_fed(&mut cmd, input, Instant::now() + limit, ANSWER_CAP);

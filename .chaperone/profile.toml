@@ -28,7 +28,7 @@ test_bar = "Only tests that would fail on a real bug; none that restate the code
 # Files that are code even under docs or in Markdown: prompts and skills are
 # pipeline behaviour, and the CLI contract and event schema are the interface.
 [diff]
-code = ["pipelines/**", "plugin/**", "docs/cli-contract.md", "docs/events.md"]
+code = ["pipelines/**", "plugin/**", "docs/cli-contract.md", "docs/cli-contract/**", "docs/events.md"]
 
 # Companion rules: `check run diff` refuses a commit that changes a file
 # `when` names and none `needs` names, unless a lane commit has the trailer
@@ -36,7 +36,7 @@ code = ["pipelines/**", "plugin/**", "docs/cli-contract.md", "docs/events.md"]
 [[companions]]
 name = "cli-contract"
 when = ["crates/chaperone-cli/src/cli.rs"]
-needs = ["docs/cli-contract.md"]
+needs = ["docs/cli-contract.md", "docs/cli-contract/**"]
 
 # The case catalogue: the states and inputs the bugs that escaped merged lanes came from.
 # `check run plan` asks every plan which of them apply and are missing from its cases.
@@ -110,6 +110,7 @@ low = [
   "docs/decisions/**",
   "docs/perf/**",
   "docs/*.md",
+  "docs/cli-contract/**",
   "crates/*/tests/**",
   "evals/**",
   "spikes/**",

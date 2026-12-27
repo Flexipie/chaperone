@@ -1,4 +1,5 @@
 use chaperone_core::queue::Level;
+use chaperone_core::usage::new_cached_total;
 use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -12,14 +13,18 @@ use super::app::{
     Act, App, Dialog, Issue, KEYS, Key, New, PANES, Pane, Step, TABS, Tab, lane_id, needs_owner,
     repo_name,
 };
-use super::data::{REPOS, age, checks_itself, count, now, short, str, until, with_key, works};
+use super::data::{
+    REPOS, age, checks_itself, count, lasted, local, now, short, str, until, with_key, works,
+};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
-use crate::lane::symbol;
+use crate::lane::{COUNTED, spent, started, symbol};
 use crate::lanes::MERGING;
 use crate::orchestrate::ago;
 
 const WIDE: u16 = 120;
+/// A `lanes` row's new tokens, those read from cache and the total.
+const TOKENS: [&str; 3] = ["tokens", "cache_read_tokens", "total_tokens"];
 /// Home's panels go in two columns from this width.
 const PANELS: u16 = 140;
 /// The room of `? all` in the footer, which is never left out.
@@ -88,7 +93,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ..area
     };
     let mut cursor = None;
-    if app.filtered() && app.page.is_none() && app.tab != Tab::Usage {
+    let filters = !matches!(app.tab, Tab::Usage | Tab::Bots);
+    if app.filtered() && app.page.is_none() && filters {
         cursor = ui.filter(app, row(2));
         body.y += 1;
         body.height = body.height.saturating_sub(1);
@@ -105,6 +111,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ui.middle(body, &text);
     } else if app.page.is_some() {
         page_top = ui.page(app, body);
+    } else if app.bot.is_some() {
+        page_top = ui.bot(app, body);
     } else {
         let at = app.tab as usize;
         top[at] = match app.tab {
@@ -114,6 +122,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Tab::Queue => ui.queue(app, body),
             Tab::Usage => ui.usage(app, body),
             Tab::Merges => ui.merges(app, body),
+            Tab::Bots => ui.bots(app, body),
         };
     }
     ui.rule(row(last.saturating_sub(1)));
@@ -189,10 +198,14 @@ impl Ui<'_> {
             (Tab::Queue, "Queue"),
             (Tab::Usage, "Usage"),
             (Tab::Merges, "Merges"),
+            (Tab::Bots, "Bots"),
         ];
         for (tab, name) in tabs {
             let on = app.tab == tab;
             if tab == Tab::Merges && !on && !app.has_merge_queue() {
+                continue;
+            }
+            if !on && !app.knows(Act::Show(tab)) {
                 continue;
             }
             let n = app.count(tab);
@@ -276,12 +289,17 @@ impl Ui<'_> {
         let rest = offered(app, false).filter(|_| !of_row);
         for key in self.row_keys.clone().into_iter().chain(rest) {
             let short = match key.act {
-                Act::Back if app.page.is_none() => "clear",
+                Act::Back if app.page.is_none() && app.bot.is_none() => "clear",
                 Act::Open => match app.opens() {
                     Some(Tab::Inbox) => "open the inbox",
                     Some(Tab::Lanes) => "open the lanes",
                     Some(Tab::Queue) => "open the queue",
                     Some(Tab::Usage) => "open usage",
+                    Some(Tab::Bots) => "open the bots",
+                    _ => key.short,
+                },
+                Act::Pause if app.tab == Tab::Bots => match app.bot_at() {
+                    Some(bot) if bot["paused"] == true => "resume",
                     _ => key.short,
                 },
                 Act::Pause if app.is_paused(&app.paused_machine()) => "resume",
@@ -428,9 +446,9 @@ impl Ui<'_> {
                 ..row
             };
             if n + 1 == room && lines.len() > room {
-                let rest = match app.at() {
-                    Some(_) => "↵ shows the rest",
-                    None => "…",
+                let rest = match app.at().is_some() || app.tab == Tab::Bots {
+                    true => "↵ shows the rest",
+                    false => "…",
                 };
                 self.line(row, vec![rest.into()]);
             } else {
@@ -698,6 +716,16 @@ impl Ui<'_> {
         ];
         let runs: Vec<&str> = runs.into_iter().filter(|r| !r.is_empty()).collect();
         out.field("Runs on", &runs.join(", "));
+        if let Some(at) = lane["started_at"].as_str() {
+            out.field(
+                "Started",
+                &format!("{}, running {}", local(at), lasted(at, None)),
+            );
+        }
+        let tokens = TOKENS.map(|k| lane[k].as_i64());
+        if tokens[0].is_some() {
+            out.field("Tokens", &spent(tokens, count));
+        }
         let handoff = &lane["handoff"]["handoff"];
         out.field("Goal", str(&handoff["brief"], "goal"));
         out.field("Handed off", &handed_off(lane));
@@ -724,17 +752,32 @@ impl Ui<'_> {
         let key = widest(4, 12, &|r| lane_key(r).to_string());
         let name_w = match area.width {
             160.. => 24,
-            WIDE.. => 18,
+            WIDE.. => 14,
             _ => 7,
         };
-        let (model_w, account) = (
+        let (model_w, account_w) = (
             widest(5, name_w.max(10), &model),
             widest(8, name_w.max(8), &|r| str(r, "account").into()),
         );
         let machine = widest(7, name_w, &|r| app.machine_of(r).to_string());
-        let (step_w, age_w, tokens) = (8 + gap, 4 + gap, 6);
-        let fixed = key + step_w + age_w + model_w + account + machine + tokens + 2;
-        let free = (usize::from(area.width).saturating_sub(fixed + 3)).max(4);
+        let (step_w, age_w, run_w, new_w) = (8 + gap, 4 + gap, 5 + gap, 7 + gap);
+        let started = |r: &Value| r["started_at"].as_str().map_or("-".into(), local);
+        let fixed = 3 + key + step_w + age_w + run_w + model_w + machine + new_w;
+        let mut free = usize::from(area.width).saturating_sub(fixed);
+        // What a title had at 80 columns before RUN, TOTAL and STARTED came (#800).
+        let least = (36 + 2 * gap).saturating_sub(key + model_w.min(10 + gap));
+        let wide = area.width >= WIDE;
+        let mut room = true;
+        let mut extra = |width: usize, always: bool| {
+            room = always || (room && free >= least + width);
+            let width = if room { width } else { 0 };
+            free = free.saturating_sub(width);
+            width
+        };
+        let total_w = extra(7 + gap, wide);
+        let started_w = extra(widest(7, 12, &started), wide);
+        let account_w = extra(account_w, false);
+        let free = free.max(4);
         let waiting = |r: &Value| app.waiting(lane_id(r)?);
         let any_waits = rows.iter().any(|r| !waits_for(r, waiting(r)).is_empty());
         let title = if free > 40 && any_waits {
@@ -744,17 +787,20 @@ impl Ui<'_> {
         } else {
             free
         };
-        let columns = |lane: [&str; 9], most: usize| {
+        let columns = |lane: [&str; 12], most: usize| {
             let widths = [
                 (key, 1),
                 (title, most),
                 (free - title, most),
                 (step_w, 1),
                 (age_w, 1),
+                (started_w, 1),
+                (run_w, 1),
                 (model_w, 1),
-                (account, 1),
+                (account_w, 1),
                 (machine, 1),
-                (tokens + gap, 1),
+                (new_w, 1),
+                (total_w, 1),
             ];
             let cells: Vec<_> = (lane.iter().zip(widths))
                 .map(|(text, (width, most))| (*text, width, most))
@@ -767,10 +813,13 @@ impl Ui<'_> {
             "WAITS FOR",
             "STEP",
             "LAST",
+            "STARTED",
+            "RUN",
             "MODEL",
             "ACCOUNT",
             "MACHINE",
-            "TOKENS",
+            "NEW TOK",
+            "  TOTAL",
         ];
         let mut head = vec![Span::raw("   ")];
         let named = columns(names, 1).into_iter().flatten();
@@ -803,7 +852,8 @@ impl Ui<'_> {
             } else {
                 String::new()
             };
-            let tokens = row["tokens"].as_i64().map_or("-".into(), count);
+            // An older chaperone on another machine sends `tokens` alone.
+            let tokens = |k: &str| row[k].as_i64().map_or("-".into(), count);
             let columns = columns(
                 [
                     lane_key(row),
@@ -811,10 +861,13 @@ impl Ui<'_> {
                     &waits,
                     &step(row),
                     &age(str(row, "last_activity_at")),
+                    &started(row),
+                    &lasted(str(row, "started_at"), None),
                     &or(&model(row)),
                     &or(str(row, "account")),
                     app.machine_of(row),
-                    &format!("{tokens:>6}"),
+                    &format!("{:>7}", tokens("tokens")),
+                    &format!("{:>7}", tokens("total_tokens")),
                 ],
                 most,
             );
@@ -1172,21 +1225,7 @@ impl Ui<'_> {
             let text = format!("{repo}: {none}{}", merge_queue_read(read));
             above.point(mark, &text, Style::new());
         }
-        let most = usize::from(area.height) / 2;
-        if above.0.len() > most {
-            above.0.truncate(most.saturating_sub(1));
-            above.0.push(Line::from("  …"));
-        }
-        for (line, row) in above.0.iter().zip(area.rows()) {
-            self.line(row, [vec![" ".into()], line.spans.clone()].concat());
-        }
-        let used = above.0.len() as u16 + u16::from(!above.0.is_empty());
-        let mut list = Rect {
-            y: area.y + used,
-            height: area.height.saturating_sub(used),
-            ..area
-        }
-        .intersection(area);
+        let mut list = self.above(area, above);
         let rows = app.rows(Tab::Merges);
         if rows.is_empty() {
             let none = "No merge queue in the repos of these lanes";
@@ -1274,6 +1313,114 @@ impl Ui<'_> {
             let columns = columns.into_iter().map(bold).collect();
             (Span::styled("*", BOLD.fg(ACCENT)), columns)
         })
+    }
+
+    /// Shows `lines` over a list, and returns the room left for it.
+    fn above(&mut self, area: Rect, Prose(mut lines, _): Prose) -> Rect {
+        let most = usize::from(area.height) / 2;
+        if lines.len() > most {
+            lines.truncate(most.saturating_sub(1));
+            lines.push(Line::from("  …"));
+        }
+        for (line, row) in lines.iter().zip(area.rows()) {
+            self.line(row, [vec![" ".into()], line.spans.clone()].concat());
+        }
+        let used = lines.len() as u16 + u16::from(!lines.is_empty());
+        Rect {
+            y: area.y + used,
+            height: area.height.saturating_sub(used),
+            ..area
+        }
+        .intersection(area)
+    }
+
+    fn bots(&mut self, app: &App, area: Rect) -> usize {
+        let width = usize::from(area.width);
+        let mut above = Prose::new(width.saturating_sub(2));
+        let line = app.bots_line.as_ref().unwrap_or(&Value::Null);
+        for (name, why) in line["unread"].as_object().into_iter().flatten() {
+            let why = why.as_str().unwrap_or_default();
+            let said = match why.starts_with(&**name) {
+                true => why.into(),
+                false => format!("{name}: {why}"),
+            };
+            above.point("!".fg(BAD), &said, Style::new());
+        }
+        let mut list = self.above(area, above);
+        let rows = app.rows(Tab::Bots);
+        let Some(bot) = app.bot_at() else {
+            self.middle(list, "No bot is listed");
+            return 0;
+        };
+        let detail = bot_item(app, bot, width.saturating_sub(2));
+
+        let gap = if area.width >= WIDE { 2 } else { 1 };
+        let widest = |min: usize, max: usize, text: &dyn Fn(&Value) -> String| {
+            let widths = rows.iter().map(|r| Span::raw(text(r)).width());
+            widths.max().unwrap_or(0).clamp(min, max) + gap
+        };
+        let name = widest(3, 24.max(width / 4), &|b| bot_name(b).into());
+        let now_w = widest(3, 20.max(width / 4), &bot_now);
+        let (next, tokens) = match area.width {
+            100.. => (widest(4, 10, &bot_next), widest(5, 13, &bot_tokens)),
+            _ => (0, 0),
+        };
+        let last = width
+            .saturating_sub(name + now_w + next + tokens + 4)
+            .max(4);
+        let columns = |c: [&str; 5], most: usize| {
+            let cells = [
+                (c[0], name, 1),
+                (c[1], now_w, 1),
+                (c[2], last, most),
+                (c[3], next, 1),
+                (c[4], tokens, 1),
+            ];
+            grid(&cells, gap)
+        };
+        let mut head = vec![Span::raw("   ")];
+        let names = ["BOT", "NOW", "LAST RUN", "NEXT", "TOKENS"];
+        head.extend(columns(names, 1).into_iter().flatten().map(Stylize::bold));
+        self.line(list.rows().next().unwrap_or(list), head);
+        list.y += 1;
+        list.height = list.height.saturating_sub(1);
+        let now = now();
+        let entries = grouped(&rows, |b| bot_read(app, b, now));
+        self.list(app, list, entries, &detail, |i, most| {
+            let bot = rows[i];
+            let run = bot["runs"].get(0).map_or("never ran".into(), ran);
+            let texts = [
+                bot_name(bot),
+                &bot_now(bot),
+                &run,
+                &bot_next(bot),
+                &bot_tokens(bot),
+            ];
+            let (symbol, style) = match bot["runs"][0]["ok"].as_bool() {
+                _ if bot["running"].is_object() => (spinner(app.frame), Style::new().fg(ACCENT)),
+                Some(false) => ("!", BOLD.fg(BAD)),
+                _ if bot["paused"] == true || bot["stopped"] == true => ("‖", BOLD.fg(NEEDS)),
+                _ => ("○", Style::new()),
+            };
+            (Span::styled(symbol, style), columns(texts, most))
+        })
+    }
+
+    fn bot(&mut self, app: &App, area: Rect) -> usize {
+        let Some(bot) = app.bot_at() else {
+            self.middle(area, "This bot is not listed any more");
+            return 0;
+        };
+        let body = area.inner(ratatui::layout::Margin::new(1, 0));
+        let height = usize::from(body.height);
+        let lines = bot_item(app, bot, usize::from(body.width).saturating_sub(1));
+        let top = app.page_top.min(lines.len().saturating_sub(height));
+        self.text(body, &lines, top);
+        if lines.len() > top + height && height > 0 {
+            let more = Rect::new(body.right(), body.bottom() - 1, 1, 1);
+            self.line(more, vec!["↓".into()]);
+        }
+        top
     }
 
     fn page(&mut self, app: &App, area: Rect) -> usize {
@@ -1395,7 +1542,8 @@ impl Ui<'_> {
         let mut picks: Vec<(usize, usize)> = Vec::new();
         let (title, buttons): (String, &[(Act, &str, &str)]) = match dialog {
             Dialog::Help => {
-                let keys: Vec<_> = KEYS.iter().filter(|k| !k.long.is_empty()).collect();
+                let keys = KEYS.iter().filter(|k| !k.long.is_empty());
+                let keys: Vec<_> = keys.filter(|k| app.knows(k.act)).collect();
                 let half = keys.len().div_ceil(2);
                 let text = (inner / 2).saturating_sub(10);
                 for (n, left) in keys[..half].iter().enumerate() {
@@ -1585,6 +1733,34 @@ impl Ui<'_> {
                     ],
                 )
             }
+            Dialog::Bot { act, machine, id } => {
+                let (title, what, buttons): (_, _, &[_]) = match *act {
+                    "run" => (
+                        "Run",
+                        "It starts now, whatever its schedule says.",
+                        &[
+                            (Act::Confirm, "y", "run now"),
+                            (Act::Cancel, "esc", "cancel"),
+                        ],
+                    ),
+                    "pause" => (
+                        "Pause",
+                        "It starts no more until you resume it.",
+                        &[(Act::Confirm, "y", "pause"), (Act::Cancel, "esc", "cancel")],
+                    ),
+                    _ => (
+                        "Resume",
+                        "It starts by its schedule again.",
+                        &[
+                            (Act::Confirm, "y", "resume"),
+                            (Act::Cancel, "esc", "cancel"),
+                        ],
+                    ),
+                };
+                out.field("", what);
+                let machine = machine.as_deref().unwrap_or(&app.machine);
+                (format!("{title} {id}{}?", on(app, machine)), buttons)
+            }
             Dialog::Limits {
                 rows,
                 selected,
@@ -1759,7 +1935,13 @@ impl Ui<'_> {
             ..body
         };
         if app.busy {
-            let busy = vec![spinner(app.frame).fg(ACCENT), " Working".into()];
+            let working = match dialog {
+                Dialog::Merge { .. } => {
+                    " Working: if the base moved, it is built with the PR first"
+                }
+                _ => " Working",
+            };
+            let busy = vec![spinner(app.frame).fg(ACCENT), working.into()];
             self.line(foot, busy);
             return None;
         }
@@ -1854,6 +2036,22 @@ fn panel_row(app: &App, pane: Pane, r: &Value) -> PanelRow {
         Pane::Machines if r["group"] == "repo" => {
             let row = texts([&key_at(app, r), str(r, "says"), "", ""]);
             (("·", Style::new()), row)
+        }
+        Pane::Machines if r["group"] == "bots" => {
+            let mut says = format!("{} running now, {} failed", r["running"], r["failed"]);
+            let unread = r["unread"].as_object().into_iter().flatten();
+            // GitHub says what became of a run, not what these count.
+            let unread: Vec<&str> = (unread.map(|(name, _)| &**name))
+                .filter(|name| *name != "GitHub")
+                .collect();
+            if !unread.is_empty() {
+                says += &format!(". Not read: {}", unread.join(", "));
+            }
+            let symbol = match r["failed"] == 0 && unread.is_empty() {
+                true => (" ", Style::new()),
+                false => ("!", Style::new().fg(BAD)),
+            };
+            (symbol, texts(["bots", &says, &read_since(r, now()), ""]))
         }
         Pane::Machines => {
             let (symbol, says) = machine_says(app, str(r, "machine"));
@@ -2165,15 +2363,13 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
     out.field("Model", &lane.map_or(String::new(), model));
     out.field("Account", &or(&w.account));
     out.field("Branch", &or(&w.branch));
-    let total = &s.tokens["total"];
-    let n = |k: &str| total[k].as_i64().map_or("?".into(), count);
-    if total.is_object() {
-        let (fresh, write, read) = (n("uncached_input"), n("cache_write"), n("cache_read"));
-        out.field(
-            "Tokens",
-            &format!("{fresh} fresh, {write} cache write, {} output", n("output")),
-        );
-        out.field("", &format!("{read} read from cache"));
+    if s.started_at.is_some() {
+        out.field("Started", &started(s, local));
+    }
+    if s.tokens["total"].is_object() {
+        let tokens = new_cached_total(&s.tokens["total"]);
+        out.field("Tokens", &spent(tokens, count));
+        out.field("", COUNTED);
     }
 }
 
@@ -2368,6 +2564,97 @@ fn merge_queue_read(read: &Value) -> String {
     let cut = read["cut"].as_str().map(String::from);
     let said: Vec<String> = [at, cut, why].into_iter().flatten().collect();
     said.join(", ")
+}
+
+fn read_since(row: &Value, now: u64) -> String {
+    let at = row["at"].as_u64().unwrap_or(now);
+    format!("read {} ago", span(now.saturating_sub(at)))
+}
+
+fn bot_read(app: &App, bot: &Value, now: u64) -> String {
+    format!("{}, {}", app.machine_of(bot), read_since(bot, now))
+}
+
+fn bot_name(bot: &Value) -> &str {
+    bot["title"].as_str().unwrap_or(str(bot, "id"))
+}
+
+fn bot_now(bot: &Value) -> String {
+    let mut now = Vec::new();
+    if let Some(since) = bot["running"]["since"].as_str() {
+        let on = bot["running"]["on"].as_str();
+        let on = on.map_or(String::new(), |on| format!(" on {on}"));
+        now.push(format!("running {}{on}", age(since)));
+    }
+    let held = [("paused", "paused"), ("stopped", "stopped by its limit")];
+    let held = held.iter().filter(|(is, _)| bot[is] == true);
+    now.extend(held.map(|(_, said)| said.to_string()));
+    match now.is_empty() {
+        true => "not running".into(),
+        false => now.join(", "),
+    }
+}
+
+fn bot_next(bot: &Value) -> String {
+    match bot["next_run_at"].as_str() {
+        Some(at) => until(at).map_or("due".into(), |when| format!("in {when}")),
+        None => String::new(),
+    }
+}
+
+fn bot_tokens(bot: &Value) -> String {
+    let n = |k: &str| bot[k].as_i64().map(count);
+    match (n("tokens_today"), n("token_limit")) {
+        (used, Some(limit)) => format!("{} of {limit}", used.unwrap_or("?".into())),
+        (used, None) => used.unwrap_or_default(),
+    }
+}
+
+fn ran(run: &Value) -> String {
+    let failed = if run["ok"] == true { "" } else { ", failed" };
+    format!("{}{failed}: {}", ago(str(run, "at")), str(run, "result"))
+}
+
+fn bot_item(app: &App, bot: &Value, width: usize) -> Vec<Line<'static>> {
+    let mut out = Prose::new(width);
+    let id = str(bot, "id");
+    match bot["title"].as_str() {
+        Some(title) => out.strong("Bot", &format!("{id}  {title}")),
+        None => out.strong("Bot", id),
+    }
+    out.field("Now", &bot_now(bot));
+    out.field("Next run", &bot_next(bot));
+    match bot_tokens(bot) {
+        none if none.is_empty() => {}
+        tokens => out.field("Tokens", &format!("{tokens} today")),
+    }
+    out.field("Machine", &bot_read(app, bot, now()));
+    out.head("Last runs");
+    let runs = bot["runs"].as_array().map_or(&[][..], Vec::as_slice);
+    if runs.is_empty() {
+        out.point(" ".into(), "It never ran", Style::new());
+    }
+    for run in runs {
+        let mark = match run["ok"] == true {
+            true => "✓".fg(GOOD),
+            false => "!".fg(BAD),
+        };
+        out.point(mark, &ran(run), Style::new());
+        if let Some(said) = run["said"].as_str() {
+            out.point(" ".into(), &format!("said: {said}"), Style::new());
+        }
+        if let Some(opened) = run["opened"].as_str() {
+            let became = run["became"]
+                .as_str()
+                .unwrap_or("what became of it is not known");
+            out.point(
+                " ".into(),
+                &format!("opened {opened}: {became}"),
+                Style::new(),
+            );
+        }
+    }
+    out.0
 }
 
 fn waits_in_queue(item: &Value) -> &str {

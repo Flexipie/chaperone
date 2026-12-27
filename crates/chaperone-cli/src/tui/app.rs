@@ -13,7 +13,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use serde_json::{Value, json};
 
-use super::data::{Job, NONE_OPEN, Read, Snapshot, says, seconds_since, str, works};
+use super::data::{Job, NONE_OPEN, Read, Snapshot, now, says, seconds_since, str, works};
 use super::theme::Theme;
 use crate::issues;
 use crate::lanes::MERGING;
@@ -28,21 +28,24 @@ pub enum Tab {
     Queue,
     Usage,
     Merges,
+    Bots,
 }
 
-pub const TABS: [Tab; 6] = [
+pub const TABS: [Tab; 7] = [
     Tab::Home,
     Tab::Inbox,
     Tab::Lanes,
     Tab::Queue,
     Tab::Usage,
     Tab::Merges,
+    Tab::Bots,
 ];
 const REREAD_PLANS: Duration = Duration::from_secs(300);
 const REREAD_STATES: Duration = Duration::from_secs(30);
 const REREAD_ISSUES: Duration = Duration::from_secs(60);
 const REREAD_MERGE_QUEUES: Duration = Duration::from_secs(60);
 const REREAD_KEPT_PLANS: Duration = Duration::from_secs(60);
+const REREAD_BOTS: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -101,14 +104,15 @@ pub enum Act {
     Write,
     Fewer,
     More,
+    Run,
 }
 
 impl Act {
     pub fn is_of_row(self) -> bool {
-        use Act::{Answer, Earlier, Jump, Later, Merge, Open, Overrule, Remove};
+        use Act::{Answer, Earlier, Jump, Later, Merge, Open, Overrule, Remove, Run};
         matches!(
             self,
-            Open | Answer | Overrule | Merge | Jump | Earlier | Later | Remove
+            Open | Answer | Overrule | Merge | Jump | Earlier | Later | Remove | Run
         )
     }
 }
@@ -211,6 +215,13 @@ pub const KEYS: &[Key] = &[
         "take it out (asks first)",
     ),
     key(
+        Act::Run,
+        &[Char('R')],
+        "R",
+        "run now",
+        "run the bot now (asks)",
+    ),
+    key(
         Act::Pause,
         &[Char('p')],
         "p",
@@ -272,6 +283,13 @@ pub const KEYS: &[Key] = &[
     key(Act::Show(Tab::Usage), &[Char('4')], "4", "", ""),
     key(Act::Show(Tab::Merges), &[Char('5')], "5", "", ""),
     key(
+        Act::Show(Tab::Bots),
+        &[Char('6')],
+        "6",
+        "",
+        "Bots: p there pauses one",
+    ),
+    key(
         Act::Up,
         &[KeyCode::Up, Char('k')],
         "↑↓ k j",
@@ -326,6 +344,11 @@ pub enum Dialog {
         rows: Vec<Limit>,
         selected: usize,
         levels: bool,
+    },
+    Bot {
+        act: &'static str,
+        machine: Option<String>,
+        id: String,
     },
 }
 
@@ -436,6 +459,15 @@ pub struct App {
     pub merge_queues: Value,
     pub merge_queues_error: Option<String>,
     merge_queues_read: Option<Instant>,
+    pub bots: Vec<Value>,
+    /// Home's line of the bots, None until a reading finds the setting.
+    pub bots_line: Option<Value>,
+    bots_known: bool,
+    /// The actions on a bot that are done.
+    pub bots_acts: usize,
+    bots_read: Option<Instant>,
+    /// The machine and id of the bot whose page is open.
+    pub bot: Option<(String, String)>,
     machine_rows: Vec<Value>,
     asked: HashSet<Read>,
 }
@@ -494,17 +526,21 @@ impl App {
         if tab == Tab::Merges {
             return &self.merges;
         }
+        if tab == Tab::Bots {
+            return &self.bots;
+        }
         self.data.as_ref().map_or(&[], |d| match tab {
             Tab::Inbox => &d.inbox,
             Tab::Lanes => &d.lanes,
             Tab::Queue => &d.queue,
-            Tab::Home | Tab::Usage | Tab::Merges => &[],
+            Tab::Home | Tab::Usage | Tab::Merges | Tab::Bots => &[],
         })
     }
 
     pub fn rows(&self, tab: Tab) -> Vec<&Value> {
         match tab {
             Tab::Home => self.placed(tab).into_iter().map(|(_, row)| row).collect(),
+            Tab::Bots => self.bots.iter().collect(),
             _ => self.matching(self.all(tab)),
         }
     }
@@ -520,7 +556,9 @@ impl App {
             Pane::Merged => self.matching(self.data.as_ref().map_or(&[], |d| &d.merged)),
             Pane::Machines => {
                 let repos = inbox().filter(|r| r["group"] == "repo");
-                self.machine_rows.iter().chain(repos).collect()
+                (self.bots_line.iter().chain(&self.machine_rows))
+                    .chain(repos)
+                    .collect()
             }
         }
     }
@@ -541,6 +579,7 @@ impl App {
             Tab::Lanes => of(Pane::Lanes, self.rows(tab)).collect(),
             Tab::Queue => of(Pane::Queue, self.rows(tab)).collect(),
             Tab::Merges => of(Pane::Merged, self.rows(tab)).collect(),
+            Tab::Bots => of(Pane::Machines, self.rows(tab)).collect(),
             Tab::Usage => Vec::new(),
         }
     }
@@ -619,6 +658,40 @@ impl App {
         let known = self.merge_queues.as_object().is_some_and(|q| !q.is_empty());
         let mut inbox = self.all(Tab::Inbox).iter();
         known || inbox.any(|r| r["state"] == MERGING)
+    }
+
+    /// Whether a key does anything here: those of the bots only once there is the setting.
+    pub fn knows(&self, act: Act) -> bool {
+        self.bots_line.is_some() || !matches!(act, Act::Run | Act::Show(Tab::Bots))
+    }
+
+    fn paged(&self) -> bool {
+        self.page.is_some() || self.bot.is_some()
+    }
+
+    /// The bot whose page is open, else the selected one.
+    pub fn bot_at(&self) -> Option<&Value> {
+        let open = self.bot.as_ref();
+        match open {
+            Some((machine, id)) => {
+                (self.bots.iter()).find(|b| str(b, "machine") == machine && str(b, "id") == id)
+            }
+            None if self.tab == Tab::Bots => self.bots.get(self.selected()),
+            None => None,
+        }
+    }
+
+    fn ask_bot(&mut self, act: Act) -> Option<Job> {
+        let bot = self.bot_at()?;
+        let act = match act {
+            Act::Run => "run",
+            _ if bot["paused"] == true => "resume",
+            _ => "pause",
+        };
+        let (machine, id) = (self.other(str(bot, "machine")), str(bot, "id").into());
+        (self.error, self.dialog_top) = (None, 0);
+        self.dialog = Some(Dialog::Bot { act, machine, id });
+        None
     }
 
     pub fn count(&self, tab: Tab) -> usize {
@@ -717,6 +790,7 @@ impl App {
             Pane::Accounts => Some(Tab::Usage),
             Pane::Merged => None,
             Pane::Machines if row["group"] == "repo" => Some(Tab::Inbox),
+            Pane::Machines if row["group"] == "bots" => Some(Tab::Bots),
             Pane::Machines => Some(Tab::Queue),
         }
     }
@@ -743,7 +817,7 @@ impl App {
             Tab::Inbox => &d.read[..1],
             Tab::Lanes | Tab::Merges => &d.read[1..2],
             Tab::Queue => &d.read[2..],
-            Tab::Usage => &[],
+            Tab::Usage | Tab::Bots => &[],
         });
         let age = |r: &Value| {
             (
@@ -769,12 +843,15 @@ impl App {
     pub fn offers(&self, act: Act) -> bool {
         match act {
             _ if self.typing => act == Act::Back,
+            Act::Open if self.tab == Tab::Bots => self.bot.is_none() && self.bot_at().is_some(),
             Act::Open => self.page.is_none() && (self.at().is_some() || self.opens().is_some()),
-            Act::Back => self.page.is_some() || self.filtered(),
+            Act::Back => self.paged() || self.filtered(),
             Act::Answer | Act::Overrule | Act::Merge => self.item(act).is_some(),
             Act::Jump => self.at().is_some_and(|l| self.has_terminal(l)),
             Act::Earlier | Act::Later => self.neighbour(act == Act::Earlier).is_some(),
             Act::Remove => self.queued().is_some(),
+            Act::Run => self.bot_at().is_some(),
+            Act::Pause if self.tab == Tab::Bots => self.bot_at().is_some(),
             Act::Pause => {
                 self.on_queue() && !self.state(&self.paused_machine())["limits"].is_null()
             }
@@ -783,7 +860,9 @@ impl App {
                 let known = |i| self.level(str(i, "repo"), str(i, "machine")).is_some();
                 self.on_queue() && self.queued().is_none_or(known)
             }
-            Act::Filter | Act::Repo => self.page.is_none() && self.tab != Tab::Usage,
+            Act::Filter | Act::Repo => {
+                self.page.is_none() && !matches!(self.tab, Tab::Usage | Tab::Bots)
+            }
             _ => true,
         }
     }
@@ -805,6 +884,7 @@ impl App {
                 _ => false,
             },
             _ if self.tab == Tab::Merges => self.merge_queues.is_null(),
+            _ if self.tab == Tab::Bots => self.bots.iter().any(|b| b["running"].is_object()),
             _ => self.tab == Tab::Usage && self.reading_plans(),
         };
         self.busy
@@ -850,6 +930,10 @@ impl App {
         }
         if !aside {
             self.busy = false;
+            if matches!(self.dialog, Some(Dialog::Bot { .. })) {
+                self.bots_acts += 1;
+                self.bots_read = None;
+            }
             if let Err(why) = result {
                 (self.error, self.dialog_top) = (Some(why), usize::MAX);
                 return;
@@ -902,10 +986,10 @@ impl App {
         if matches!(self.dialog, Some(Dialog::New(_) | Dialog::Limits { .. })) {
             return self.pick(|at| if down { at + 3 } else { at.saturating_sub(3) });
         }
-        let top = match (&self.dialog, &self.page) {
+        let top = match (&self.dialog, self.paged()) {
             (Some(_), _) => &mut self.dialog_top,
-            (None, Some(_)) => &mut self.page_top,
-            (None, None) => {
+            (None, true) => &mut self.page_top,
+            (None, false) => {
                 self.scrolled[self.tab as usize] = true;
                 &mut self.top[self.tab as usize]
             }
@@ -941,7 +1025,7 @@ impl App {
                     _ => None,
                 };
             }
-            Some(Dialog::Merge { .. } | Dialog::Remove { .. }) => {
+            Some(Dialog::Merge { .. } | Dialog::Remove { .. } | Dialog::Bot { .. }) => {
                 return match key.code {
                     Char('y') => self.act(Act::Confirm),
                     Char('a') => self.act(Act::Approve),
@@ -968,7 +1052,7 @@ impl App {
     }
 
     fn press(&mut self, code: KeyCode) -> Option<Job> {
-        let key = KEYS.iter().find(|k| k.keys.contains(&code))?;
+        let key = (KEYS.iter()).find(|k| k.keys.contains(&code) && self.knows(k.act))?;
         self.act(key.act)
     }
 
@@ -1112,12 +1196,12 @@ impl App {
             Act::Last => self.step(|_| usize::MAX, last),
             Act::Row(at) if at == self.selected() => return self.act(Act::Open),
             Act::Row(at) => self.select(at.min(last)),
-            Act::Next => return self.act(Act::Show(TABS[(self.tab as usize + 1) % TABS.len()])),
-            Act::Previous => {
-                let before = self.tab as usize + TABS.len() - 1;
-                return self.act(Act::Show(TABS[before % TABS.len()]));
+            Act::Next | Act::Previous => {
+                let shown = TABS.len() - usize::from(!self.knows(Act::Show(Tab::Bots)));
+                let by = if act == Act::Next { 1 } else { shown - 1 };
+                return self.act(Act::Show(TABS[(self.tab as usize + by) % shown]));
             }
-            Act::Show(tab) => (self.tab, self.page) = (tab, None),
+            Act::Show(tab) => (self.tab, self.page, self.bot) = (tab, None, None),
             Act::Open if self.opens().is_some() => {
                 let (tab, row) = (self.opens()?, identity(self.selected_row()?.1));
                 let rows = self.rows(tab);
@@ -1127,16 +1211,23 @@ impl App {
                     self.select(at);
                 }
             }
+            Act::Open if self.tab == Tab::Bots => {
+                if let (None, Some(bot)) = (&self.bot, self.bot_at()) {
+                    let bot = (str(bot, "machine").into(), str(bot, "id").into());
+                    (self.bot, self.page_top) = (Some(bot), 0);
+                }
+            }
             Act::Open if self.page.is_none() => {
                 let lane = self.at().map(|(machine, work)| (machine.into(), work));
                 (self.page, self.page_top) = (lane, 0);
             }
             Act::Open => {}
-            Act::Back if self.page.is_some() => self.page = None,
+            Act::Back if self.paged() => (self.page, self.bot) = (None, None),
             Act::Back => {
                 self.filter.clear();
                 (self.typing, self.repo) = (false, None);
             }
+            Act::Filter | Act::Repo if self.tab == Tab::Bots => {}
             Act::Filter => (self.typing, self.page) = (true, None),
             Act::Repo => self.next_repo(),
             Act::Help => (self.dialog, self.dialog_top) = (Some(Dialog::Help), 0),
@@ -1185,6 +1276,8 @@ impl App {
                 self.asked.remove(&Read::Repos);
                 self.dialog = Some(Dialog::New(New::default()));
             }
+            Act::Run => return self.ask_bot(act),
+            Act::Pause if self.tab == Tab::Bots => return self.ask_bot(act),
             Act::Pause | Act::Limits | Act::Level if !self.on_queue() => {}
             Act::Earlier => return self.move_item(true),
             Act::Later => return self.move_item(false),
@@ -1308,6 +1401,11 @@ impl App {
                         machine: machine.clone(),
                         key: key.clone(),
                     }),
+                    Some(Dialog::Bot { act, machine, id }) => Some(Job::Bot {
+                        machine: machine.clone(),
+                        act,
+                        id: id.clone(),
+                    }),
                     Some(Dialog::Limits { rows, levels, .. }) => {
                         let changed = rows.iter().filter(|r| r.now != r.was);
                         let changed: Vec<_> = changed
@@ -1342,7 +1440,7 @@ impl App {
     }
 
     fn step(&mut self, to: impl Fn(usize) -> usize, last: usize) {
-        if self.page.is_some() {
+        if self.paged() {
             self.page_top = to(self.page_top);
         } else if self.tab == Tab::Usage {
             let top = &mut self.top[Tab::Usage as usize];
@@ -1363,8 +1461,8 @@ impl App {
     }
 
     fn next_repo(&mut self) {
-        let rows = TABS.map(|t| self.all(t));
-        let mut repos: Vec<&str> = rows.into_iter().flatten().map(repo_name).collect();
+        let tabs = TABS.into_iter().filter(|t| *t != Tab::Bots);
+        let mut repos: Vec<&str> = tabs.flat_map(|t| self.all(t)).map(repo_name).collect();
         repos.sort_unstable();
         repos.dedup();
         let at = repos.iter().position(|r| Some(*r) == self.repo.as_deref());
@@ -1739,7 +1837,7 @@ impl App {
             && match read {
                 Read::Repos => self.repos.is_none(),
                 Read::Issues(repo) => !self.issues.contains_key(repo),
-                Read::Plans(_) | Read::KeptPlans | Read::MergeQueues => true,
+                Read::Plans(_) | Read::KeptPlans | Read::MergeQueues | Read::Bots(..) => true,
                 Read::State(_) | Read::Lane(..) | Read::BeforeMerge(..) => true,
             }
     }
@@ -1824,6 +1922,9 @@ impl App {
         }
         if self.tab == Tab::Merges && due(self.merge_queues_read, REREAD_MERGE_QUEUES) {
             wants.push(Read::MergeQueues);
+        }
+        if matches!(self.tab, Tab::Home | Tab::Bots) && due(self.bots_read, REREAD_BOTS) {
+            wants.push(Read::Bots(self.bots_known, self.bots_acts));
         }
         wants.retain(|w| self.asked.insert(w.clone()));
         wants
@@ -1921,6 +2022,18 @@ impl App {
                     self.keep_merges(read);
                 }
             }
+            // From before an action, so it may show the bot as it was.
+            Read::Bots(_, acts) if acts != self.bots_acts => drop(self.asked.remove(&read)),
+            Read::Bots(live, _) => {
+                self.asked.remove(&read);
+                self.bots_known = true;
+                if live || self.machines.others().next().is_none() {
+                    self.bots_read = Some(Instant::now());
+                }
+                if let Some(read) = rows.ok().and_then(|mut rows| rows.pop()) {
+                    self.keep_bots(read);
+                }
+            }
             Read::Plans(_) | Read::KeptPlans => {
                 self.asked.remove(&read);
                 match read {
@@ -1949,6 +2062,25 @@ impl App {
         }
         rows.sort_by(|a, b| str(a, "repo").cmp(str(b, "repo")));
         (self.merges, self.merge_queues) = (rows, repos);
+    }
+
+    fn keep_bots(&mut self, mut read: Value) {
+        let mut rows: Vec<Value> = match read["rows"].take() {
+            Value::Array(rows) => rows,
+            _ => Vec::new(),
+        };
+        let unread = read["unread"].take();
+        if unread[&self.machine].is_string() {
+            let own = |b: &mut Value| b["machine"] == *self.machine;
+            rows.splice(0..0, self.bots.extract_if(.., own));
+        }
+        let count = |of: fn(&&Value) -> bool| rows.iter().filter(of).count();
+        let running = count(|b| b["running"].is_object());
+        let failed = count(|b| b["runs"][0]["ok"] == false);
+        let line = json!({ "group": "bots", "running": running, "failed": failed,
+            "unread": unread, "at": now() });
+        self.bots_line = (read["set"] == true || !rows.is_empty()).then_some(line);
+        self.bots = rows;
     }
 
     pub fn news(&mut self) -> Option<&Result<String, String>> {

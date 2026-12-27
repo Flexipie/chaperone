@@ -10,7 +10,8 @@ Each command prints JSON; `--help` has the rest. `<repo>` is `owner/name` or a p
 - **Find:** `chaperone issues --repo <repo> ["<words, number or key>"]`. The owner's own come first. `taken`
   says one is queued or in a lane already. `meta.source_freshness` has the age of a Linear list. When it
   fails, tell the owner why: a key they name can be queued all the same.
-- **Queue:** `chaperone queue add <key> --repo <owner/name> [--label "<group>"] [--after <key>]`, on another
+- **Queue:** `chaperone queue add <key> --repo <owner/name> --reason "<why the work exists>" [--when "<date>"] [--link "<url>"]
+  [--label "<group>"] [--after <key>]`, on another
   machine `chaperone queue --machine <name> add ...`. A refusal names the machines the repo may run on, or the one
   that has the issue already. `unchecked` names each machine that could not be checked: tell the owner.
   When `will_not_start` is not null, tell the owner what it says: the repo is not at `auto`.
@@ -20,6 +21,9 @@ Each command prints JSON; `--help` has the rest. `<repo>` is `owner/name` or a p
   `ready`. When the owner says so, `--direct` (or `chaperone queue direct <key>` later) skips the plan, and
   `--approve` starts it only once they approved the plan. When they want it merged at any risk without their yes, `--full-send`
   (or `chaperone queue full-send on <key or work id>` later, `off` to undo); tell them its `note`.
+  `--reason` is one to three plain sentences on one line: what happened or who asked, and what goes wrong without the
+  work; `--when` it happened and the `--link` to the message, error, lane or measurement (a Linear issue's own is its `url` in `chaperone issues`). The merge page and the review start with it. Take it from
+  what the owner said or the source shows. You do not know it: leave all three out, and the issue's own words stand in. Never make one up.
 - **Order:** `chaperone queue list` shows every machine's, and why an item waits. `chaperone queue move <key> --before
   <key>` or `--last`, `chaperone queue remove <key>`, each with `--machine <name>` after `queue` for another's.
 - **New tasks:** `chaperone draft --repo <repo> "<the owner's words>"`, or `--file <path>` for more than a line. The

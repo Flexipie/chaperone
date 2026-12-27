@@ -1024,9 +1024,13 @@ fn daisy_is_read_when_the_issue_is_queued_and_its_failure_refuses_nothing() {
     };
     let add = |key| m.run(&["queue", "add", key, "--repo", "o/r"])["no_text"].clone();
     daisy(
-        r#"[ "$*" = "linear get CORE-1" ] && echo '{"ok":true,"data":{"issue":{"title":"one","description":"d"}}}'"#,
+        r#"[ "$*" = "linear get CORE-1" ] && echo '{"ok":true,"data":{"issue":{"title":"one","description":"d","url":"https://linear.app/acme/issue/CORE-1/one"}}}'"#,
     );
     assert_eq!(add("CORE-1"), Value::Null);
+    let db = rusqlite::Connection::open(m.path("ledger.db")).unwrap();
+    let sql = "SELECT payload_json->>'url' FROM events WHERE kind = 'queue.added'";
+    let url: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(url, "https://linear.app/acme/issue/CORE-1/one");
     daisy("echo 'no socket' >&2; exit 1");
     let why = add("CORE-2").to_string();
     assert!(why.contains("no socket"), "{why}");

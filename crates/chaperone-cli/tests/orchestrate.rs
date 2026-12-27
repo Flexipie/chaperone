@@ -404,6 +404,7 @@ impl Setup {
     fn order(&self, work: i64) -> String {
         let lane = self.ok("owner", &["lane", &work.to_string(), "--format=json"]);
         let sections = lane["merge_page"]["sections"].as_array().unwrap();
+        assert_eq!(sections[0]["name"], "Why this exists");
         let page = sections.iter().find(|s| s["name"] == "Merge order");
         let page = page.map_or("", |s| s["rows"][0]["text"].as_str().unwrap());
         let start = format!("ready  o/r#{work}  o/r#9{work}");
