@@ -254,16 +254,21 @@ fn one_lane(
     }
     let pr = item.pr_ref.as_deref().unwrap_or_default();
     let conflicts = |read: &Value| read["state"] == "OPEN" && read["mergeable"] == "CONFLICTING";
-    let had_its_turn = (wait.untold.as_ref()).is_some_and(|(why, _)| why.starts_with(CONFLICTS));
-    if let Some(Ok(read)) = read.get(pr)
+    let mut read_pr = read.get(pr).cloned();
+    let untold = wait.untold.as_ref().map(|(why, _)| why);
+    if let Some(Ok(read)) = &mut read_pr
         && conflicts(read)
-        && !had_its_turn
+        && !untold.is_some_and(|why| why.starts_with(CONFLICTS))
         && turns.others_first(ledger, item)?
     {
-        let why = format!("{CONFLICTS}, and another lane merges first");
-        return Ok(("waits", why));
+        if untold.is_none() {
+            let why = format!("{CONFLICTS}, and another lane merges first");
+            return Ok(("waits", why));
+        }
+        // It is still owed what it could not be told, but not the merge.
+        read["mergeable"] = json!("MERGEABLE");
     }
-    let ci = match read.get(pr) {
+    let ci = match &read_pr {
         Some(Ok(read)) => judge(read, &wait.head, wait.mins, &[]),
         Some(Err(why)) => Ci::Waits(why.clone()),
         None => Ci::Waits("its PR was not read".into()),

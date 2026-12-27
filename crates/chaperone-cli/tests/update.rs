@@ -252,6 +252,17 @@ fn a_lane_nobody_can_merge_now_is_passed_over() {
         assert_eq!(r.told(&r.sweep()), NONE);
         r.agents_of(&[1, 3], "idle");
     });
+    next(&|r| {
+        let handed = r.git("wt-2", &["rev-parse", "HEAD"]);
+        r.sql(&format!(
+            "INSERT INTO events (lane_id, kind, payload_json, at) VALUES (2, 'lane.handed_off',
+             '{{\"handoff\": {{\"ready\": true, \"commit\": \"{handed}\"}}}}', '')"
+        ));
+        assert_eq!(r.told(&r.sweep()), [2]);
+        let ours = ["merge", "-q", "--no-edit", "-X", "ours", "origin/main"];
+        r.git("wt-2", &ours);
+        r.agents_of(&[1, 3], "idle");
+    });
     next(&|r| std::fs::rename(r.at("wt-2"), r.at("gone")).unwrap());
     next(&|r| {
         assert_eq!(r.told(&r.sweep()), [2]);

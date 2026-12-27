@@ -9,6 +9,7 @@ use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Ledger, LedgerError, lock_lane};
 use chaperone_core::merge::{prompt_agent, short};
 use chaperone_core::overlap::MergeOrder;
+use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::work::{LaneRow, QUIET_MINS, WorkItem};
 use serde_json::{Value, json};
 
@@ -162,7 +163,11 @@ fn look(
     };
     let files = git::conflicts(Path::new("git"), wt, &base, &head, until);
     let files = files.map_err(CliError::Internal)?;
-    let under_way = lane.progress.ci_wait.is_none() && lane.board.as_ref().is_none_or(|b| !b.ready);
+    let handed = lane.board.as_ref().filter(|b| b.ready);
+    let handed = handed.map(|b| b.handoff.as_ref().and_then(|h| h.handoff.commit.as_deref()));
+    let on_head =
+        |commit: Option<&str>| commit.is_none_or(|c| sha_prefix_eq(c, &head, 7..=40, false));
+    let under_way = lane.progress.ci_wait.is_none() && !handed.is_some_and(on_head);
     if files.is_empty() && !under_way {
         taken.insert(clone);
         return Ok(Seen::Quiet);
