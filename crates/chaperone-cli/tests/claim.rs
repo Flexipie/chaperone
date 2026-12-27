@@ -391,15 +391,17 @@ impl Lane {
             "wt/.claude/settings.local.json",
             r#"{"disabledMcpjsonServers":["off","own"]}"#,
         );
-        let servers = r#"{"mcpServers":{"repo-server":{"command":"r"},"off":{"command":"r"},"own":{"command":"r"}}}"#;
+        let servers = r#"{"mcpServers":{"repo-server":{"command":"r"},"off":{"command":"r"},"own":{"command":"r"},"both":{"command":"r"}}}"#;
         lane.put("wt/.mcp.json", servers);
         lane.commit("wt");
         let main = lane.at("main").canonicalize().unwrap();
         let user = json!({
             "mcpServers": {"own": {"command": "u"}, "mine": {"command": "u"}, "other": {"command": "u"}},
-            "projects": {main.to_str().unwrap(): {"mcpServers": {"here": {"command": "u"}}}},
+            "projects": {main.to_str().unwrap(): {"mcpServers": {"here": {"command": "u"}, "both": {"command": "u"}}}},
         });
         lane.put("home/.claude.json", &user.to_string());
+        let spare = r#"{"mcpServers":{"mine":{"command":"spare"}}}"#;
+        lane.put("two/.claude.json", spare);
         lane
     }
 
@@ -433,7 +435,8 @@ fn a_claim_leaves_a_tracked_settings_file_and_gives_the_sessions_flags() {
     let env =
         json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"});
     assert_eq!(out["session_env"], env);
-    let want = json!({"repo-server": {"command": "r"}, "own": {"command": "u"}});
+    let want =
+        json!({"repo-server": {"command": "r"}, "own": {"command": "u"}, "both": {"command": "u"}});
     assert_eq!(lane.servers(&out), want);
     assert_eq!(lane.settings("wt"), before);
     assert_eq!(lane.git("wt", &["status", "--porcelain"]), "");
@@ -446,7 +449,7 @@ fn a_claim_leaves_a_tracked_settings_file_and_gives_the_sessions_flags() {
     lane.git("main", &["update-ref", "refs/remotes/origin/main", "main"]);
     let out = lane.claim("wt");
     let u = json!({"command": "u"});
-    let want = json!({"repo-server": {"command": "r"}, "own": u, "mine": u, "here": u});
+    let want = json!({"repo-server": {"command": "r"}, "own": u, "both": u, "mine": u, "here": u});
     assert_eq!(lane.servers(&out), want);
     assert_eq!(
         out["session_env"],
@@ -508,4 +511,22 @@ fn a_test_that_brings_no_gh_reads_no_issue() {
     let events = run(&["work", "events", "1"]);
     let refused = "gh issue view: no test reaches the network: this one brought no gh of its own";
     assert!(events.contains(refused), "{events}");
+}
+
+/// Claude Code files a bare repo's local servers under the bare repo's own path (#808).
+#[test]
+fn a_claim_in_a_bare_repos_worktree_finds_the_local_servers() {
+    let lane = Lane::tracked("[claude]\nmcp_servers = [\"here\"]\n");
+    lane.git("", &["clone", "-q", "--bare", "main", "repo.git"]);
+    lane.git(
+        "repo.git",
+        &["update-ref", "refs/remotes/origin/main", "main"],
+    );
+    lane.git("repo.git", &["worktree", "add", "-q", "../bare-wt", "b"]);
+    let bare = lane.at("repo.git").canonicalize().unwrap();
+    let user =
+        json!({"projects": {bare.to_str().unwrap(): {"mcpServers": {"here": {"command": "u"}}}}});
+    lane.put("home/.claude.json", &user.to_string());
+    let out = lane.claim("bare-wt");
+    assert_eq!(lane.servers(&out)["here"], json!({"command": "u"}), "{out}");
 }

@@ -141,45 +141,50 @@ fn servers(
                 .unwrap_or_default(),
         );
     }
+    let home = dirs::home_dir().unwrap_or_default();
     let mut own = Vec::new();
-    let home = dirs::home_dir();
-    for dir in dirs.iter().map(PathBuf::as_path).chain(home.as_deref()) {
-        own.push(object(&dir.join(".claude.json"))?);
+    for dir in dirs {
+        // The default config dir has its `.claude.json` beside it.
+        let default = *dir == home.join(".claude");
+        own.push(object(
+            &if default { &home } else { dir }.join(".claude.json"),
+        )?);
     }
-    let main = common.parent().unwrap_or(common).to_string_lossy();
-    let named = |of: Option<&Value>, name: &str| of?.get("mcpServers")?.get(name).cloned();
-    let users = |name: &str| {
-        own.iter().find_map(|user| {
-            let here = user.get("projects").and_then(|p| p.get(&*main));
-            named(here, name).or_else(|| user.get("mcpServers")?.get(name).cloned())
-        })
+    let main = if common.ends_with(".git") {
+        common.parent().unwrap_or(common)
+    } else {
+        common
+    };
+    let main = main.to_string_lossy();
+    let named = |of: &Value, name: &str| of.get("mcpServers")?.get(name).cloned();
+    let local = |name: &str| {
+        let mut here = own.iter().filter_map(|o| o.get("projects")?.get(&*main));
+        here.find_map(|o| named(o, name))
+    };
+    let user = |name: &str| {
+        own.iter()
+            .find_map(|o| o.get("mcpServers")?.get(name).cloned())
     };
 
+    let shipped = repo.get("mcpServers").and_then(Value::as_object);
+    let shipped = shipped.into_iter().flatten();
+    let shipped = shipped.map(|(n, s)| (n, (!disabled.iter().any(|d| d == n)).then_some(s)));
+    let kept = keep.mcp_servers.iter().map(|n| (n, None));
     let (mut found, mut missing) = (Map::new(), Vec::new());
-    for (name, server) in repo
-        .get("mcpServers")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
-        let off = disabled.iter().any(|d| d == name);
-        if let Some(server) = if off {
-            users(name)
-        } else {
-            Some(server.clone())
-        } {
-            found.insert(name.clone(), server);
-        }
-    }
-    for name in &keep.mcp_servers {
+    for (name, server) in shipped.chain(kept) {
         if found.contains_key(name) {
             continue;
         }
-        match users(name) {
+        match local(name)
+            .or_else(|| server.cloned())
+            .or_else(|| user(name))
+        {
             Some(server) => _ = found.insert(name.clone(), server),
-            None => missing.push(name.clone()),
+            None if keep.mcp_servers.contains(name) => missing.push(name.clone()),
+            None => {}
         }
     }
+    missing.dedup();
     Ok((found, missing))
 }
 
