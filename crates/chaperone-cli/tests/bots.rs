@@ -259,6 +259,14 @@ fn what_a_run_opened_says_what_became_of_it() {
         }
     }
     s.ok(&["queue", "add", "o/r#1"]);
+    let keyless = [
+        "work",
+        "create",
+        "--title=t",
+        "--agent=lane",
+        "--session=lane",
+    ];
+    assert!(s.run("server", &keyless).status.success());
     let db = s.path("laptop/ledger.db");
     let sql = "UPDATE lanes SET pr_ref = 'o/laptop#9' WHERE id = 1";
     let conn = rusqlite::Connection::open(&db).unwrap();
@@ -293,9 +301,14 @@ fn what_a_run_opened_says_what_became_of_it() {
     let runs: Vec<Value> = (opened.iter().enumerate())
         .map(|(i, key)| ran(&format!("2026-12-{}T03:00:00Z", 30 - i), Some(key)))
         .collect();
-    s.bots("laptop", json!([bot("sweep", json!(runs))]));
+    let blank = ran("2026-12-30T03:00:00Z", Some(" "));
+    s.bots(
+        "laptop",
+        json!([bot("sweep", json!(runs)), bot("idle", json!([blank]))]),
+    );
     let became = || {
         let (rows, fresh) = s.list();
+        assert!(rows[1]["runs"][0]["became"].is_null(), "{rows:?}");
         let runs = rows[0]["runs"].as_array().unwrap().clone();
         let became: Vec<Value> = runs.into_iter().map(|mut r| r["became"].take()).collect();
         (became, fresh["github"].clone())
@@ -369,6 +382,40 @@ fn an_act_reaches_the_bots_own_machine_alone() {
     );
     let (_, why) = s.refused(&["bots", "run", "mine"]);
     assert!(why.contains("over its limit"), "{why}");
+}
+
+#[test]
+fn a_bot_never_passes_for_who_started_it() {
+    let s = Setup::new().two_machines();
+    s.bots("server", json!([bot("sweep", json!([]))]));
+    s.command(
+        "server",
+        "[ \"$2\" = list ] && exec cat bots.json; env > env",
+    );
+    let path = std::env::var("PATH").unwrap();
+    let out = Command::new(BIN)
+        .arg("--db")
+        .arg(s.path("laptop/ledger.db"))
+        .args(["bots", "--machine=server", "run", "sweep"])
+        .env("PATH", format!("{}:{path}", s.dir.path().display()))
+        .envs([("DAISY_AGENT", "ana"), ("DAISY_SESSION", "s")])
+        .envs([("CLAUDE_CODE_SESSION_ID", "chat"), ("CHAPERONE_FROM", "ui")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let env = std::fs::read_to_string(s.path("server/env")).unwrap();
+    let kept = |l: &&str| {
+        [
+            "CHAPERONE_LOCAL=",
+            "CHAPERONE_FROM=",
+            "DAISY_AGENT=",
+            "DAISY_SESSION=",
+            "CLAUDE_CODE_SESSION_ID=",
+        ]
+        .iter()
+        .any(|var| l.starts_with(var))
+    };
+    assert_eq!(env.lines().find(kept), None);
 }
 
 /// What `run` starts goes on after the command returned.

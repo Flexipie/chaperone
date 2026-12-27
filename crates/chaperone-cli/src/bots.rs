@@ -20,7 +20,7 @@ use crate::cli::{BotArgs, BotsCmd};
 use crate::issues::same;
 use crate::lanes::{SHARED_SECS, things};
 use crate::machines::{ALL_LANES, BOTS, Machines, QUEUE, argv};
-use crate::merge::from_another;
+use crate::merge::{FROM, LOCAL, SESSION_MARKERS, from_another};
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue;
 use crate::work::items;
@@ -33,6 +33,15 @@ const OUT_CAP: usize = 1 << 20;
 const MAX_BOTS: usize = 50;
 const MAX_RUNS: usize = 10;
 const MAX_CHARS: usize = 500;
+/// By these a bot that `run` leaves running would pass for the owner's link from another machine,
+/// or for the session that started it.
+const CALLERS: [&str; 5] = [
+    LOCAL,
+    FROM,
+    "DAISY_AGENT",
+    "DAISY_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+];
 /// GraphQL refuses one name for two enums, so each `state` has its own.
 const STATES: &str = "... on PullRequest { pr: state } ... on Issue { issue: state stateReason }";
 
@@ -232,7 +241,6 @@ fn on_github(thing: &Value) -> &'static str {
 }
 
 impl Bots {
-    /// None without the file.
     fn named(db: &Path) -> Result<Option<Bots>, CliError> {
         let file = db.with_file_name("bots.toml");
         let refused = |why: String| refuse(format!("{}: {why}", file.display()));
@@ -268,6 +276,9 @@ impl Bots {
         };
         let mut cmd = Command::new(program);
         cmd.args(&self.command[1..]).args(args).current_dir(dir);
+        for var in CALLERS.into_iter().chain(SESSION_MARKERS) {
+            cmd.env_remove(var);
+        }
         let (limit, out) = match args {
             ["list"] => {
                 let until = Instant::now() + LIST_TIMEOUT;
@@ -329,6 +340,9 @@ fn checked(mut bots: Vec<Bot>) -> Result<Vec<Value>, String> {
         }
         bot.runs.sort_by(|a, b| b.at.cmp(&a.at));
         bot.runs.truncate(MAX_RUNS);
+        for run in &mut bot.runs {
+            run.opened = run.opened.take().filter(|key| !line(key).is_empty());
+        }
     }
     let Value::Array(mut rows) = json!(bots) else {
         return Ok(Vec::new());
