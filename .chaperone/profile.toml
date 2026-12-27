@@ -127,6 +127,7 @@ high = [
   "pipelines/**",
   "plugin/**",
   "crates/chaperone-core/migrations/**",
+  "crates/chaperone-cli/src/guard.rs",
   "crates/chaperone-cli/src/hook.rs",
   "crates/chaperone-cli/src/merge.rs",
   "crates/chaperone-core/src/engine.rs",

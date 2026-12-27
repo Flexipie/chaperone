@@ -279,6 +279,178 @@ fn pre_bash_denies_what_the_binary_owns() {
     }
 }
 
+/// Whether each command is denied, and that a denial says what to do.
+fn assert_denied(denied: bool, commands: &[&str]) {
+    let lane = Lane::new();
+    for command in commands {
+        let input = json!({"tool_input": {"command": command}});
+        let out = lane.hook(Some("1"), "pre-bash", input);
+        assert_eq!(out.contains("\"deny\""), denied, "{command}: {out}");
+        assert!(!denied || out.contains("write a text to a file"), "{out}");
+    }
+}
+
+#[test]
+fn a_text_about_a_merge_is_no_merge() {
+    assert_denied(
+        false,
+        &[
+            "git commit -m 'why\ngh pr merge 5\nmore'",
+            "git commit -m \"why; gh pr merge 5\" && git status",
+            "git commit -F - <<'E'\ngh pr merge 5\nE",
+            "git commit -m \"$(cat <<'E'\nit's `gh pr merge` (gh pr merge)\nE\n)\"",
+            "gh issue create --title t --body 'so (gh pr merge 5) is blocked'",
+            "gh pr comment 5 --body-file - <<-E\n\tgh pr merge 5\n\tE",
+            "grep -rn 'x\\|gh pr merge' crates | head",
+            "echo gh pr merge",
+            "# gh pr merge 5\ngit status # ; gh pr merge 5",
+            "git commit -m 'x\nchaperone work ready 1 --yes'",
+            "cat > s.sh <<'E'\necho 'then; gh pr merge 5'\nE\nbash s.sh",
+            "echo 'open",
+            "x=$((1<<2))\ngit status",
+        ],
+    );
+}
+
+/// What the old split denied of the lanes' commands from 24 to 27 December, less their texts.
+#[test]
+fn the_texts_that_were_denied_pass() {
+    assert_denied(
+        false,
+        &[
+            "S=/tmp/x\npython3 - <<'EOF'\nimport re\np='d.md'; s=open(p).read()\nnew='''that starts \
+             `gh pr merge` or `chaperone work ready` with `--yes`\n'''\nopen(p,'w').write(s)\nEOF\n\
+             cargo fmt --all -- --check && cargo test 2>&1 | grep -v PASS | tail -15",
+            "python3 - <<'E'\ned('github.rs',[('''    }\n''','''    }\n    /// `gh pr merge` deletes \
+             the branch by REST: gh names the URL.\n''')])\nE\ncargo fmt",
+            "cat > /tmp/x/mk.py <<'E'\nm=[(C+\"cli.rs\",\n\"\"\"    /// Deny `gh pr merge` and `chaperone \
+             work ready --yes`\n\"\"\")]\nE\npython3 /tmp/x/mk.py",
+            "cat > \"$G/words.json\" <<'EOF'\n{\"summary\": \"the second is refused, `gh pr merge` is \
+             not called\"}\nEOF\nchaperone work words 1 \"$G/words.json\"",
+            "cat > $G/plan.md <<'E'\n- a command is blocked (`gh pr merge`), also in `bash -c`\nE\n\
+             chaperone check run plan --work 1 --file $G/plan.md",
+        ],
+    );
+}
+
+#[test]
+fn a_merge_is_denied_wherever_the_shell_would_run_it() {
+    assert_denied(
+        true,
+        &[
+            "git status && gh pr merge 5",
+            "if true; then gh pr merge 5; fi",
+            "f() { gh pr merge 5; }; f",
+            "gh pr -R o/r merge 5",
+            "gh pr \\\n  merge 5",
+            "/usr/bin/gh pr 'merge' 5 2>&1",
+            "timeout 60 gh pr merge 5",
+            "echo 5 | xargs gh pr merge",
+            "chaperone slot run -- gh pr merge 5",
+            "cat <<'E'\ntext\nE\ngh pr merge 5",
+            "x=$((1<<2))\ngh pr merge 5",
+            "echo \"$(case a in a) gh pr merge 5;; esac)\"",
+            "echo \"${X:-$(gh pr merge 5)}\"",
+            "echo \"`gh pr merge 5`\"",
+            "cat <<E\n$(gh pr merge 5)\nE",
+            "bash -c 'gh pr merge 5'",
+            "bash -euo pipefail -c 'cd x\ngh pr merge 5'",
+            "eval \"gh pr merge 5\"",
+            "trap 'gh pr merge 5' EXIT",
+            "ssh -p 22 host 'cd x && gh pr merge 5'",
+            "ssh host bash <<'E'\ngh pr merge 5\nE",
+            "docker exec -i c bash <<'E'\ngh pr merge 5\nE",
+            "bash <<< 'gh pr merge 5'",
+            "echo 'gh pr merge 5' | sh",
+            "bash <(echo 'gh pr merge 5')",
+            "cat > s.sh <<'E'\ngh pr merge 5\nE\nchmod +x s.sh && ./s.sh",
+            "ruby -e '`gh pr merge 5`'",
+            "echo 'open\ngh pr merge 5",
+            "bash -c 'chaperone work ready 1 --yes'",
+        ],
+    );
+}
+
+#[test]
+fn a_variable_is_read_where_the_command_sets_it() {
+    assert_denied(
+        true,
+        &[
+            "X=merge; gh pr $X 5",
+            "export G=gh && \"$G\" pr merge 5",
+            "C='gh pr merge 5'; $C",
+            "X=view; X=merge; gh pr $X 5",
+            "bash -c 'gh pr \"$1\" 5' _ merge",
+            "gh pr $X 5",
+            "f() { gh \"$@\"; }; f pr merge 5",
+        ],
+    );
+    assert_denied(
+        false,
+        &[
+            "X=view; gh pr $X 5",
+            "gh pr view $X",
+            "gh pr -R \"$R\" view 5",
+            "f() { gh \"$@\"; }; f pr view 5",
+        ],
+    );
+}
+
+#[test]
+fn a_merge_by_gh_api_is_denied() {
+    assert_denied(
+        true,
+        &[
+            "gh api -X PUT repos/o/r/pulls/5/merge",
+            "gh api \"repos/$R/pulls/$N/merge\" --method=put -f merge_method=squash",
+            "gh api -XPUT \"repos/o/r/pulls/5/$X\"",
+            "gh api repos/o/r/merges -f base=main -f head=x",
+            "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+            "gh api graphql -F query=@q.graphql",
+            "gh api graphql -f query=\"$Q\"",
+            "gh api graphql --input - <<'E'\n{\"query\": \"mutation { mergePullRequest }\"}\nE",
+        ],
+    );
+    assert_denied(
+        false,
+        &[
+            "gh api repos/o/r/pulls/5/merge",
+            "gh api repos/o/r/pulls/5/comments -f body='gh pr merge is blocked'",
+            "gh api -X PATCH \"repos/$R/pulls/$N\" -f title=x",
+            "gh api graphql -F id=\"$T\" -f query='mutation { resolveReviewThread(input: {}) { clientMutationId } }'",
+            "Q='{ viewer { login } }'; gh api graphql -f query=\"$Q\"",
+        ],
+    );
+}
+
+#[test]
+fn a_command_that_nests_without_end_is_still_read() {
+    let lane = Lane::new();
+    for open in ["$(", "`", "\"${", "(", "<<a ", "bash -c '", "\"$("] {
+        let command = format!("gh pr merge 5\n{}", open.repeat(100_000));
+        let out = lane.hook(
+            Some("1"),
+            "pre-bash",
+            json!({"tool_input": {"command": command}}),
+        );
+        assert!(out.contains("\"deny\""), "{open}: {out}");
+    }
+}
+
+#[test]
+fn claude_code_asks_the_hook_about_every_bash_command() {
+    let hooks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/hooks.json");
+    let hooks: Value = serde_json::from_slice(&std::fs::read(hooks).unwrap()).unwrap();
+    let [on] = &hooks["hooks"]["PreToolUse"].as_array().unwrap()[..] else {
+        panic!("{hooks}");
+    };
+    assert_eq!(on["matcher"], "Bash");
+    let hook = &on["hooks"][0];
+    assert!(hook["command"].as_str().unwrap().ends_with(" pre-bash"));
+    assert_eq!(hook["if"], Value::Null, "an `if` misses `bash -c`");
+}
+
 #[test]
 fn verify_asks_for_the_lanes_words_until_they_are_stored() {
     let lane = Lane::new();

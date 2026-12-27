@@ -1,7 +1,7 @@
 //! `chaperone hook <event>`: the plugin's Claude Code hooks, in a session
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
-//! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
-//! --yes`, may block a stop or a prompt, and ends a full-login session's turn
+//! one, on a schema 2 pipeline. Denies a merge by gh and `work ready
+//! --yes` ([`crate::guard`]), may block a stop or a prompt, and ends a full-login session's turn
 //! ([`stopped`]); anything else prints nothing. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::checks::{ask_words, daisy_here, lane_pipeline};
 use crate::cli::{ActorArgs, HookEvent};
+use crate::guard::runs;
 use crate::inbox::unbroken;
 use crate::merge::in_agent_session;
 use crate::orchestrate;
@@ -279,28 +280,19 @@ fn answer(
         }
         HookEvent::PreBash => {
             let command = input["tool_input"]["command"].as_str()?;
-            let parts = commands(command);
-            let starts = |seq: &[&str]| parts.iter().any(|p| p.starts_with(seq));
-            let ready = ["chaperone", "work", "ready"];
-            let said = |arg: &&str| {
-                let flag = arg.split('=').next();
-                matches!(flag, Some("--said" | "--asked"))
-            };
-            let reason = if starts(&["gh", "pr", "merge"]) {
+            let runs = runs(command);
+            let reason = if runs.merge {
                 format!(
                     "The owner merges. Once they said yes in this chat: `chaperone merge --work \
-                     {work} --said \"<their words>\"`."
+                     {work} --said \"<their words>\"`. {ONLY_TEXT}"
                 )
-            } else if parts
-                .iter()
-                .any(|p| p.starts_with(&ready) && p.contains(&"--yes") && !p.iter().any(said))
-            {
+            } else if runs.ready {
                 format!(
                     "`work ready --yes` is the owner's override. Run `chaperone verify --work \
                      {work}` and hand off ready, or once they said yes in this chat add `--said \
-                     \"<their words>\"`."
+                     \"<their words>\"`. {ONLY_TEXT}"
                 )
-            } else if starts(&["chaperone", "verify"]) {
+            } else if runs.verify {
                 let ask = ask_words(&ledger, work).ok()??;
                 return Some(json!({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "additionalContext": ask}}));
@@ -526,12 +518,11 @@ fn orchestrator(event: HookEvent, db: &Path, input: &Value, repo: &str) -> Optio
     match event {
         HookEvent::PreBash => {
             let command = input["tool_input"]["command"].as_str()?;
-            let reason =
-                "Merge with `chaperone merge --work <id>`: it keeps to the repo's risk rules.";
-            commands(command)
-                .iter()
-                .any(|p| p.starts_with(&["gh", "pr", "merge"]))
-                .then(|| deny(reason))
+            let reason = format!(
+                "Merge with `chaperone merge --work <id>`: it keeps to the repo's risk rules. \
+                 {ONLY_TEXT}"
+            );
+            runs(command).merge.then(|| deny(&reason))
         }
         // Claude Code runs the second, not the first, after an API error.
         HookEvent::Stop | HookEvent::StopFailure => {
@@ -587,17 +578,8 @@ fn past_context(ledger: &Ledger, input: &Value, repo: &str, can_ask: bool) -> Op
     None
 }
 
-/// Each command a separator starts, less its leading `VAR=value` words.
-fn commands(command: &str) -> Vec<Vec<&str>> {
-    let parts = command.split(['&', '|', ';', '\n', '(', ')', '`']);
-    parts
-        .map(|p| {
-            p.split_whitespace()
-                .skip_while(|w| w.contains('='))
-                .collect()
-        })
-        .collect()
-}
+const ONLY_TEXT: &str = "If the command runs none, this hook could not tell: write a text to a \
+    file with the Write tool and pass that file, and write out a variable or a query.";
 
 fn deny(reason: &str) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
