@@ -960,8 +960,11 @@ pub fn repo_rules(
     for (path, nested, to) in links {
         // A rule file read under its own path was matched there; a folder's file applies here.
         let read = match nested {
-            true => found.iter().any(|f| f.path == to),
-            false => rule_files.iter().any(|f| Path::new(f).starts_with(&to)),
+            true => found.iter().any(|f| Some(&f.path) == to.as_ref()),
+            false => to.is_some_and(|to| {
+                RULE_DIRS.iter().any(|d| Path::new(&to).starts_with(d))
+                    && rule_files.iter().any(|f| Path::new(f).starts_with(&to))
+            }),
         };
         if !read {
             notes.push(format!("`{path}`: a symlink, not followed"));
@@ -971,7 +974,7 @@ pub fn repo_rules(
         let imports = text.split_whitespace().filter_map(|w| w.strip_prefix('@'));
         for import in imports.filter(|i| i.contains(['.', '/'])) {
             let named = target(path, import);
-            if !found.iter().any(|f| f.path == named) {
+            if !found.iter().any(|f| Some(&f.path) == named.as_ref()) {
                 notes.push(format!("`{path}` imports `@{import}`, not followed"));
             }
         }
@@ -979,20 +982,23 @@ pub fn repo_rules(
     Ok((found, notes))
 }
 
-/// The path that `to`, written in the file or link `from`, names.
-fn target(from: &str, to: &str) -> String {
+/// The path that `to`, written in the file or link `from`, names; None outside the repo.
+fn target(from: &str, to: &str) -> Option<String> {
+    if to.starts_with('/') {
+        return None;
+    }
     let mut parts: Vec<&str> = from.split('/').collect();
     parts.pop();
     for part in to.split('/') {
         match part {
             "" | "." => {}
             ".." => {
-                parts.pop();
+                parts.pop()?;
             }
             part => parts.push(part),
         }
     }
-    parts.join("/")
+    Some(parts.join("/"))
 }
 
 /// A pattern with no `/` names a file in any folder.
@@ -1330,6 +1336,8 @@ mod tests {
         link("../../.claude/rules/all.md", ".cursor/rules/all.md");
         link("../../docs/style.md", ".cursor/rules/style.md");
         link("../../docs", ".claude/rules/shared");
+        link("../..", ".claude/rules/root");
+        link("/all.md", ".claude/rules/slash.md");
         link("../.claude/rules/", ".agents/rules");
         link("../../.claude/rules/inline.md", "a/b/AGENTS.md");
         run(&["add", "-A"]);
@@ -1361,7 +1369,9 @@ mod tests {
             [
                 format!("`.claude/rules/braces.md`: {unread}"),
                 format!("`.claude/rules/open.md`: {unread}"),
+                "`.claude/rules/root`: a symlink, not followed".into(),
                 "`.claude/rules/shared`: a symlink, not followed".into(),
+                "`.claude/rules/slash.md`: a symlink, not followed".into(),
                 "`.cursor/rules/style.md`: a symlink, not followed".into(),
                 "`a/b/AGENTS.md`: a symlink, not followed".into(),
                 "`CLAUDE.md` imports `@docs/style.md`, not followed".into(),
