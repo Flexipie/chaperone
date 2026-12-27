@@ -8,7 +8,10 @@ files match its files, and reads them?
 Read in 349 transcripts of Claude Code 2.1.358 on one machine. It writes there what it puts in the
 context: `instructions` (the files loaded at the start, and again after a compaction) and `nested_memory`
 (a nested `CLAUDE.md` with what it imports, or a rule file, when a `Read` or a `Bash` command such as
-`cat` opens a file it is for). So chaperone reads what the lane has instead of assuming it.
+`cat` opens a file it is for). Both
+hold the file's text, as a tool's answer does, so chaperone compares the lines of a rule file with what the
+session was shown: read is half of them or more. A command's words are not used: a `cd`, a heredoc or a
+failed read makes them say the wrong file.
 
 ## How
 
@@ -22,13 +25,13 @@ token, read from cache again on each turn of the lane, as if it was told on its 
 
 | Per lane | median | highest |
 | --- | --- | --- |
-| Matching files not read by then | 9 | 33 |
-| The text, bytes | 1,071 | 3,004 |
-| The text and the files to read, tokens | 8,840 | 16,551 |
+| Matching files not read by then | 10 | 34 |
+| The text, bytes | 861 | 3,004 |
+| The text and the files to read, tokens | 9,300 | 16,546 |
 | New tokens before | 1.19M | 3.83M |
-| New tokens added | 0.5% | 1.1% |
+| New tokens added | 0.7% | 1.5% |
 | Tokens read from cache before | 20.8M | 44.4M |
-| Tokens read from cache added, at most | 3.2% | 7.4% |
+| Tokens read from cache added, at most | 3.8% | 7.4% |
 
 - No lane had read all that match: each of the 15 went to its first check with some unread.
 - A lane that does not read them gets the text again at each new commit.

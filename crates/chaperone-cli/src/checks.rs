@@ -661,7 +661,10 @@ pub fn verify(
         "elapsed_ms": elapsed_ms, "pr_rounds": rounds,
         "unclosed_questions": ledger.answered_in_chat(work)?,
         "words": ask_words(ledger, work)?, "hand_off": handed});
-    if let Some(note) = lane_rules::note(ledger, db, work) {
+    let measured = out["steps"].as_array().into_iter().flatten();
+    if measured.into_iter().any(|s| s["check"] == "diff")
+        && let Some(note) = lane_rules::note(ledger, db, work)
+    {
         out["rules"] = json!(note);
     }
     one(out)

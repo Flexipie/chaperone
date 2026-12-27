@@ -2712,7 +2712,7 @@ fn a_lane_is_reviewed_by_the_base_branchs_rule_files() {
 fn lane_chat(lane: &Lane, rows: &[Value]) -> [(&'static str, String); 2] {
     let project = lane.dir.path().join("claude/projects/lane");
     std::fs::create_dir_all(&project).unwrap();
-    let start = json!({"type": "user", "cwd": lane.wt});
+    let start = json!({"type": "user", "cwd": lane.wt.canonicalize().unwrap()});
     let rows = std::iter::once(&start).chain(rows);
     let text: String = rows.map(|r| format!("{r}\n")).collect();
     std::fs::write(project.join("chat.jsonl"), text).unwrap();
@@ -2739,7 +2739,7 @@ fn a_lane_is_told_which_matching_rules_it_has_not_read() {
     let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
     git(&lane.wt, &main, &[]);
     let loaded = json!({"attachment": {"type": "instructions",
-        "files": [{"path": lane.wt.join("CLAUDE.md")}]}});
+        "files": [{"content": "root\n"}]}});
     let chat = |rows: &[Value]| lane_chat(&lane, rows);
     let run = |args: &[&str], env: &[(&str, String)]| {
         let env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -2787,8 +2787,17 @@ fn a_lane_is_told_which_matching_rules_it_has_not_read() {
         "{note}"
     );
 
-    let read = json!({"type": "assistant", "message": {"content": [{"type": "tool_use",
-        "name": "Read", "input": {"file_path": lane.wt.join(".claude/rules/lib.md")}}]}});
+    let failing = lane.wt.join("fails.sh");
+    std::fs::write(&failing, "exit 1\n").unwrap();
+    let smoke = [&verify[..], &["--smoke", "fails.sh"]].concat();
+    let out = run(&smoke, &[]);
+    assert_eq!(
+        (&out["stopped"]["check"], out.get("rules")),
+        (&json!("smoke"), None)
+    );
+
+    let read = json!({"type": "user", "message": {"content": [{"type": "tool_result",
+        "content": "---\npaths: lib.rs\n---\nlib\n"}]}});
     assert_eq!(run(&verify, &chat(&[loaded, read])).get("rules"), None);
 }
 

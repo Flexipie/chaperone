@@ -7,10 +7,9 @@ use std::time::Instant;
 
 use chaperone_core::ledger::{Evidence, Ledger, LedgerError};
 use chaperone_core::review::{RULES_BYTES, RuleFile};
-use chaperone_core::usage::files_read;
+use chaperone_core::usage::shown;
 
 use crate::checks::{RUN_TIMEOUT, plan_text};
-use crate::entry::glob;
 use crate::output::{CliError, ErrorBody};
 use crate::said::transcript;
 use crate::worktree::{repo_rules, why};
@@ -45,8 +44,8 @@ pub fn note(ledger: &Ledger, db: &Path, work: i64) -> Option<String> {
     let names = (!names.is_empty()).then(|| names.join(", "))?;
     Some(match known {
         true => format!(
-            "a note, it blocks nothing: rule files that match this lane's files and that it never \
-             read: {names}"
+            "a note, it blocks nothing: rule files that match this lane's files and that this \
+             session never read: {names}"
         ),
         false => format!(
             "a note, it blocks nothing: rule files that match this lane's files, which of them it \
@@ -72,38 +71,33 @@ fn of_diff(ledger: &Ledger, db: &Path, work: i64) -> Result<Unread, CliError> {
 fn unread(wt: &Path, changed: &[String]) -> Result<Unread, CliError> {
     let changed: Vec<_> = changed.iter().map(String::as_str).collect();
     let deadline = Instant::now() + RUN_TIMEOUT;
-    let (found, _) = repo_rules(Path::new("git"), wt, deadline, &changed)?;
+    let found = match changed.is_empty() {
+        true => Vec::new(),
+        false => repo_rules(Path::new("git"), wt, deadline, &changed)?.0,
+    };
+    let texts: Vec<_> = found.iter().map(|f| f.text.as_str()).collect();
     let read = if found.is_empty() {
         None
     } else {
-        read_here(wt)
+        read_here(wt, &texts)
     };
-    let files = found.into_iter().filter(|f| {
-        let at = real(&wt.join(&f.path));
-        let seen = |r: &PathBuf| glob(&r.to_string_lossy(), &at.to_string_lossy());
-        !read.iter().flatten().any(seen)
-    });
-    let files = files.map(|f| {
+    let known = read.is_some();
+    let read = read.unwrap_or_else(|| vec![false; found.len()]);
+    let files = found.into_iter().zip(read).filter(|(_, read)| !read);
+    let files = files.map(|(f, _)| {
         let why = why(&f, &changed);
         (f, why)
     });
     Ok(Unread {
         files: files.collect(),
-        known: read.is_some(),
+        known,
     })
 }
 
-/// What the lane's Claude sessions read; None when no transcript shows it, as for codex and cursor.
-fn read_here(wt: &Path) -> Option<BTreeSet<PathBuf>> {
-    let chat = std::env::var("CLAUDE_CODE_SESSION_ID").ok()?;
-    let chat = transcript(&chat)?;
-    let read = files_read(chat.parent()?, wt.to_str()?).ok()??;
-    Some(read.iter().map(|p| real(p)).collect())
-}
-
-/// Claude Code names a file behind a link by its own path.
-fn real(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.into())
+/// Which of `texts` this session was shown; None when no transcript tells, as for codex and cursor.
+fn read_here(wt: &Path, texts: &[&str]) -> Option<Vec<bool>> {
+    let chat = transcript(&std::env::var("CLAUDE_CODE_SESSION_ID").ok()?)?;
+    shown(&chat, wt.canonicalize().ok()?.to_str()?, texts).ok()?
 }
 
 fn failed(e: &CliError) -> String {

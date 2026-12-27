@@ -14,10 +14,10 @@ file. `review eval` and `review pr` give the same.
 `check run plan` and `check run diff` name in `rules`, a text, the rule files that match the lane's files (the plan's: the paths it
 names that exist, or would be new in a folder that does) and that the lane has not read, each with why it applies: once per commit
 or plan, not when the result is `replayed`. Those to read are the first 32 KiB, in the review's order; the rest is named apart.
-`verify` ends with the ones never read, in `rules`, which blocks nothing. No `rules` key: none is left to read. Read means that a
-Claude session started in the worktree opened the file (`Read`, or `cat`, `sed`, `head` and the like in `Bash`; not after a `cd` in
-the same command) or that Claude Code loaded it, by the transcript; a subagent's reading does not count. Where no transcript shows
-it (codex, cursor, a run outside the lane's session) all that match are named, as not known. The symlinks and imports the matcher
+`verify` that got past its diff step ends with the ones never read, in `rules`, which blocks nothing. No `rules` key there: none is
+left to read. Read means that the transcript of the Claude session that runs the command shows at least half of the file's lines, in
+what a tool answered or Claude Code loaded; a subagent's reading and an earlier session's do not count. Where no transcript shows it
+(codex, cursor, a session not started in the worktree) all that match are named, as not known. The symlinks and imports the matcher
 does not follow are named to the review only.
 
 `check waive`: write. `size` with no `--lines`: only a session that has held the lane. The others without the owner's yes: never

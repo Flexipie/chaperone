@@ -1,9 +1,9 @@
 //! Reads token usage out of agent transcripts: R11's normalized fields per
-//! provider message, plus the ids that place it. Counts, ids, model names,
-//! a subagent's type and description, and the paths a lane read leave this
-//! module; message text never does.
+//! provider message, plus the ids that place it. Counts, ids, model names
+//! and a subagent's type and description leave this module; message text
+//! never does.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -102,63 +102,73 @@ fn started_in(session: &Path, worktree: &str) -> io::Result<bool> {
     Ok(first(session, b"\"cwd\"", cwd)?.unwrap_or(false))
 }
 
-/// Commands that print the files they are given.
-const READERS: [&str; 8] = ["bat", "cat", "head", "less", "more", "nl", "sed", "tail"];
-
-/// The files the Claude sessions of the `<config>/projects` folder `project` that started in
-/// `worktree` have seen, a shell pattern as it was given: those they opened with `Read` or a
-/// [`READERS`] command, and those Claude Code loaded itself. None when it holds no such session.
-pub fn files_read(project: &Path, worktree: &str) -> io::Result<Option<BTreeSet<PathBuf>>> {
-    let mut read = None;
-    for file in dir(project)?.into_iter().flatten() {
-        let path = file?.path();
-        if jsonl_stem(&path, "").is_none() || !started_in(&path, worktree)? {
-            continue;
-        }
-        let read = read.get_or_insert_with(BTreeSet::new);
-        lines(&path, |line| {
-            let row = parse(line, b"\"tool_use\"").or_else(|| parse(line, b"\"attachment\""));
-            // A subagent's reads are not in the lane's context.
-            if let Some(row) = row.filter(|d| d["isSidechain"] != true) {
-                seen(&row, worktree, read);
-            }
-            true
-        })?;
+/// For each of `texts`, whether the Claude session whose transcript is at `path` was shown it: at
+/// least half of its lines, less a `---` header (Claude Code drops it), in what tools answered or
+/// Claude Code loaded. None for a session that did not start in `worktree`.
+pub fn shown(path: &Path, worktree: &str, texts: &[&str]) -> io::Result<Option<Vec<bool>>> {
+    if !started_in(path, worktree)? {
+        return Ok(None);
     }
-    Ok(read)
-}
-
-fn seen(row: &Value, worktree: &str, read: &mut BTreeSet<PathBuf>) {
-    let cwd = Path::new(str_at(row, "cwd").unwrap_or(worktree));
-    let loaded = &row["attachment"];
-    let files = match str_at(loaded, "type") {
-        Some("nested_memory") => std::slice::from_ref(loaded),
-        Some("instructions") => loaded["files"].as_array().map_or(&[][..], Vec::as_slice),
-        _ => &[],
-    };
-    read.extend(
-        files
-            .iter()
-            .filter_map(|f| str_at(f, "path"))
-            .map(PathBuf::from),
-    );
-    let content = row["message"]["content"].as_array().into_iter().flatten();
-    for call in content.filter(|c| c["type"] == "tool_use") {
-        let input = &call["input"];
-        match str_at(call, "name") {
-            Some("Read") => read.extend(str_at(input, "file_path").map(|p| cwd.join(p))),
-            Some("Bash") => {
-                let command = str_at(input, "command").unwrap_or_default();
-                for part in command.split(['&', '|', ';', '\n', '(', ')', '`']) {
-                    let mut words = part.split_whitespace();
-                    if words.next().is_some_and(|w| READERS.contains(&w)) {
-                        read.extend(words.map(|w| cwd.join(w.trim_matches(['"', '\'']))));
-                    }
+    let wanted: Vec<HashSet<&str>> = texts.iter().map(|t| body_lines(t).collect()).collect();
+    let mut missing: HashSet<&str> = wanted.iter().flatten().copied().collect();
+    lines(path, |line| {
+        let row = parse(line, b"\"tool_result\"").or_else(|| parse(line, b"\"attachment\""));
+        // A subagent's reads are not in the lane's context.
+        if let Some(row) = row.filter(|d| d["isSidechain"] != true) {
+            for text in given(&row) {
+                for line in text.lines().map(str::trim) {
+                    missing.remove(line);
+                    missing.remove(unnumbered(line));
                 }
             }
-            _ => {}
         }
+        true
+    })?;
+    let half = |w: &HashSet<&str>| w.intersection(&missing).count() * 2 <= w.len();
+    Ok(Some(wanted.iter().map(half).collect()))
+}
+
+fn body_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rows = text.lines().map(str::trim);
+    let header = rows.clone().next() == Some("---") && rows.clone().skip(1).any(|l| l == "---");
+    if header {
+        rows.next();
+        rows.by_ref().find(|l| *l == "---");
     }
+    rows.filter(|l| !l.is_empty())
+}
+
+/// `Read` puts each line's number and a tab or an arrow before it.
+fn unnumbered(line: &str) -> &str {
+    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let text = rest
+        .strip_prefix(['\t', '\u{2192}'])
+        .filter(|_| rest.len() < line.len());
+    text.map_or(line, str::trim)
+}
+
+/// The texts a row put in the context: tool answers, and the files Claude Code loaded.
+fn given(row: &Value) -> Vec<&str> {
+    let loaded = &row["attachment"];
+    match str_at(loaded, "type") {
+        Some("nested_memory") => {
+            return str_at(&loaded["content"], "content").into_iter().collect();
+        }
+        Some("instructions") => {
+            let files = loaded["files"].as_array().into_iter().flatten();
+            return files.filter_map(|f| str_at(f, "content")).collect();
+        }
+        _ => {}
+    }
+    let content = row["message"]["content"].as_array().into_iter().flatten();
+    let answers = content
+        .filter(|c| c["type"] == "tool_result")
+        .map(|c| &c["content"]);
+    let texts = answers.flat_map(|a| match a {
+        Value::Array(parts) => parts.iter().filter_map(|p| str_at(p, "text")).collect(),
+        text => Vec::from_iter(text.as_str()),
+    });
+    texts.collect()
 }
 
 /// Claude Code writes `<synthetic>` messages itself, as after an API error.
