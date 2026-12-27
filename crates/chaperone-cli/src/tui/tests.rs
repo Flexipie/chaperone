@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use chaperone_core::ledger::{Actor, Evidence, Ledger};
-use chaperone_core::queue::Level;
+use chaperone_core::queue::{Level, QueueAdd};
 use chaperone_core::work::{ClaimInput, CreateInput};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -3072,4 +3072,173 @@ fn a_question_starts_with_why_the_work_exists() {
     };
     let why = at("Why ", "stored: \"Ann lost a draft.\"");
     assert!(why.is_some() && why < at("Asks ", "keep it?"), "{lines:#?}");
+}
+
+fn sent(mut row: Value) -> Value {
+    row["full_send"] = json!({"event": 7, "by": "owner", "at": "2026-01-01T00:00:00.000Z"});
+    row
+}
+
+fn full_send(machine: Option<&str>, name: &str, on: bool) -> Option<Job> {
+    Some(Job::FullSend {
+        machine: machine.map(String::from),
+        name: name.into(),
+        on,
+    })
+}
+
+/// (cases click, unread-field)
+#[test]
+fn full_send_asks_before_on_and_not_before_off_on_the_machine_of_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    assert_eq!(press(&mut app, KeyCode::Char('f')), None);
+    let shown = screen(&mut app, 100, 30).join("\n");
+    assert!(shown.contains("Turn full send on for r#1?"), "{shown}");
+    assert!(
+        shown.contains("merge every PR, each merge stays yours"),
+        "{shown}"
+    );
+    assert_eq!(
+        press(&mut app, KeyCode::Char('y')),
+        full_send(None, "o/r#1", true)
+    );
+    app.done(false, Err("server: its chaperone is too old".into()));
+    let shown = screen(&mut app, 100, 30).join("\n");
+    assert!(shown.contains("! server: its chaperone is too old"));
+    press(&mut app, KeyCode::Esc);
+
+    app.load(Ok(Snapshot {
+        lanes: vec![
+            on("laptop", lane(5, "here", "idle")),
+            on("server", sent(lane(5, "there", "idle"))),
+        ],
+        ..Snapshot::default()
+    }));
+    app.tab = Tab::Lanes;
+    press(&mut app, KeyCode::End);
+    let bar = screen(&mut app, 160, 30).pop().unwrap();
+    let column = bar.find("f full send off").unwrap() as u16;
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row: 29,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_eq!(
+        app.on(Event::Mouse(click)),
+        full_send(Some("server"), "5", false)
+    );
+    assert!(app.dialog.is_none());
+}
+
+/// (case merge-page)
+#[test]
+fn a_lane_or_item_with_full_send_on_is_marked_everywhere_it_is_listed() {
+    let (plain, on) = (lane(1, "plain", "idle"), sent(lane(2, "sent", "idle")));
+    let mut app = app(vec![ready(1), ready(2)], vec![plain, on]);
+    let mut data = app.data.take().unwrap();
+    let titled = |key: &str, title: &str| {
+        let mut item = queued(key, None);
+        item["title"] = json!(title);
+        item
+    };
+    data.queue = vec![titled("o/r#3", "later"), sent(titled("o/r#4", "next"))];
+    app.load(Ok(data));
+    for tab in [Tab::Home, Tab::Lanes, Tab::Queue] {
+        app.tab = tab;
+        let shown = screen(&mut app, 100, 60).join("\n");
+        assert!(tab == Tab::Queue || shown.contains("» sent"), "{shown}");
+        assert!(tab == Tab::Lanes || shown.contains("» next"), "{shown}");
+        assert!(
+            !shown.contains("» plain") && !shown.contains("» later"),
+            "{shown}"
+        );
+    }
+    app.tab = Tab::Inbox;
+    for on in [false, true] {
+        press(&mut app, KeyCode::Char('m'));
+        let shown = screen(&mut app, 100, 40).join("\n");
+        assert_eq!(shown.contains("Full send   on, turned on"), on, "{shown}");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down);
+    }
+}
+
+/// (cases lane-gone, moved-mid-run, agent-session)
+#[test]
+fn full_send_goes_to_the_lane_an_item_became_and_to_none_that_ended() {
+    let name = "tui::tests::full_send_goes_to_the_lane_an_item_became_and_to_none_that_ended";
+    let Ok(session) = std::env::var("CHAPERONE_TEST_FULL_SEND") else {
+        for session in ["owner", "agent"] {
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", name]);
+            again.env("CHAPERONE_TEST_FULL_SEND", session);
+            for marker in SESSION_MARKERS {
+                match session {
+                    "agent" => again.env(marker, "1"),
+                    _ => again.env_remove(marker),
+                };
+            }
+            let out = again.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let ledger = Ledger::open_and_migrate(&db).unwrap();
+    let who = owner().or_owner().unwrap();
+    let add = QueueAdd {
+        key: "o/r#1".into(),
+        ..QueueAdd::default()
+    };
+    ledger.queue_add(&who, &add, false).unwrap().unwrap();
+    let me = Actor {
+        agent: Some("lane".into()),
+        session: Some("s".into()),
+    };
+    let new = CreateInput {
+        title: "t".into(),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        source: Some("github".into()),
+        source_id: Some("o/r#1".into()),
+        ..CreateInput::default()
+    };
+    ledger.work_create(&me, &new, None, false).unwrap().unwrap();
+    let claimed = ledger.work_claim(&me, 1, &ClaimInput::default(), None, false);
+    claimed.unwrap().unwrap();
+    let run = |name, on| full_send(None, name, on).unwrap().run(&db, &owner(), false);
+    if session == "agent" {
+        let why = run("o/r#1", true).unwrap_err();
+        assert!(why.contains("`queue full-send on` is the owner's"), "{why}");
+        assert!(ledger.full_send(1).unwrap().is_none());
+        return;
+    }
+    let said = run("o/r#1", true).unwrap();
+    assert!(said.starts_with("Full send is on for o/r#1"), "{said}");
+    assert!(ledger.full_send(1).unwrap().is_some());
+    assert_eq!(run("1", false).unwrap(), "Full send is off for o/r#1");
+    assert!(ledger.full_send(1).unwrap().is_none());
+
+    let ended = ledger.work_cancel(&me, 1, Some("r".into()), None, None, false);
+    ended.unwrap().unwrap();
+    let why = run("1", true).unwrap_err();
+    assert!(why.contains("queued issue or open lane"), "{why}");
+    assert!(ledger.full_send(1).unwrap().is_none());
+}
+
+/// (case none-repo)
+#[test]
+fn what_a_write_says_is_whole_on_80_columns() {
+    let mut app = queue(vec![queued("o/r#1", None)], 0);
+    let said = "Full send is on for Flexipie/chaperone#793 on server: \
+        Flexipie/chaperone leaves every merge to the owner ([risk] orchestrator = \"none\"), so its \
+        orchestrator still merges nothing";
+    app.toast = Some((Ok(said.into()), std::time::Instant::now()));
+    let shown = screen(&mut app, 80, 24).join(" ").replace('─', " ");
+    let shown: Vec<&str> = shown.split_whitespace().collect();
+    assert!(shown.join(" ").contains(said), "{shown:?}");
+    screen(&mut app, 20, 3);
 }

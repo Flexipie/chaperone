@@ -166,6 +166,11 @@ pub fn refusal(what: &str) -> CliError {
     ))
 }
 
+/// Whether an agent's session asks, which needs the owner's words for what is theirs.
+pub fn by_agent(who: &ActorArgs) -> bool {
+    in_agent_session() || orchestrates(&who.resolve(), None)
+}
+
 pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     if !asked.yes() {
         let name = cmd.write_name();
@@ -177,7 +182,7 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
         let name = name.filter(|n| OWNERS.contains(n));
         let kept = name.filter(|_| !open_to_agents(cmd));
         return match kept {
-            Some(name) if in_agent_session() || orchestrates(&asked.who.resolve(), None) => {
+            Some(name) if by_agent(&asked.who) => {
                 asked.who.or_owner()?;
                 Err(refusal(name))
             }
