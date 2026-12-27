@@ -577,6 +577,8 @@ pub struct BaseCode {
     pub generated: Vec<String>,
     /// Jobs that must pass where a merge of the base leaves the tests to CI (#653).
     pub ci_tests: Vec<String>,
+    /// This machine is a Mac that runs a suite of `[tests]`, which those jobs do not (#728).
+    pub mac_suite_here: bool,
     /// Paths beside `.github/` and `.config/` that decide what those jobs prove (#765).
     pub ci_config: Vec<String>,
     pub risk: RiskRules,
@@ -657,6 +659,11 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         )));
     }
     let (ci_tests, ci_config) = ci.map_or_else(Default::default, |ci| (ci.tests, ci.config));
+    let suites = profile.remove("tests").filter(|_| !ci_tests.is_empty());
+    let suites = suites.map(toml::Value::try_into::<Tests>).transpose();
+    let suites = suites.map_err(bad)?.map_or_else(Vec::new, |t| t.suites);
+    let mac_suite_here = (suites.iter())
+        .any(|s| matches!(s.needs.system, System::Macos) && s.needs.lacks().is_none());
     let risk = profile
         .remove("risk")
         .map(toml::Value::try_into::<RiskRules>);
@@ -732,6 +739,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         snapshots,
         generated,
         ci_tests,
+        mac_suite_here,
         ci_config,
         risk,
         companions,

@@ -5824,6 +5824,30 @@ fn a_first_review_starts_no_tests_left_to_ci() {
 }
 
 #[test]
+fn a_mac_runs_its_suite_on_a_merge_of_the_base_itself() {
+    let suite = "[[tests.suites]]\nname = \"mac\"\nneeds = { system = \"macos\" }\n\
+                 commands = [[\"true\"]]\n";
+    for (system, here) in [("macos", true), ("linux", false)] {
+        let lane = claimed_on(clean(), &format!("{CI}{suite}"));
+        lane.plan("1. do it\n");
+        lane.commit();
+        let check = |check: &str| {
+            let args = ["check", "run", check, "--work", "1"];
+            let (code, out) = lane.run_env("lane", &args, &[("CHAPERONE_TEST_SYSTEM", system)]);
+            assert_eq!(code, 0, "{out}");
+            out["payload"].clone()
+        };
+        assert_eq!(check("tests")["result"], "pass");
+        merge_main(&lane, "main.rs");
+        assert_eq!(
+            check("diff")["tests_left_to_ci"].is_null(),
+            here,
+            "{system}"
+        );
+    }
+}
+
+#[test]
 fn any_other_merge_runs_the_tests_here() {
     let lane = claimed_on(clean(), "");
     lane.plan("1. do it\n");

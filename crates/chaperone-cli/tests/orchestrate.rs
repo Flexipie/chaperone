@@ -3318,3 +3318,37 @@ fn a_merge_no_workflow_runs_on_is_read_for_ten_minutes() {
     assert_eq!(ci(&s), json!([]));
     assert!(s.judge().is_empty());
 }
+
+#[test]
+fn a_red_job_is_told_after_an_hour_though_another_run_is_open() {
+    let s = Setup::new(1);
+    s.on();
+    s.merged(
+        &"a".repeat(40),
+        "WAITING",
+        &[("test (macos)", "FAILURE", "")],
+    );
+    let why = |s: &Setup| s.ok("queue", &["queue", "run"])["ci"][0]["why"].take();
+    assert_eq!(why(&s), "a workflow run is not finished");
+    s.silent(61);
+    assert_eq!(why(&s), "red after the merge: test (macos)");
+}
+
+#[test]
+fn jobs_github_did_not_give_are_read_again() {
+    let s = Setup::new(1);
+    s.on();
+    s.merged(
+        &"a".repeat(40),
+        "COMPLETED",
+        &[("test (macos)", "FAILURE", "")],
+    );
+    let checks = std::fs::read_to_string(s.path("checks")).unwrap();
+    let mut cut: Value = serde_json::from_str(&checks).unwrap();
+    cut["data"]["p0"]["pullRequest"]["mergeCommit"]["statusCheckRollup"] = Value::Null;
+    s.set("checks", &cut.to_string());
+    let why = |s: &Setup| s.ok("queue", &["queue", "run"])["ci"][0]["why"].take();
+    assert_eq!(why(&s), "its jobs were not read");
+    s.set("checks", &checks);
+    assert_eq!(why(&s), "red after the merge: test (macos)");
+}

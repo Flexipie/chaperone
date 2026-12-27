@@ -249,7 +249,6 @@ fn merged(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
     Ok(done)
 }
 
-/// The red jobs of the workflows on `commit`, or why that is not known yet.
 fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<Vec<String>, String> {
     let oid = on["oid"].as_str().unwrap_or_default();
     if !sha_prefix_eq(commit, oid, 7..=40, false) {
@@ -261,9 +260,7 @@ fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<Vec<String>, String> 
     if runs.clone().next().is_none() && mins < NO_CI_MINS {
         return Err("no workflow run is there yet".into());
     }
-    if runs.clone().any(|s| s["status"] != "COMPLETED") {
-        return Err("a workflow run is not finished".into());
-    }
+    let running = runs.clone().any(|s| s["status"] != "COMPLETED");
     let checks = &on["statusCheckRollup"]["contexts"];
     let timed_out = |c: &Value| {
         let notes = c["annotations"]["nodes"].as_array().into_iter().flatten();
@@ -274,13 +271,25 @@ fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<Vec<String>, String> 
         Some("CANCELLED") => timed_out(c),
         _ => check_state(c) == "fail",
     };
-    let jobs = checks["nodes"].as_array().into_iter().flatten();
+    let jobs = checks["nodes"].as_array();
+    // A run cancelled before it began, or that could not start, lists no job.
+    let no_job = |s: &&Value| {
+        let how = s["conclusion"].as_str();
+        matches!(how, Some("CANCELLED" | "STARTUP_FAILURE"))
+    };
+    if jobs.is_none() && !runs.clone().all(|s| no_job(&s)) {
+        return Err("its jobs were not read".into());
+    }
+    let jobs = jobs.into_iter().flatten();
     let jobs = jobs.filter(|c| c["checkSuite"]["workflowRun"].is_object());
     let red = jobs.filter(red).filter_map(|c| c["name"].as_str());
-    // Such a run, of a workflow file GitHub cannot read, lists no job.
     let unread = runs.filter(|s| s["conclusion"] == "STARTUP_FAILURE");
     let unread = unread.map(|_| "a workflow that could not start");
     let red: Vec<_> = red.chain(unread).map(String::from).collect();
+    // Another run may wait for days, as for an approval.
+    if running && (red.is_empty() || mins < CI_MINS) {
+        return Err("a workflow run is not finished".into());
+    }
     match part(checks).filter(|_| red.is_empty()) {
         Some(part) => Err(format!("of its checks, {part}")),
         None => Ok(red),

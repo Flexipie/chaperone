@@ -2091,7 +2091,8 @@ pub(crate) fn run_diff(
     if let Some(from) = verdict::passing_tests(ledger, work)?
         && from != input.head
     {
-        let jobs = found.as_ref().map_or(&[][..], |f| &f.ci_tests);
+        let ci = found.as_ref().filter(|f| !f.mac_suite_here);
+        let jobs = ci.map_or(&[][..], |f| &f.ci_tests);
         if no_code_since(&wt, &from, &input.head, globs, not_code, &[]) {
             input
                 .fields
