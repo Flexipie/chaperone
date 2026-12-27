@@ -2769,7 +2769,6 @@ fn a_lane_is_told_which_matching_rules_it_has_not_read() {
     assert!(told.contains("is not known"), "{told}");
     assert!(told.contains("CLAUDE.md`: for the whole repo"), "{told}");
     assert!(told.contains("lib.md") && !told.contains("ts.md"), "{told}");
-    assert_eq!(run(&diff, &gone).get("rules"), None);
 
     lane.smoke();
     let verify = ["verify", "--work", "1"];
@@ -2799,6 +2798,35 @@ fn a_lane_is_told_which_matching_rules_it_has_not_read() {
     let read = json!({"type": "user", "message": {"content": [{"type": "tool_result",
         "content": "---\npaths: lib.rs\n---\nlib\n"}]}});
     assert_eq!(run(&verify, &chat(&[loaded, read])).get("rules"), None);
+}
+
+#[test]
+fn a_listing_of_the_rules_that_failed_comes_again_on_the_same_commit() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    git(&lane.wt, &["add", "."], &[("CLAUDE.md", b"root\n")]);
+    git(&lane.wt, &["commit", "-qm", "rules"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    git(&lane.wt, &main, &[]);
+    lane.commit();
+    let fake = lane.dir.path().join("bin/git");
+    let script = "#!/bin/sh\ncase \"$*\" in *\"--literal-pathspecs ls-tree\"*) exit 1;; esac\n\
+                  PATH=\"${PATH#*:}\" exec git \"$@\"\n";
+    std::fs::write(&fake, script).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&fake, mode).unwrap();
+    let diff = || lane.run("lane", &["check", "run", "diff", "--work", "1"]).1;
+    let failed = diff();
+    let why = failed["rules"].as_str().unwrap();
+    assert!(why.contains("could not be listed"), "{why}");
+
+    std::fs::remove_file(&fake).unwrap();
+    let again = diff();
+    assert_eq!(again["replayed"], true);
+    let told = again["rules"].as_str().unwrap();
+    assert!(
+        told.ends_with("- `CLAUDE.md`: for the whole repo"),
+        "{told}"
+    );
 }
 
 #[test]

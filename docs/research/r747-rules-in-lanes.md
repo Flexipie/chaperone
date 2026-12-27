@@ -34,7 +34,7 @@ token, read from cache again on each turn of the lane, as if it was told on its 
 | Tokens read from cache added, at most | 3.8% | 7.4% |
 
 - No lane had read all that match: each of the 15 went to its first check with some unread.
-- A lane that does not read them gets the text again at each new commit.
+- A lane that does not read them gets the text again at each check of its plan or diff.
 - One file can be large (up to 37 KB there): the first file past the 32 KiB is still named to read, the
   ones after it only by name.
 - A repo with no rule files gets no text, so nothing is added.

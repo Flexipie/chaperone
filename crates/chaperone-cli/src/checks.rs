@@ -194,7 +194,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 no_room_stops(ledger, &actor, work, why)?;
             }
             match ran? {
-                Outcome::One(mut recorded) if recorded["replayed"] != true => {
+                Outcome::One(mut recorded) => {
                     let told = match (kind, &plan) {
                         (RunKind::Plan, Some(plan)) => lane_rules::for_plan(ledger, work, plan),
                         (RunKind::Diff, _) => lane_rules::for_diff(ledger, db, work),
