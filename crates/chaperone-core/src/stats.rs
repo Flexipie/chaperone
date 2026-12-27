@@ -15,7 +15,7 @@ use crate::queue::LANE_REPO;
 use crate::spec::slice::section_for;
 use crate::unreliable::shown;
 use crate::usage::{FRESH, SPLIT};
-use crate::work::{IS_HANDOFF, SLOT_RUN};
+use crate::work::{IS_HANDOFF, SLOT_RUN, first_claim};
 
 mod report;
 
@@ -709,9 +709,6 @@ impl Lane {
             self.account = named.map(Into::into);
         }
         match e.kind.as_str() {
-            "lane.claimed" if self.claimed.is_none() => {
-                self.claimed = Some((e.at.clone(), e.day));
-            }
             "usage.reported" => {
                 let step = e.step.as_deref().unwrap_or_default();
                 Spent::file(&mut self.steps, &mut self.sessions, step, e);
@@ -1096,6 +1093,7 @@ impl Ledger {
                     kind: r.get(2)?,
                     pipeline_id,
                     schema2,
+                    claimed: first_claim(conn, id)?,
                     ..Lane::default()
                 });
             }

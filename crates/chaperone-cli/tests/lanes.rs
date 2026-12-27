@@ -523,6 +523,7 @@ fn one_lanes_page() {
         "answer: blue",
         "Findings\nnone recorded",
         "tokens    none recorded",
+        "started   2",
         "but it could not be read",
     ] {
         assert!(page.contains(part), "no {part:?} in:\n{page}");
@@ -532,9 +533,10 @@ fn one_lanes_page() {
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("not_found"));
 }
 
-/// `repo`, and from the lane's usage its newest own model and its tokens
-/// without cache reads; `pane` from herdr. A done lane, or one with no usage,
-/// has neither.
+/// `repo`, and from the lane's usage its newest own model, its tokens
+/// without cache reads, those it read from cache and the total; `pane` from
+/// herdr. A done lane, or one with no usage, has none of them, and a count
+/// no message reported is null. `started_at` is null before the first claim.
 #[test]
 fn model_tokens_and_pane() {
     let s = setup();
@@ -544,9 +546,11 @@ fn model_tokens_and_pane() {
         (1, "parent", "new"),
         (1, "subagent", "helper"),
         (8, "parent", "new"),
+        (4, "parent", "new"),
     ] {
+        let read = (lane != 4).then_some(5000);
         let usage = json!({"source": source, "model": model, "uncached_input": 1,
-            "cache_write": 20, "cache_read": 5000, "output": 300});
+            "cache_write": 20, "cache_read": read, "output": 300});
         conn.execute(
             "INSERT INTO events (at, lane_id, kind, payload_json)
              VALUES ('2026-01-01T00:00:00.000Z', ?1, 'usage.reported', ?2)",
@@ -554,6 +558,12 @@ fn model_tokens_and_pane() {
         )
         .unwrap();
     }
+    conn.execute(
+        "INSERT INTO events (at, lane_id, kind, payload_json)
+         VALUES ('2026-01-01T00:00:00.000Z', 5, 'usage.reported', '{\"source\": \"harness\"}')",
+        [],
+    )
+    .unwrap();
     let herdr = json!({"result": {"agents": [
         {"name": "r-1", "pane_id": "wX:p2", "agent_status": "working"}]}});
     let (rows, _) = s.lanes(false, (&json!({"data": {}}), 0), (&herdr, 0));
@@ -564,6 +574,34 @@ fn model_tokens_and_pane() {
     assert_eq!(of("o/r#1"), json!(["o/r", "new", 963, "wX:p2"]));
     assert_eq!(of("o/r#2"), json!(["o/r", null, null, null]));
     assert_eq!(of("o/r#8"), json!(["o/r", null, null, null]));
+    let counts = |key: &str| {
+        ["new_tokens", "cache_read_tokens", "total_tokens"].map(|k| rows[key][k].as_i64())
+    };
+    assert_eq!(counts("o/r#1"), [Some(963), Some(15_000), Some(15_963)]);
+    assert_eq!(counts("o/r#2"), [None; 3]);
+    assert_eq!(
+        counts("o/r#5"),
+        [None; 3],
+        "a session that reported no count"
+    );
+    assert_eq!(counts("o/r#4"), [Some(321), None, None]);
+    let claimed: Option<String> = conn
+        .query_row("SELECT claimed_at FROM lanes WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows["o/r#1"]["started_at"], json!(claimed));
+    assert_eq!(rows["o/r#7"]["started_at"], Value::Null);
+
+    let page = |lane: &str| {
+        let mut cmd = Command::new(BIN);
+        cmd.arg("--db").arg(&s.db).args(["lane", lane]);
+        String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+    };
+    let (one, never) = (page("1"), page("7"));
+    let numbers = "tokens    963 new, 15000 read from cache, 15963 total\n";
+    assert!(one.contains(numbers), "{one}");
+    assert!(never.contains("started   none recorded"), "{never}");
 }
 
 #[test]

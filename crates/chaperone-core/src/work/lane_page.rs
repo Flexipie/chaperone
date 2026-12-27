@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::lanes::first_claim;
 use super::merge_page::{MergePage, merge_page};
 use super::step::{Progress, progress};
 use super::{Handoff, IS_HANDOFF, WorkItem, get_row, handoff_at};
@@ -48,6 +49,14 @@ pub struct LaneStory {
     pub other_lanes: Vec<i64>,
     #[serde(flatten)]
     pub progress: Progress,
+    /// When it was first claimed. This and the next two are None in the page of an older chaperone.
+    #[serde(default)]
+    pub started_at: Option<String>,
+    /// The newest time each happened.
+    #[serde(default)]
+    pub taken_over_at: Option<String>,
+    #[serde(default)]
+    pub reopened_at: Option<String>,
     /// The newest handoff's that states one, as `decisions` is.
     pub goal: Option<String>,
     pub ready: bool,
@@ -166,6 +175,13 @@ impl Ledger {
             Err(r) => return Ok(Err(r)),
         };
         let page = self.page_in(&tx, id)?;
+        let (taken_over_at, reopened_at) = tx.query_row(
+            "SELECT max(at) FILTER (WHERE kind = 'lane.taken_over'),
+                    max(at) FILTER (WHERE kind = 'lane.reopened')
+               FROM events WHERE lane_id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         let board = self.work_board_item(id, now)?;
         let refused = self.refused(board.as_ref().filter(|_| page.merged.is_none()))?;
         let ready = refused.is_none() && board.as_ref().is_some_and(|b| b.ready);
@@ -183,6 +199,9 @@ impl Ledger {
         Ok(Ok(LaneStory {
             merge_page: Some(before_merge),
             other_lanes,
+            started_at: first_claim(&tx, id)?.map(|c| c.0),
+            taken_over_at,
+            reopened_at,
             progress: progress(&tx, &item, now, page.merged.is_some(), ready)?,
             goal: briefs().map(|b| b.goal.clone()).find(|g| !g.is_empty()),
             ready,
