@@ -35,7 +35,7 @@ code = ["pipelines/**", "plugin/**", "docs/cli-contract.md", "docs/cli-contract/
 # `No-companion: <name> <why>`.
 [[companions]]
 name = "cli-contract"
-when = ["crates/chaperone-cli/src/cli.rs"]
+when = ["crates/chaperone-cli/src/cli.rs", "crates/chaperone-cli/src/cli/**"]
 needs = ["docs/cli-contract.md", "docs/cli-contract/**"]
 
 # The case catalogue: the states and inputs the bugs that escaped merged lanes came from.
