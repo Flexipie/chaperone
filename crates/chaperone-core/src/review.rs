@@ -2490,6 +2490,11 @@ impl HighRisk {
         Ok(state)
     }
 
+    /// How many times its findings went back to the lane, those open now included.
+    pub fn round(&self) -> i64 {
+        self.rechecks + 1
+    }
+
     /// Whether a fix of its open findings would still be rechecked. Not once a fix or a proof had
     /// all its attempts: another commit would only be for another review.
     pub fn rechecks_next(&self, plan: &Plan<'_>) -> bool {

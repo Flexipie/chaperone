@@ -30,7 +30,8 @@ use crate::cli::ActorArgs;
 use crate::high_risk;
 use crate::holds;
 use crate::inbox::{
-    answer_as, choice_row, lane_row, line, open_risk_or_waits, question_row, span, there, unbroken,
+    OPEN_RISK, answer_as, choice_row, lane_row, line, open_risk, open_risk_or_waits, question_row,
+    span, there, unbroken,
 };
 use crate::issues;
 use crate::lanes::herdr_agents;
@@ -285,6 +286,13 @@ fn read(
             let counts_from = ledger.now()?;
             thing(id.clone(), &counts_from, &line(&row, ""))?;
             gone.push(id);
+        } else if !asked
+            && let Some((round, why, at)) = open_risk(ledger, w.id)?
+            && round > 2
+        {
+            // A lane at work: its first two rounds are its own to fix.
+            let id = format!("stuck:{}:{at}", w.id);
+            thing(id, &at, &line(&lane_row(&lane, OPEN_RISK, Some(&why)), ""))?;
         }
     }
     for (work, pr, at) in ledger.orchestrator_merges(repo)? {
