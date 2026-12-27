@@ -50,7 +50,8 @@ const FIELDS: &str = "state mergeable headRefOid
     ... on StatusContext { context state } } } } } } }";
 
 const MERGED: &str = "mergeCommit { oid
-  checkSuites(first: 100) { nodes { status conclusion workflowRun { databaseId } } }
+  checkSuites(first: 100) { nodes { status conclusion checkRuns(first: 1) { totalCount }
+    workflowRun { databaseId } } }
   statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename
     ... on CheckRun { name status conclusion checkSuite { workflowRun { databaseId } }
       annotations(first: 10) { nodes { message } } } } } } }";
@@ -231,16 +232,25 @@ fn merged(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
             Some(Err(why)) => Err(why.clone()),
             None => Err("its PR was not read".into()),
         };
-        let record = |red: &[String]| -> Result<(), CliError> {
+        let record = |red: &[String], over| -> Result<(), CliError> {
             let item = ledger.work_get(m.work, &ledger.now()?)??;
-            ledger.merged_ci(&by, &item, m, red)??;
+            ledger.merged_ci(&by, &item, m, (red, over))??;
             Ok(())
         };
+        let ended = ended.map(|(mut red, open)| {
+            red.retain(|job| !m.told.contains(job));
+            (red, open)
+        });
         let (did, why) = match ended {
             Err(why) => ("waits", why),
-            Ok(red) => match record(&red) {
+            // An open run may wait for days, as for an approval.
+            Ok((red, Some(why))) if red.is_empty() || m.mins < CI_MINS => ("waits", why),
+            Ok((red, open)) => match record(&red, open.is_none()) {
                 Err(e) => ("failed", ErrorBody::from_cli(&e).message),
-                Ok(()) if red.is_empty() => ("read", "no job is red after the merge".into()),
+                Ok(()) if red.is_empty() && m.told.is_empty() => {
+                    ("read", "no job is red after the merge".into())
+                }
+                Ok(()) if red.is_empty() => ("read", "no other job is red after the merge".into()),
                 Ok(()) => ("read", format!("red after the merge: {}", red.join(", "))),
             },
         };
@@ -249,7 +259,8 @@ fn merged(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
     Ok(done)
 }
 
-fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<Vec<String>, String> {
+/// Also why more may still come, if they may.
+fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<(Vec<String>, Option<String>), String> {
     let oid = on["oid"].as_str().unwrap_or_default();
     if !sha_prefix_eq(commit, oid, 7..=40, false) {
         return Err(format!("GitHub does not show it merged as {commit}"));
@@ -272,11 +283,7 @@ fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<Vec<String>, String> 
         _ => check_state(c) == "fail",
     };
     let jobs = checks["nodes"].as_array();
-    let no_job = |s: &&Value| {
-        let how = s["conclusion"].as_str();
-        matches!(how, Some("CANCELLED" | "STARTUP_FAILURE"))
-    };
-    if jobs.is_none() && !runs.clone().all(|s| no_job(&s)) {
+    if jobs.is_none() && runs.clone().any(|s| s["checkRuns"]["totalCount"] != 0) {
         return Err("its jobs were not read".into());
     }
     let jobs = jobs.into_iter().flatten();
@@ -284,15 +291,12 @@ fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<Vec<String>, String> 
     let red = jobs.filter(red).filter_map(|c| c["name"].as_str());
     let unread = runs.filter(|s| s["conclusion"] == "STARTUP_FAILURE");
     let unread = unread.map(|_| "a workflow that could not start");
-    let red: Vec<_> = red.chain(unread).map(String::from).collect();
-    // Another run may wait for days, as for an approval.
-    if running && (red.is_empty() || mins < CI_MINS) {
-        return Err("a workflow run is not finished".into());
-    }
-    match part(checks).filter(|_| red.is_empty()) {
-        Some(part) => Err(format!("of its checks, {part}")),
-        None => Ok(red),
-    }
+    let red = red.chain(unread).map(String::from).collect();
+    let open = match running {
+        true => Some("a workflow run is not finished".into()),
+        false => part(checks).map(|part| format!("of its checks, {part}")),
+    };
+    Ok((red, open))
 }
 
 fn ready_lane(

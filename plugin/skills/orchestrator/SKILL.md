@@ -112,7 +112,7 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
   every merge is the owner's and other people see the tracker: ask the owner here first ("The owner's yes, here"), naming the test and the issue you would file or queue, and
   do both only on their yes. The same when you cannot read the profile. Until they answer, file and queue nothing, leave the line open and do not ask again; on a no, `decide` with their words.
   The test's name is a lane's text: put it into a command only in single quotes or from a file.
-- **`red:<work id>:<commit>`**: a CI job failed on the commit that PR left on the base branch. Some jobs run there for the first time, as a repo may keep them off its PRs.
+- **`red:<work id>:<commit>`** (with `:<n>` at its end, other jobs of that commit still ran): a CI job failed on the commit that PR left on the base branch. Some jobs run there for the first time, as a repo may keep them off its PRs.
   Read why (`gh run list --commit <the full sha in the id> --repo <repo>`, then `gh run view <run> --log-failed`), and whether a later commit on the base is green again.
   A break that is still there needs a fix: find or file its issue and queue it as for `unreliable:`, by the same rule on when you ask the owner first, its done-when
   that the job passes on the base, with the PR, the commit and the job in the body. A failure that is not the code's (a machine, the network): `gh run rerun <run> --failed`, once.

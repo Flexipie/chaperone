@@ -3230,8 +3230,8 @@ fn a_prompted_lane_is_late_only_from_when_it_was_quiet_again() {
 const TIMEOUT: &str = "The job has exceeded the maximum execution time of 20m0s";
 
 impl Setup {
-    /// PR o/r#9 of lane 1, merged as `sha`, with what `gh` says of that commit.
-    fn merged(&self, sha: &str, status: &str, jobs: &[(&str, &str, &str)]) {
+    /// What `gh` says of commit `sha`, which PR o/r#9 left.
+    fn answer(&self, sha: &str, status: &str, jobs: &[(&str, &str, &str)]) {
         common::program(self.path("gh"), "[ \"$2\" = graphql ] && cat \"$H/checks\"");
         let run = json!({"databaseId": 5});
         let jobs = jobs.iter().map(|(name, how, note)| {
@@ -3240,10 +3240,16 @@ impl Setup {
         });
         let jobs: Vec<_> = jobs.collect();
         let commit = json!({"oid": sha,
-            "checkSuites": {"nodes": [{"status": status, "workflowRun": run}]},
+            "checkSuites": {"nodes": [{"status": status, "conclusion": "CANCELLED",
+                "checkRuns": {"totalCount": jobs.len()}, "workflowRun": run}]},
             "statusCheckRollup": {"contexts": {"totalCount": jobs.len(), "nodes": jobs}}});
         let pr = json!({"p0": {"pullRequest": {"mergeCommit": commit}}});
         self.set("checks", &json!({"data": pr}).to_string());
+    }
+
+    /// PR o/r#9 of lane 1, merged as `sha`.
+    fn merged(&self, sha: &str, status: &str, jobs: &[(&str, &str, &str)]) {
+        self.answer(sha, status, jobs);
         let at = Ledger::open(&self.path("ledger.db"))
             .unwrap()
             .now()
@@ -3320,18 +3326,29 @@ fn a_merge_no_workflow_runs_on_is_read_for_ten_minutes() {
 }
 
 #[test]
-fn a_red_job_is_told_after_an_hour_though_another_run_is_open() {
+fn a_red_job_is_told_after_an_hour_and_a_later_one_by_itself() {
     let s = Setup::new(1);
     s.on();
-    s.merged(
-        &"a".repeat(40),
-        "WAITING",
-        &[("test (macos)", "FAILURE", "")],
-    );
+    let sha = "a".repeat(40);
+    let first = ("budgets (linux)", "FAILURE", "");
+    s.merged(&sha, "WAITING", &[first]);
     let why = |s: &Setup| s.ok("queue", &["queue", "run"])["ci"][0]["why"].take();
     assert_eq!(why(&s), "a workflow run is not finished");
     s.silent(61);
+    assert_eq!(why(&s), "red after the merge: budgets (linux)");
+    assert_eq!(why(&s), "a workflow run is not finished");
+    let red = |s: &Setup| {
+        let mut ids = s.judge();
+        ids.retain(|id| id.starts_with("red:"));
+        ids
+    };
+    let early = format!("red:1:{sha}:0");
+    assert_eq!(red(&s), [&*early]);
+    s.ok(&s.holder(), &["decide", &early, "--why", "o/r#10"]);
+    s.answer(&sha, "COMPLETED", &[first, ("test (macos)", "FAILURE", "")]);
     assert_eq!(why(&s), "red after the merge: test (macos)");
+    assert_eq!(red(&s), [format!("red:1:{sha}")]);
+    assert_eq!(s.ok("queue", &["queue", "run"])["ci"], json!([]), "over");
 }
 
 #[test]

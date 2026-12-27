@@ -18,6 +18,8 @@ pub struct Unread {
     pub commit: String,
     /// Since the merge was recorded.
     pub mins: i64,
+    /// The red jobs recorded while others were still open.
+    pub told: Vec<String>,
 }
 
 pub struct Red {
@@ -28,11 +30,17 @@ pub struct Red {
 }
 
 impl Ledger {
-    /// The merges of the last three days in `repo` whose CI [`Ledger::merged_ci`] has not recorded.
+    /// The merges of the last three days in `repo` whose CI is not recorded as over.
     pub fn merged_ci_unread(&self, repo: &str) -> Result<Vec<Unread>, LedgerError> {
         let mut stmt = self.conn().prepare_cached(&format!(
             "SELECT lanes.id, e.payload_json->>'$.pr', e.payload_json->>'$.merge_sha' AS sha,
-                    (unixepoch(?2) - unixepoch(e.at)) / 60
+                    (unixepoch(?2) - unixepoch(e.at)) / 60,
+                    (SELECT json_group_array(j.value)
+                       FROM events o, json_each(o.payload_json, '$.main_ci.red') j
+                      WHERE o.idempotency_key > 'main_ci:' || lanes.id || ':'
+                              || (e.payload_json->>'$.merge_sha') || ':'
+                        AND o.idempotency_key < 'main_ci:' || lanes.id || ':'
+                              || (e.payload_json->>'$.merge_sha') || ';')
                FROM events e JOIN lanes ON lanes.id = e.lane_id
               WHERE e.kind = 'pr.merged' AND {LANE_REPO} = ?1 COLLATE NOCASE
                 AND e.at > strftime('%Y-%m-%dT%H:%M:%fZ', ?2, '-3 days')
@@ -41,23 +49,32 @@ impl Ledger {
               ORDER BY e.id"
         ))?;
         let rows = stmt.query_map(params![repo, self.now()?], |r| {
-            Ok(Unread {
+            let merge = Unread {
                 work: r.get(0)?,
                 pr: r.get(1)?,
                 commit: r.get(2)?,
                 mins: r.get(3)?,
-            })
+                told: Vec::new(),
+            };
+            Ok((merge, r.get::<_, String>(4)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut unread = Vec::new();
+        for row in rows {
+            let (mut merge, told) = row?;
+            merge.told = serde_json::from_str(&told).map_err(std::io::Error::other)?;
+            unread.push(merge);
+        }
+        Ok(unread)
     }
 
-    /// Records that CI on `merge`'s commit is over, with the jobs that are red.
+    /// Records the jobs of `merge`'s commit that are red and not in its `told`, and with `over`
+    /// that no more come.
     pub fn merged_ci(
         &self,
         actor: &Actor,
         lane: &WorkItem,
         merge: &Unread,
-        red: &[String],
+        (red, over): (&[String], bool),
     ) -> Checked<Recorded> {
         let mut payload = Payload::default();
         let ran = json!({"commit": merge.commit, "pr": merge.pr, "red": red});
@@ -77,7 +94,10 @@ impl Ledger {
             true => &holder,
             false => actor,
         };
-        let key = format!("{MAIN_CI}:{}:{}", merge.work, merge.commit);
+        let mut key = format!("{MAIN_CI}:{}:{}", merge.work, merge.commit);
+        if !over {
+            key += &format!(":{}", merge.told.len());
+        }
         let plan = |_: &Connection, _: &str| Ok(Ok(event));
         let (applied, _) =
             self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
