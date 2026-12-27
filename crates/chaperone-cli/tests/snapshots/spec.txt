@@ -9,7 +9,7 @@ Commands:
   get      A spec with its slices and decisions parsed from the body. With --key, that slice alone: its section, its decisions and the spec-wide ones, and its siblings with their work item status and PR. --key without a spec finds the spec that has the slice. A key with no spec is no error: `found` is false
   update   Append a new version
   approve  Mark the spec approved (draft -> approved); approving again is a no-op
-  decide   Record a decision: one line appended to `## decisions` as a new version, `- [slice N] Q: ... A: ... (agreed: <where>, <date>)`. Without --slice or --key it is spec-wide
+  decide   Record a decision: one line appended to `## decisions` as a new version, `- [slice N] Q: ... A: ... (agreed: <where>, <date>)`. Without --slice or --key it is spec-wide. An `A:` in the question is written `A\:` in the body, and `spec get` turns it back in `decisions`
   help     Print this message or the help of the given subcommand(s)
 
 Options:

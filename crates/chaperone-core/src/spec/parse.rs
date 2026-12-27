@@ -1,6 +1,7 @@
 //! The dispatch spec's markdown: `## slice N: <title>  (<KEY>)` sections and
 //! the `## decisions` list, parsed as daisy parses them (`daisy-core`
-//! `spec.rs`), so both read a spec the same way.
+//! `spec.rs`), so both read a spec the same way, but for the `A\:` in a
+//! decision's question, which only chaperone turns back into `A:`.
 
 use serde::Serialize;
 
@@ -39,7 +40,8 @@ pub struct Decision {
     pub answer: Option<String>,
     /// Where and when it was agreed, as written.
     pub agreed: Option<String>,
-    /// The whole line, without the list marker.
+    /// The whole line, without the list marker and with the question's `A\:`
+    /// turned back into `A:`.
     pub text: String,
 }
 
