@@ -2195,7 +2195,6 @@ fn the_base_that_ci_tested_needs_no_proof() {
     lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
     assert_eq!(lane.merged(1), json!([]));
 
-    // The layer below in its stack does.
     let mut lane = ci_names("true", "test");
     lane.git(&["branch", "next", "main"]);
     let on_next = |lane: &Risky, file: &str| {
