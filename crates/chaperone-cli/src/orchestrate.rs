@@ -21,15 +21,16 @@ use chaperone_core::pipeline;
 use chaperone_core::queue::{Elsewhere, Level, Mark, QueueItem, refused_plan};
 use chaperone_core::review::cut_cap;
 use chaperone_core::stats::{RECENT_LANES, measured_per_estimate};
-use chaperone_core::work::{CreateInput, LaneRow, WorkItem, step_name, waits_for};
+use chaperone_core::work::{CreateInput, LaneRow, QUIET_MINS, WorkItem, step_name, waits_for};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
+use crate::high_risk;
 use crate::holds;
 use crate::inbox::{
-    answer_as, choice_row, lane_row, line, question_row, span, there, unbroken, waits,
+    answer_as, choice_row, lane_row, line, open_risk_or_waits, question_row, span, there, unbroken,
 };
 use crate::issues;
 use crate::lanes::herdr_agents;
@@ -37,7 +38,7 @@ use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::plans::no_orchestrator;
 use crate::queue::Others;
-use crate::quiet::Watch;
+use crate::quiet::{Idle, Watch};
 use crate::suites;
 use crate::timer;
 use crate::tui::{age, orchestrator_agent, owner_asks, tell_orchestrator};
@@ -204,6 +205,10 @@ fn read(
         let next = on_mac
             .as_ref()
             .map_or(next, |(state, why)| format!("{state}: {why}"));
+        let next = match watch.idle(ledger, &lane, QUIET_MINS)? {
+            Some(Idle::Waits(what)) => format!("waits for {what}"),
+            _ => next,
+        };
         let mut row = lane_row(&lane, &format!("work {}  {step}", w.id), Some(&next));
         row["order"] = json!(overlap::said(&orders, w.id).map(|(_, text)| text));
         lanes.push(line(&row, ""));
@@ -226,6 +231,7 @@ fn read(
                 Some(pr) => ledger.merge_approved_at(w.id, pr, handed)?,
                 None => None,
             };
+            let approved = may && approved_at.is_some();
             let approved_at = approved_at.unwrap_or_default();
             let overruled = ledger.overrule_holds(w.id, pr, handed)?;
             let merges = match (theirs, may) {
@@ -257,8 +263,12 @@ fn read(
                 id += ":again";
                 since = released;
             }
-            thing(id, &since, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
-        } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
+            // An hour is past any review's time limit: one that cannot run holds no lane back.
+            let held = pr.is_some() && !approved && !overruled && w.updated_at > hour_ago;
+            if !(held && high_risk::to_come(ledger, w, handed)?) {
+                thing(id, &since, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
+            }
+        } else if let Some((state, why, since)) = open_risk_or_waits(ledger, &lane, asked)? {
             let id = format!("stuck:{}:{since}", w.id);
             thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
         } else if let Some((why, nudged)) = watch.stays_quiet(ledger, &lane)? {
@@ -709,7 +719,7 @@ fn main_checkout(path: &Path) -> String {
     main.map_or_else(|| path.to_string_lossy().into_owned(), String::from)
 }
 
-fn detached(db: &Path) -> std::io::Result<Command> {
+pub(crate) fn detached(db: &Path) -> std::io::Result<Command> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("--db").arg(db.canonicalize()?);
     cmd.current_dir(std::env::temp_dir()).process_group(0);

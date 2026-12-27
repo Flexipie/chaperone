@@ -23,8 +23,8 @@ use sha2::{Digest, Sha256};
 
 use crate::backend::{self, Cost};
 use crate::checks::{
-    BODY_CHARS, COMPLETE_REVIEWS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, Recorded,
-    RunInput, line_break,
+    BODY_CHARS, COMPLETE_REVIEWS, FindingMove, HIGH_RISK, NON_BLOCKING_SEVERITIES, NOTE_CHARS,
+    Recorded, RunInput, line_break,
 };
 use crate::extra::{CHECK, LIMIT, Reviewer, SECOND, STAND_IN, beside, confirm, settled, stand_in};
 use crate::git::ChangedFile;
@@ -511,7 +511,7 @@ fn with_diff(facts: &Facts, from: &str, title: &str, diff: &str) -> (String, boo
     (text, end < diff.len())
 }
 
-pub(crate) fn whole_lines(text: &str, cap: usize) -> &str {
+pub fn whole_lines(text: &str, cap: usize) -> &str {
     if text.len() <= cap {
         return text;
     }
@@ -537,7 +537,7 @@ pub(crate) fn without(diff: &str, paths: &[String]) -> String {
 /// `text` in a fence one backtick longer than its longest run of them
 /// (three at least), so nothing in it closes the fence early and the rest
 /// reads as prompt.
-pub(crate) fn fenced(info: &str, text: &str) -> String {
+pub fn fenced(info: &str, text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat((longest + 1).max(3));
     let end = if text.is_empty() || text.ends_with('\n') {
@@ -1357,13 +1357,22 @@ fn fixable(f: &Finding) -> bool {
     blocks(f) && status(f) != "disputed"
 }
 
-/// Every finding of the lane's complete harness reviews, oldest first,
+/// Every finding of the lane's complete `review`s, oldest first,
 /// keyed `<review>/<key>` as two reviews may raise the same key, with
 /// `raised_on` (the commit), `status`, the `reason` of its newest move, `blocks`.
 pub fn earlier(ledger: &Ledger, work: i64) -> Result<Vec<Finding>, LedgerError> {
+    earlier_of(ledger, work, &["review"])
+}
+
+/// [`earlier`], of the complete reviews of `checks`.
+pub fn earlier_of(
+    ledger: &Ledger,
+    work: i64,
+    checks: &[&str],
+) -> Result<Vec<Finding>, LedgerError> {
     let mut earlier = Vec::new();
     for f in ledger.lane_findings(work)? {
-        if f.check != "review" {
+        if !checks.contains(&f.check.as_str()) {
             continue;
         }
         earlier.push(Finding {
@@ -1669,7 +1678,7 @@ pub fn replay(
     // Of a commit only carried to, or read by its required lenses alone, a recheck may still be
     // owed (a grant): not for what a review of this commit raised, which nothing answered yet.
     let after = json!("after_review");
-    let proof = proof(ledger.conn(), input.work)?;
+    let proof = proof(ledger.conn(), input.work, "review")?;
     let owed = match due(ledger.conn(), input.work, plan, Some(&input.head))? {
         Some(_) if proof.is_some() => true,
         Some(from) => open(ledger.conn(), input.work, Some(from), Some(&input.head))?,
@@ -1923,7 +1932,7 @@ fn due(
         let Some(head) = head.filter(|_| used < more) else {
             return Ok(None);
         };
-        if proof(conn, work)?.is_none() {
+        if proof(conn, work, "review")?.is_none() {
             if judged(conn, work, head)? {
                 return Ok(None);
             }
@@ -1936,17 +1945,20 @@ fn due(
     Ok(open(conn, work, Some(id), not_on)?.then_some(id))
 }
 
-/// The newest proof (a `wrong` label) no complete recheck has ruled on (#706).
-fn proof(conn: &Connection, work: i64) -> Result<Option<i64>, LedgerError> {
+/// The newest proof (a `wrong` label) on a finding of `check` that no complete recheck of it has
+/// ruled on (#706).
+fn proof(conn: &Connection, work: i64, check: &str) -> Result<Option<i64>, LedgerError> {
     let sql = format!(
         "SELECT max(e.id) FROM findings f JOIN events e ON e.id = f.event_id
           WHERE f.lane_id = ?1 AND {COMPLETE_REVIEWS} AND f.status = 'open'
             AND f.severity NOT IN ({}) AND e.payload_json->>'$.label' = 'wrong'
+            AND (SELECT payload_json->>'$.check' FROM events WHERE id = f.check_event_id) = ?2
             AND e.id > (SELECT coalesce(max(payload_json->>'$.{PROOF}'), 0) FROM events
-              WHERE lane_id = ?1 AND kind = 'check.finished' AND payload_json->>'$.complete' = 1)",
+              WHERE lane_id = ?1 AND kind = 'check.finished' AND payload_json->>'$.complete' = 1
+                AND payload_json->>'$.check' = ?2)",
         quiet()
     );
-    Ok(conn.query_row(&sql, [work], |r| r.get(0))?)
+    Ok(conn.query_row(&sql, params![work, check], |r| r.get(0))?)
 }
 
 /// The id of the claim that stamped lane `work`'s pipeline.
@@ -2026,7 +2038,14 @@ impl Ledger {
         orchestrator: bool,
     ) -> Result<Option<String>, LedgerError> {
         let (_, limit) = &plan.recheck;
-        let (used, granted) = (rechecks(self, work)?, granted_rechecks(self.conn(), work)?);
+        let granted = granted_rechecks(self.conn(), work)?;
+        let high_risk = HighRisk::on(self, work, "")?;
+        let mut found = self.lane_findings(work)?.into_iter();
+        let alone = !found.any(|f| f.blocks && f.check != HIGH_RISK);
+        let used = match alone && !high_risk.open.is_empty() {
+            true => high_risk.rechecks,
+            false => rechecks(self, work)?,
+        };
         let has = limit + plan.extra_rechecks + granted;
         Ok(if used < has {
             Some(format!(
@@ -2066,7 +2085,7 @@ pub fn ruled(ledger: &Ledger, work: i64) -> Result<BTreeMap<(i64, String), Strin
     let mut stmt = ledger.conn().prepare(
         "SELECT id, json_extract(payload_json, '$.verifier.rulings') FROM events
           WHERE lane_id = ?1 AND kind = 'check.finished'
-            AND json_extract(payload_json, '$.check') = 'review' ORDER BY id",
+            AND json_extract(payload_json, '$.check') IN ('review', 'high_risk_review') ORDER BY id",
     )?;
     let rows = stmt.query_map([work], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?;
     let mut whys = BTreeMap::new();
@@ -2263,7 +2282,7 @@ pub fn record(
 ) -> Checked<Recorded> {
     let mut input = input;
     let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
-    let proof = proof(ledger.conn(), input.work)?;
+    let proof = proof(ledger.conn(), input.work, "review")?;
     let same = proof.is_some() && judged(ledger.conn(), input.work, &input.head)?;
     let late = missing(ledger, input.work, plan, from.is_some() && !same)?;
     // A late lens reads the whole change: no review showed it any of it.
@@ -2314,16 +2333,7 @@ pub fn record(
         let costs = lenses.filter_map(|l| backend::named(l.lens));
         let mut bars: String = costs.map(backend::Backend::recheck).collect();
         if !raises {
-            bars += match same {
-                true => {
-                    "\nNo code changed since the last review: the lane gave its proof that a finding \
-                         is wrong."
-                }
-                false => "\nThe lane's rechecks are used.",
-            };
-            bars += " Rule on the findings below alone and raise none. \
-                     A finding whose fix breaks something else is `open`, with what it breaks as \
-                     the why, and the decision is `no`.\n";
+            bars += &rules_alone(same);
         }
         let unchanged = facts.since.as_ref().is_some_and(|s| s.diff.is_empty());
         let extras = match raises && !unchanged {
@@ -2409,6 +2419,174 @@ pub fn record(
         return Ok(Err(r));
     }
     finish(ledger, actor, input, facts, &review, None)
+}
+
+fn rules_alone(same: bool) -> String {
+    let why = match same {
+        true => {
+            "No code changed since the last review: the lane gave its proof that a finding is wrong."
+        }
+        false => "The lane's rechecks are used.",
+    };
+    format!(
+        "\n{why} Rule on the findings below alone and raise none. A finding whose fix breaks \
+         something else is `open`, with what it breaks as the why, and the decision is `no`.\n"
+    )
+}
+
+/// Where lane `work`'s [`HIGH_RISK`] reviews stand on a commit.
+pub struct HighRisk {
+    /// The newest complete one: its event and its commit.
+    pub last: Option<(i64, String)>,
+    /// When that one ended.
+    pub at: Option<String>,
+    /// A complete one is on the commit.
+    pub read: bool,
+    /// Those on the commit whose session gave no answer.
+    pub failed: i64,
+    /// Its findings that block and a fix can settle.
+    pub open: Vec<Finding>,
+    pub rechecks: i64,
+    granted: i64,
+    proof: Option<i64>,
+}
+
+impl HighRisk {
+    /// `head` is a sha or a prefix.
+    pub fn on(ledger: &Ledger, work: i64, head: &str) -> Result<HighRisk, LedgerError> {
+        let sql = "SELECT id, payload_json->>'$.head_sha', payload_json->>'$.complete' = 1,
+                     payload_json->>'$.rechecked_from' IS NOT NULL
+                       AND payload_json->>'$.base_merge' IS NULL, at
+                   FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+                     AND payload_json->>'$.check' = ?2 ORDER BY id";
+        let mut stmt = ledger.conn().prepare(sql)?;
+        let row =
+            |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?));
+        let rows = stmt.query_map(params![work, HIGH_RISK], row)?;
+        let mut open = earlier_of(ledger, work, &[HIGH_RISK])?;
+        open.retain(fixable);
+        let mut state = HighRisk {
+            last: None,
+            at: None,
+            read: false,
+            failed: 0,
+            open,
+            rechecks: 0,
+            granted: granted_rechecks(ledger.conn(), work)?,
+            proof: proof(ledger.conn(), work, HIGH_RISK)?,
+        };
+        for row in rows {
+            let (id, sha, complete, recheck, at): (i64, String, bool, bool, String) = row?;
+            let here = sha.starts_with(head);
+            if complete {
+                state.read |= here;
+                state.rechecks += i64::from(recheck);
+                state.last = Some((id, sha));
+                state.at = Some(at);
+            } else {
+                state.failed += i64::from(here);
+            }
+        }
+        Ok(state)
+    }
+
+    /// Whether a fix of its open findings would still be rechecked. Not once a fix or a proof had
+    /// all its attempts: another commit would only be for another review.
+    pub fn rechecks_next(&self, plan: &Plan<'_>) -> bool {
+        let limit = plan.recheck.1 + plan.extra_rechecks + self.granted;
+        let given_up = !self.settled() && self.failed >= plan.attempts;
+        !self.open.is_empty() && self.rechecks < limit && !given_up
+    }
+
+    /// Whether the reviewer has something of its own to rule on now: a fix or a proof.
+    pub fn rules(&self, plan: &Plan<'_>) -> bool {
+        self.rechecks_next(plan) && !self.settled()
+    }
+
+    /// Whether the commit needs no session: read, with no proof to rule on.
+    pub fn settled(&self) -> bool {
+        self.read && self.proof.is_none()
+    }
+
+    pub fn has_proof(&self) -> bool {
+        self.proof.is_some()
+    }
+}
+
+/// Writes the rulings a crash left unwritten on the newest [`HIGH_RISK`] review of lane `work`.
+pub fn replay_high_risk(ledger: &Ledger, actor: &Actor, work: i64) -> Checked<()> {
+    let sql = "SELECT id, payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+                 AND payload_json->>'$.check' = ?2 ORDER BY id DESC LIMIT 1";
+    let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+    let newest = ledger.conn().query_row(sql, params![work, HIGH_RISK], row);
+    let newest: Option<(i64, String)> = newest.optional()?;
+    let Some((id, payload)) = newest else {
+        return Ok(Ok(()));
+    };
+    let payload = serde_json::from_str(&payload).map_err(io::Error::other)?;
+    rule(ledger, actor, id, &payload)
+}
+
+/// The session of `pipeline`'s [`HIGH_RISK`] review, where it has one.
+pub fn high_risk(pipeline: &Pipeline) -> Result<Option<Planned<'_>>, String> {
+    let has = pipeline.checks.contains_key(HIGH_RISK);
+    has.then(|| planned(pipeline, "high_risk", HIGH_RISK))
+        .transpose()
+}
+
+/// `check run high-risk-review` on `facts`: a review of the change, or of what changed since the
+/// last one; with findings of its own still open, a [`recheck`] of those instead.
+#[allow(clippy::too_many_arguments)]
+pub fn record_high_risk(
+    ledger: &Ledger,
+    actor: &Actor,
+    mut input: RunInput,
+    (plan, p): (&Plan<'_>, &Planned<'_>),
+    state: &HighRisk,
+    claude: &Agent,
+    dir: &Path,
+    facts: &Facts,
+    store: &Evidence,
+) -> Checked<Recorded> {
+    let Some((from, _)) = state.last.as_ref().filter(|_| !state.open.is_empty()) else {
+        let review = run(&[*p], claude, dir, facts, store)?;
+        return finish(ledger, actor, input, facts, &review, None);
+    };
+    input.fields.insert(RECHECKED_FROM.into(), json!(from));
+    if let Some(id) = state.proof {
+        input.fields.insert(PROOF.into(), json!(id));
+    }
+    let same = state.read || facts.since.as_ref().is_some_and(|s| s.diff.is_empty());
+    let bars = match same {
+        true => rules_alone(true),
+        false => format!(
+            "\n## What this review asks\n\nThe findings come from the review below. Its questions \
+             hold for the fix too.\n\n{}\n{}",
+            p.check.text, facts.earlier
+        ),
+    };
+    let again = Planned {
+        runner: p.runner,
+        ..plan.recheck.0
+    };
+    let raises = !same;
+    let (review, v) = recheck(
+        &again,
+        claude,
+        dir,
+        facts,
+        &state.open,
+        raises,
+        true,
+        &bars,
+        store,
+    )?;
+    let recorded = match finish(ledger, actor, input, facts, &review, Some(&v))? {
+        Ok(recorded) => recorded,
+        Err(r) => return Ok(Err(r)),
+    };
+    let ruled = rule(ledger, actor, recorded.event_id, &recorded.payload)?;
+    Ok(ruled.map(|()| recorded))
 }
 
 /// Its prompt asks for each `cut:` as a `risk`, so the blocking ones are stored as `improvement`.

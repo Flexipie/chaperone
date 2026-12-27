@@ -12,6 +12,7 @@ use super::event::{Event, EventKind, Payload};
 use super::write::{EVENT_COLUMNS, event_from_row, plan_waiver};
 use crate::checks::{
     COMPLETE_REVIEWS, NEWEST_PR_REVIEW, SMALL_CHANGE, SMOKE_SKIP_LINES, blocking, findings_where,
+    is_review,
 };
 use crate::pipeline::{Fact, FactBundle};
 use crate::suites::{ONLY, passed_alone};
@@ -91,7 +92,7 @@ pub(crate) fn project(
         let harness = producer == Some(&json!("harness"));
         if e.kind == EventKind::CheckFinished {
             let check = p.check.clone().unwrap_or_default();
-            if harness && check == "review" && p.rest.get("complete") == Some(&json!(true)) {
+            if harness && is_review(&check) && p.rest.get("complete") == Some(&json!(true)) {
                 complete.insert(e.id);
             }
             // Another pipeline's, gone since (#647): its review covers no

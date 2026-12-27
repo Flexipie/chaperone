@@ -134,7 +134,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `answered` | Its answer; the first stands | `answers` (the `asked` event), and from `answer` `to_lane` (true), optional `why` (a choice made for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` event with the words) |
 | `read` | The answer reached the lane | `answers` |
 | `prompted` | A prompt reached the lane | `body` (from `hook prompt` only: the prompt on one line, at most 4000 characters) |
-| `nudged`, `revived` | The lane was told to go on, or started again | |
+| `nudged`, `revived` | The lane was told to go on, or started again | on the nudge of a quiet lane whose command runs, `pid` (that command's) |
 | `sent_back` | The lane was sent back | `round` |
 | `stopped` | A turn ended on an API error, or every Claude account is used up | |
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |
@@ -224,11 +224,15 @@ cache in `uncached_input`.
 | `producer` | Who | Checks |
 | --- | --- | --- |
 | `{kind: "session", agent, session}` | `check record`, `check waive`, `check overturn`, `merge --despite-threads`; not a session that has held the lane, but for its own `smoke` and size reason | `smoke` (the claim), `size_waiver`, `rounds_waiver`, `attempts_waiver`, `recheck_waiver`, `second_review_waiver`, `threads_waiver`; `plan_check` and `merge_verdict` only on a lane with no pipeline |
-| `{kind: "harness", bin, version}` | This binary, whoever starts it; `version` ends in `+<commit>` on a build from git | `diff`, `tests`, `smoke`, `review`, `merge_verdict`, `plan`, `cases`, `tidy`, `explain`, `fits` |
+| `{kind: "harness", bin, version}` | This binary, whoever starts it; `version` ends in `+<commit>` on a build from git | `diff`, `tests`, `smoke`, `review`, `merge_verdict`, `plan`, `cases`, `tidy`, `explain`, `fits`, `high_risk_review` |
 | `{kind: "daisy_worker", job}` | `reviews record --job` | `local_review`, `pr_review` |
 | none | `reviews record --none` | `pr_review` |
 
 Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other check the harness's.
+
+`high_risk_review` (#736) is the review a high-risk lane gets by itself once it is ready, on top of its `review`s. It has a
+`review`'s fields but `round`, `patch_id`, `extra` and the carries, and its findings block and settle as a `review`'s do.
+`lenses` is `[]` with no `verifier` when nothing of the lane's own changed since the last one, so no session ran.
 
 | Field | On | Meaning |
 | --- | --- | --- |

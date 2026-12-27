@@ -62,6 +62,17 @@ pub struct Job {
     suite: String,
 }
 
+/// A suite a ready lane waits for.
+#[derive(Serialize, Deserialize)]
+struct Waits {
+    #[serde(flatten)]
+    job: Job,
+    needs: Value,
+    /// Why the lane's commit could not be read.
+    #[serde(skip)]
+    unread: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Machine {
     name: String,
@@ -350,6 +361,44 @@ fn commit_now(ledger: &Ledger, item: &WorkItem) -> Result<String, CliError> {
         .unwrap_or_default())
 }
 
+/// The suites that ready lanes need a machine that runs `system` for.
+fn waiting(ledger: &Ledger, system: &str) -> Result<Vec<Waits>, CliError> {
+    let mut waiting = Vec::new();
+    for lane in ledger.lanes(&ledger.now()?, false, None)? {
+        let mut suites = of_ready(ledger, &lane)?;
+        suites.retain(|s| s.ran.is_none() && s.needs["system"] == *system);
+        if suites.is_empty() {
+            continue;
+        }
+        // Its result would be refused once the lane has a newer commit.
+        let unread = match commit_now(ledger, &lane.item) {
+            Ok(head) => {
+                let still = ledger.suites(lane.item.id, &head)?;
+                suites.retain(|s| still.contains(s));
+                None
+            }
+            Err(e) => Some(ErrorBody::from_cli(&e).message),
+        };
+        waiting.extend(suites.into_iter().map(|s| Waits {
+            job: Job {
+                work_id: lane.item.id,
+                repo: lane.item.repo_slug.clone().unwrap_or_default(),
+                head: s.commit,
+                suite: s.name,
+            },
+            needs: s.needs,
+            unread: unread.clone(),
+        }));
+    }
+    Ok(waiting)
+}
+
+/// `suite wanted`: what another machine's timer reads before it offers, small enough for a slow
+/// link. A lane that could not be read is in it, as only the offer writes down why.
+pub fn wanted(ledger: &Ledger, system: &str) -> Result<Outcome, CliError> {
+    one(json!({ "items": waiting(ledger, system)? }))
+}
+
 /// `suite offer`: what the machine that asks runs now, if anything.
 pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
     let offer: Offer = input()?;
@@ -362,37 +411,14 @@ pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
         .collect();
     asked_by_a_machine(ledger, &works)?;
     let machines = Machines::load(db)?;
-    let (mut waiting, mut unread) = (Vec::new(), Vec::new());
-    for lane in ledger.lanes(&ledger.now()?, false, None)? {
-        let repo = lane.item.repo_slug.clone().unwrap_or_default();
-        let suites = of_ready(ledger, &lane)?;
-        if suites.is_empty() {
-            continue;
-        }
-        // Its result would be refused once the lane has a newer commit.
-        let head = match commit_now(ledger, &lane.item) {
-            Ok(head) => head,
-            Err(e) => {
-                let why = ErrorBody::from_cli(&e).message;
-                let waits = suites.iter().filter(|s| s.ran.is_none());
-                unread.extend(waits.map(|s| (id(lane.item.id, &s.commit, &s.name), why.clone())));
-                continue;
-            }
-        };
-        let still = ledger.suites(lane.item.id, &head)?;
-        for s in suites.into_iter().filter(|s| still.contains(s)) {
-            if s.ran.is_none() && s.needs["system"] == *offer.machine.system {
-                let (work_id, repo) = (lane.item.id, repo.clone());
-                waiting.push(Job {
-                    work_id,
-                    repo,
-                    head: s.commit,
-                    suite: s.name,
-                });
-            }
+    let (mut waits, mut unread) = (Vec::new(), Vec::new());
+    for w in waiting(ledger, &offer.machine.system)? {
+        match w.unread {
+            Some(why) => unread.push((w.job.id(), why)),
+            None => waits.push(w.job),
         }
     }
-    let jobs: Vec<_> = offer.jobs.iter().filter(|j| waiting.contains(j)).collect();
+    let jobs: Vec<_> = offer.jobs.iter().filter(|j| waits.contains(j)).collect();
     let mut times = Vec::new();
     for job in &jobs {
         times.push(ledger.suite_times(&job.repo, &job.suite)?);
@@ -528,16 +554,16 @@ fn lock(db: &Path) -> Result<Option<File>, CliError> {
     Ok(file.try_lock().is_ok().then_some(file))
 }
 
-/// `queue run`'s part here: offers what this machine can run of `lanes`, the other machines' rows,
+/// `queue run`'s part here: offers what this machine can run of what the others' lanes wait for,
 /// and leaves a process behind that runs the one it is given.
-pub fn serve(db: &Path, machines: &Machines, lanes: &[Value]) -> Value {
-    match offer_all(db, machines, lanes) {
+pub fn serve(db: &Path, machines: &Machines) -> Value {
+    match offer_all(db, machines) {
         Ok(did) => did,
         Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
     }
 }
 
-fn offer_all(db: &Path, machines: &Machines, lanes: &[Value]) -> Result<Value, CliError> {
+fn offer_all(db: &Path, machines: &Machines) -> Result<Value, CliError> {
     let running = match lock(db)? {
         Some(_) => Value::Null,
         None => {
@@ -558,14 +584,29 @@ fn offer_all(db: &Path, machines: &Machines, lanes: &[Value]) -> Result<Value, C
         }
         return Ok(json!({ "running": running }));
     }
-    let mut errors = Vec::new();
-    for there in machines.others() {
-        let rows = lanes
-            .iter()
-            .filter(|r| r["machine"] == there && r["age_secs"].is_null());
-        offer.jobs = rows.flat_map(|r| jobs(machines, r)).collect();
+    let (mut wanted, mut errors) = (Vec::new(), Vec::new());
+    let ask = ["suite", "wanted", "--system", &offer.machine.system].map(String::from);
+    for (there, read) in machines.ask_unkept(&ask) {
+        let stopped = |_| Err(CliError::Internal(format!("{there}: the read stopped")));
+        let items = read.join().unwrap_or_else(stopped).and_then(|mut answer| {
+            let items = serde_json::from_value(answer["items"].take());
+            items.map_err(|e| refuse(format!("{there}: its suites that wait: {e}")))
+        });
+        match items {
+            Ok(items) => wanted.push((there, jobs(machines, items))),
+            Err(e) => errors.push(match ErrorBody::from_cli(&e) {
+                e if e.code == "usage" => format!(
+                    "{there}: its chaperone is too old to say which suites wait: update chaperone \
+                     on {there}"
+                ),
+                e => e.message,
+            }),
+        }
+    }
+    for (there, jobs) in wanted {
+        offer.jobs = jobs;
         let Some(remote) = machines
-            .remote(Some(there))?
+            .remote(Some(&there))?
             .filter(|_| !offer.jobs.is_empty())
         else {
             continue;
@@ -587,7 +628,7 @@ fn offer_all(db: &Path, machines: &Machines, lanes: &[Value]) -> Result<Value, C
                 "suite",
                 "run",
                 "--machine",
-                there,
+                &there,
                 "--",
                 &json!(job).to_string(),
             ])
@@ -597,7 +638,7 @@ fn offer_all(db: &Path, machines: &Machines, lanes: &[Value]) -> Result<Value, C
             .process_group(0)
             .spawn()
             .map_err(LedgerError::from)?;
-        return Ok(json!({ "started": job, "for": there }));
+        return Ok(json!({ "started": job, "for": there, "errors": errors }));
     }
     Ok(json!({ "started": null, "errors": errors }))
 }
@@ -610,28 +651,17 @@ fn here(db: &Path) -> Result<Machine, CliError> {
     })
 }
 
-/// What this machine may and can run of another's lane. The row is data: its repo has to be one
-/// the owner lets run here by name, and its commit a whole sha.
-fn jobs(machines: &Machines, row: &Value) -> Vec<Job> {
-    let repo = row["repo"].as_str().filter(|r| machines.names_here(r));
-    let (Some(repo), Some(work_id)) = (repo, row["work_id"].as_i64()) else {
-        return Vec::new();
-    };
-    let suites: Vec<Suite> = serde_json::from_value(row["suites"].clone()).unwrap_or_default();
-    let can = |s: &Suite| {
-        let needs = serde_json::from_value::<Needs>(s.needs.clone());
+/// What this machine may and can run of another's `suite wanted`. The answer is data: a repo has to
+/// be one the owner lets run here by name, and a commit a whole sha.
+fn jobs(machines: &Machines, items: Vec<Waits>) -> Vec<Job> {
+    let can = |w: &Waits| {
+        let needs = serde_json::from_value::<Needs>(w.needs.clone());
         needs.is_ok_and(|n| n.lacks().is_none())
     };
     let sha = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    let mine = suites.into_iter();
-    let mine = mine.filter(|s| s.ran.is_none() && sha(&s.commit) && can(s));
-    mine.map(|s| Job {
-        work_id,
-        repo: repo.into(),
-        head: s.commit,
-        suite: s.name,
-    })
-    .collect()
+    let mine = items.into_iter();
+    let mine = mine.filter(|w| machines.names_here(&w.job.repo) && sha(&w.job.head) && can(w));
+    mine.map(|w| w.job).collect()
 }
 
 /// `suite run`, in a process of its own: the job, then the answer to the machine that gave it.

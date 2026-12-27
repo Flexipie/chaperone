@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::holds;
 use crate::machines::{ALL_LANES, LANES, Machines, unread};
 use crate::output::{CliError, Meta, Outcome, write_text};
-use crate::quiet::Watch;
+use crate::quiet::{Idle, Watch};
 use crate::suites;
 use crate::tui::age;
 
@@ -169,13 +169,22 @@ pub fn rows(
             row["lane"] = json!("working");
             row["why"] = json!(format!("stopped until its account has room: {}", h.why));
         }
-        let quiet = watch
-            .quiet(ledger, l, QUIET_MINS)?
+        let idle = watch
+            .idle(ledger, l, QUIET_MINS)?
             .filter(|_| row["lane"] != "done");
-        row["quiet_since"] = json!(quiet.as_ref().map(|q| &q.since));
-        if let Some(quiet) = quiet {
-            row["lane"] = json!("quiet");
-            row["why"] = json!(quiet.why);
+        (row["quiet_since"], row["waits_for"]) = (Value::Null, Value::Null);
+        match idle {
+            Some(Idle::Quiet(quiet)) => {
+                row["lane"] = json!("quiet");
+                row["why"] = json!(quiet.why);
+                row["quiet_since"] = json!(quiet.since);
+            }
+            Some(Idle::Waits(what)) => {
+                row["lane"] = json!("working");
+                row["why"] = json!(format!("waits for {what}"));
+                row["waits_for"] = json!(what);
+            }
+            None => {}
         }
     }
     Ok(rows)
@@ -839,7 +848,8 @@ fn read_in(repo: &str, fields: &str) -> Result<Value, String> {
     }
 }
 
-pub fn overlap(pr: Option<&str>) -> Vec<Point> {
+/// `ours` are the paths `pr` changes, where a commit not pushed yet may change more than GitHub has.
+pub fn overlap(pr: Option<&str>, ours: Option<Vec<String>>) -> Vec<Point> {
     let files = "files(first: 100) { totalCount nodes { path } }";
     let read = read_repo(pr, |n| {
         format!(
@@ -863,7 +873,8 @@ pub fn overlap(pr: Option<&str>) -> Vec<Point> {
             .filter_map(|f| f["path"].as_str().map(String::from))
             .collect()
     };
-    let ours = paths(own);
+    let cut = part(&own["files"]).filter(|_| ours.is_none());
+    let ours = ours.unwrap_or_else(|| paths(own));
     let mut said = Vec::new();
     for other in others.iter().filter(|o| o["number"] != own["number"]) {
         let (n, title) = (
@@ -888,7 +899,7 @@ pub fn overlap(pr: Option<&str>) -> Vec<Point> {
             said.push(format!("#{n} {title}: of its files, {part}"));
         }
     }
-    said.extend(part(&own["files"]).map(|p| format!("of this PR's files, {p}")));
+    said.extend(cut.map(|p| format!("of this PR's files, {p}")));
     said.extend(part(open).map(|p| format!("of the open PRs, {p}")));
     if said.is_empty() {
         return vec![Point::new(Mark::Ok, "none changes the same files")];
@@ -899,7 +910,7 @@ pub fn overlap(pr: Option<&str>) -> Vec<Point> {
 
 pub fn before_merge(pr: Option<&str>, head: &str) -> [Vec<Point>; 3] {
     thread::scope(|s| {
-        let overlap = s.spawn(|| overlap(pr));
+        let overlap = s.spawn(|| overlap(pr, None));
         let (ci, people) = on_pr(pr, head);
         let failed = |_| vec![Point::new(Mark::Unchecked, "could not be read")];
         [ci, people, overlap.join().unwrap_or_else(failed)]

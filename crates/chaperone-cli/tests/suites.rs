@@ -49,7 +49,7 @@ impl Setup {
         ));
         s.script("ssh", &format!(
             "[ -e {d}/down ] && {{ echo 'no route' >&2; exit 255; }}\n\
-             while [ \"$1\" != -- ]; do shift; done\nshift 2\nPATH={d}/there:$PATH; exec sh -c \"$*\""
+             [ -e {d}/hang ] && case \"$*\" in *\"$(cat {d}/hang)\"*) exec sleep 50;; esac\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nPATH={d}/there:$PATH; exec sh -c \"$*\""
         ));
         std::fs::create_dir(s.path("there")).unwrap();
         let real =
@@ -648,7 +648,62 @@ fn a_worktree_that_cannot_be_read_is_said_and_refuses_no_offer() {
     let s = Setup::new();
     std::fs::rename(s.path("wt/.git"), s.path("git")).unwrap();
     std::fs::write(s.path("wt/.git"), "gitdir: /nowhere").unwrap();
-    assert!(!s.gets("laptop", true));
+    assert_eq!(s.timer()["started"], Value::Null);
     let board = s.board().to_string();
     assert!(board.contains("could not read"), "{board}");
+}
+
+#[test]
+fn a_mac_offers_while_the_read_of_all_lanes_times_out() {
+    let s = Setup::new();
+    std::fs::write(s.path("hang"), "'lanes'").unwrap();
+    let out = s.command("laptop", &["queue", "run"]).output().unwrap();
+    let ran = &serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"];
+    let suites = json!({"started": s.job(), "for": "server", "errors": []});
+    assert_eq!(ran["suites"], suites);
+    let read = std::fs::read_to_string(s.path("laptop/machines-last/server-lanes.json")).unwrap();
+    assert!(read.contains("nothing in 20s"), "{read}");
+}
+
+#[test]
+fn the_timer_says_why_a_machine_was_not_offered_to() {
+    let s = Setup::new();
+    let errors = || s.timer()["errors"].to_string();
+    let ledger = s.path("server/ledger.db").display().to_string();
+    s.script(
+        "there/chaperone",
+        &format!("[ $2 = wanted ] && set -- suite none\nexec '{BIN}' --db {ledger} \"$@\""),
+    );
+    let old = errors();
+    assert!(old.contains("update chaperone on server"), "{old}");
+    s.script("there/chaperone", "echo '{\"ok\": true, \"data\": {}}'");
+    let odd = errors();
+    assert!(odd.contains("server: its suites that wait"), "{odd}");
+    std::fs::write(s.path("hang"), "'wanted'").unwrap();
+    let slow = errors();
+    assert!(
+        slow.contains("server did not answer: nothing in 20s, the link or server is too slow"),
+        "{slow}"
+    );
+    assert_eq!(s.board(), Value::Null);
+}
+
+#[test]
+fn what_waits_is_only_the_suites_not_run_on_the_lanes_commit_now() {
+    let s = Setup::new();
+    let wanted = |system: &str| {
+        let mut read = s.command("server", &["suite", "wanted", "--system", system]);
+        let out = read.env("DAISY_CLI_READONLY", "1").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["items"].take()
+    };
+    let mut job = s.job();
+    job["needs"] = json!({"system": "macos", "tools": []});
+    assert_eq!(wanted("macos"), json!([job]));
+    assert_eq!(wanted("linux"), json!([]));
+    s.commit("not handed off");
+    assert_eq!(wanted("macos"), json!([]));
+    git(&s.path("wt"), &["reset", "-q", "--hard", &s.head], &[]);
+    s.suite("record", &s.report("pass"), &[]).unwrap();
+    assert_eq!(wanted("macos"), json!([]));
 }

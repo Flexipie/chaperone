@@ -27,6 +27,9 @@
 stops a session for its account. No actor. Hidden. The plugin sends `pre-bash` every Bash command. It does not see a merge by `curl`, by
 a `gh` alias or extension, in a script file the command only runs, or one a program puts together itself.
 
+`suite wanted`: read; what `queue run` on another machine asks before it offers, `{items: [{work_id, repo, head, suite, needs}]}`.
+Hidden.
+
 `suite offer`: write, no event; JSON on stdin. Only from another machine's chaperone, as the owner. No actor. Hidden.
 
 `suite record`: write; JSON on stdin. As `suite offer`; the event's actor is `queue`, `run`. No actor. Hidden.
