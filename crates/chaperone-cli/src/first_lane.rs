@@ -97,6 +97,7 @@ fn tools(dir: &Path) -> Result<Vec<String>, Error> {
     for table in ["tests", "smoke"] {
         if table == "tests" || declares(git, dir, table, deadline)? {
             let tests = commands_in(git, dir, table, deadline)?.tests;
+            commands.extend(tests.suites_here().0);
             commands.extend(tests.commands.into_iter().chain(tests.changed));
         }
     }

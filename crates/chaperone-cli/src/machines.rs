@@ -78,6 +78,12 @@ pub const LANES: View = ("lanes", &["lanes"]);
 pub const QUEUE: View = ("queue", &["queue", "list"]);
 pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
 
+/// The `machine` of a check that runs here.
+pub fn ran_on(db: &Path) -> Result<Value, CliError> {
+    let name = Machines::load(db)?.machine;
+    Ok(json!({"name": name, "system": std::env::consts::OS}))
+}
+
 /// Every other machine's rows, being read.
 pub struct Asked(Vec<(String, JoinHandle<Read>)>);
 

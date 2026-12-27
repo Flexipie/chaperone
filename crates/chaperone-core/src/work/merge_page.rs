@@ -91,6 +91,19 @@ impl Checks {
         found.find(|p| p["outcome"] == "ran" && p["head_sha"] == head)
     }
 
+    /// The suites the machine could not run in the harness's newest `check` on `head`, or on
+    /// `from`, whose pass stands for it.
+    fn not_run<'a>(&'a self, check: &'a str, head: &str, from: Option<&str>) -> Vec<&'a Value> {
+        let on = |sha: &str| {
+            let mut ran = self.of(check).map(|(_, p)| p);
+            ran.find(|p| {
+                p["head_sha"] == sha && p["producer"]["kind"] == "harness" && p["ci"].is_null()
+            })
+        };
+        let ran = on(head).or_else(|| on(from?));
+        ran.into_iter().flat_map(|p| list(p, "not_run")).collect()
+    }
+
     /// Never an `after_review` carry: nobody reviewed the commits it was carried to.
     fn reviews(&self) -> impl Iterator<Item = &Value> {
         let harness = |p: &Value| p["producer"]["kind"] == "harness" && p["complete"] == true;
@@ -371,11 +384,25 @@ fn tests(
 ) -> Result<Vec<Point>, LedgerError> {
     let facts = ledger.project(work, Some(head))?;
     let left_to_ci = facts.get("tests.left_to_ci") == &Fact::Bool(true);
+    let diff = checks.on("diff", head);
+    let from = diff.and_then(|d| {
+        let left = d["tests_left_to_ci"]["from"].as_str();
+        d["tests_carried_from"].as_str().or(left)
+    });
+    let tests_not_run = checks.not_run("tests", head, from);
+    let smoke_from = match facts.get("smoke.from") {
+        Fact::Str(from) => Some(from.as_str()),
+        _ => None,
+    };
+    let smoke_not_run = checks.not_run("smoke", head, smoke_from);
     let ran = match facts.get("tests.passed") {
         Fact::Bool(true) if left_to_ci => Point::new(
             Good,
             "the tests passed in CI on this commit, which only merges the base",
         ),
+        Fact::Bool(true) if !tests_not_run.is_empty() => {
+            Point::new(Good, "the tests this machine can run passed on this commit")
+        }
         Fact::Bool(true) => Point::new(Good, "the tests passed on this commit"),
         Fact::Bool(false) => Point::new(Bad, "the tests failed on this commit"),
         _ if facts.get("tests.carried") == &Fact::Bool(true) => {
@@ -388,12 +415,18 @@ fn tests(
         _ => Point::new(Unchecked, "the harness ran no tests on this commit"),
     };
     let mut out = vec![ran];
+    for (check, suites) in [("tests", tests_not_run), ("smoke", smoke_not_run)] {
+        out.extend(suites.into_iter().map(|s| {
+            let (name, why) = (str(s, "name"), str(s, "why"));
+            Point::new(Unchecked, format!("not run, {name} ({check}): {why}"))
+        }));
+    }
     let unreliable = ledger.unreliable_tests(work)?.into_iter();
     out.extend(unreliable.map(|test| {
         let what = "unreliable, failed and then passed when run once more by itself";
         Point::new(Note, format!("{what}: {test}"))
     }));
-    match checks.on("diff", head) {
+    match diff {
         None => out.push(Point::new(
             Unchecked,
             "which tests changed was not measured",
