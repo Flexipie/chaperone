@@ -163,6 +163,9 @@ pub fn merge(
             if let Some(why) = refused.map_err(read)? {
                 return not(why);
             }
+            if let Some(why) = ledger.suites_refusal(work, handed).map_err(read)? {
+                return not(why);
+            }
             let words = ledger.said.borrow().is_some();
             if (words || orchestrates(actor, by))
                 && let Some(why) = ci_refusal(&cli, repo, n, &oid)?

@@ -14,6 +14,7 @@ use crate::checks::{
     COMPLETE_REVIEWS, NEWEST_PR_REVIEW, SMALL_CHANGE, SMOKE_SKIP_LINES, blocking, findings_where,
 };
 use crate::pipeline::{Fact, FactBundle};
+use crate::suites::passed_alone;
 
 /// The finding statuses that still need work. A disputed or verified
 /// finding is as unsettled as an open one, so a dispute never closes a
@@ -101,7 +102,7 @@ pub(crate) fn project(
             if let Some(sha) = p
                 .head_sha
                 .as_deref()
-                .filter(|_| harness && check == "tests")
+                .filter(|_| harness && check == "tests" && !passed_alone(p))
                 && !tests_on.get(sha).is_some_and(|old| stands(old, p))
             {
                 tests_on.insert(sha.to_string(), p.clone());
@@ -115,7 +116,7 @@ pub(crate) fn project(
                     let original = from.unwrap_or(e.id);
                     covering = complete.contains(&original).then_some(original);
                 } else if harness {
-                    if !on_head.get(&check).is_some_and(|old| stands(old, p)) {
+                    if !passed_alone(p) && !on_head.get(&check).is_some_and(|old| stands(old, p)) {
                         on_head.insert(check, p.clone());
                     }
                 } else if check == "smoke" && producer == Some(&json!("session")) {

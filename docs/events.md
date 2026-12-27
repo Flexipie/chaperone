@@ -259,7 +259,8 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `result` | `tests`, `smoke`, `cases`, `fits` | `pass` or `fail`; on `cases`, `fail` when sent back; on `fits` also `conflict`, with no command run. A `fits` result stands for its `head_sha` and `base` (a `fail` until `--again`), unless its last command's `exit` is null |
 | `commands` | `tests`, `smoke`, `fits` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
 | `suites` | `tests`, `smoke`, `fits` | The names of the suites that ran or began to; absent when none did. A failed `tests` or `smoke` with one stands on its commit until a run that can run it, whatever a run without it says |
-| `not_run` | `tests`, `smoke`, `fits` | `{name, why}` of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
+| `not_run` | `tests`, `smoke`, `fits` | `{name, why, needs}` (`needs` as the profile has it; none before #727) of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
+| `only_suites` | `tests` | `true` on a result another machine wrote back of its one `suites` entry (#727): `machine` is that one, `profile` the base profile's sha256 there. A pass leaves the `result` of the rest as it is, a `fail` fails the commit's tests. One per commit and suite |
 | `timed_out`, `output_truncated` | `tests`, `smoke`, `fits` | Past `timeout_secs`; some output was not kept |
 | `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke`, `fits` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |
 | `scope`, `changed_base` | `tests` | `full`, or `changed` with the merge base given to `[tests] changed` |

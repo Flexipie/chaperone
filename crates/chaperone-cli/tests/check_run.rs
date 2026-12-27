@@ -1216,7 +1216,8 @@ fn a_suite_runs_only_on_a_machine_that_can() {
     };
     let elsewhere = suite("elsewhere", &format!("system = \"{other}\""), "false");
     let lacks = json!([{"name": "elsewhere",
-        "why": format!("needs {other}, this machine is {here}")}]);
+        "why": format!("needs {other}, this machine is {here}"),
+        "needs": {"system": other, "tools": []}}]);
 
     let own = suite("own", &format!("system = \"{here}\""), "echo");
     base_tests(

@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::lanes;
 use crate::machines::Remote;
 use crate::output::{self, CliError, Outcome};
+use crate::suites;
 use crate::tui::lasted;
 
 pub fn run(
@@ -19,7 +20,15 @@ pub fn run(
     merge: bool,
     text: bool,
 ) -> Result<Outcome, CliError> {
-    let story = ledger.lane_story(lane, &ledger.now()?, &Evidence::beside(db))??;
+    let mut story = ledger.lane_story(lane, &ledger.now()?, &Evidence::beside(db))??;
+    let handed = story.page.handoff.as_ref().filter(|_| story.ready);
+    if let Some(head) = handed.and_then(|h| h.handoff.commit.as_deref()) {
+        let (work, repo) = (story.item.id, story.item.repo_slug.as_deref());
+        let waits = suites::said(ledger, work, repo, &ledger.suites(work, head)?)?;
+        story.ready_reason = waits
+            .map(|(state, why)| format!("{state}: {why}"))
+            .or(story.ready_reason);
+    }
     if merge {
         return before_merge(story, text);
     }

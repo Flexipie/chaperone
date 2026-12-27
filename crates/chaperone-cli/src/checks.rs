@@ -83,7 +83,7 @@ const TEST_CHANGES: usize = 30;
 /// The git calls that read the lane's commit, its tree and its numstat.
 pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 /// `check run tests`, when the profile names no `timeout_secs`.
-const TESTS_TIMEOUT: Duration = Duration::from_secs(1800);
+pub(crate) const TESTS_TIMEOUT: Duration = Duration::from_secs(1800);
 /// `check run review`'s checkout of the lane's commit, which fetches its
 /// whole history.
 pub(crate) const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -2663,8 +2663,12 @@ fn run_tests(
         }
         None => tests.commands.clone(),
     };
-    commands.extend(suites);
-    let edited = |names: &BTreeSet<String>| edited(ledger, &wt, &item, &input.head, names);
+    let extra = suites.into_iter().filter(|c| !tests.commands.contains(c));
+    commands.extend(extra.collect::<Vec<_>>());
+    let edited = |names: &BTreeSet<String>| {
+        let (base, _) = changed(ledger, &wt, &item, &input.head)?;
+        edited(&wt, &base, &input.head, names)
+    };
     let rerun = base.rerun.as_ref().map(|r| (r, &edited as &Edited));
     let (head, conflicts) = match &onto {
         Some(onto) => merge_in(&checkout.dir, &wt, onto, &input.head, deadline)?,
@@ -2680,26 +2684,9 @@ fn run_tests(
             ..Ran::default()
         }
     };
-    let mut after = Map::from_iter(
-        ["dirty", "head_moved", "ignored_files", "status_cut"].map(|k| (k.into(), Value::Null)),
-    );
-    let mut text = String::new();
-    let mut passed = ran.passed;
-    if passed {
-        let found = tree_after(&checkout.dir, &head, deadline)?;
-        passed = !(found.dirty || found.head_moved || found.cut);
-        after.extend([
-            ("dirty".into(), json!(found.dirty)),
-            ("head_moved".into(), json!(found.head_moved)),
-            ("ignored_files".into(), json!(found.ignored)),
-            ("status_cut".into(), json!(found.cut)),
-        ]);
-        // First: the store keeps a long text's end, the commands' output.
-        text = found.listing;
-    }
+    let (passed, after, text) = left_clean(&ran, &checkout.dir, &head, deadline)?;
     drop(checkout);
     let slot = slot.map(|(_, _, fields)| fields);
-    text += &ran.text;
     let stored = Evidence::beside(&db)
         .put(&text)
         .map_err(LedgerError::from)?;
@@ -2748,6 +2735,32 @@ fn run_tests(
         input.fields.insert("why".into(), json!(ran.why));
     }
     one(ledger.check_run(actor, &input)??)
+}
+
+/// Whether `ran` passed and left the checkout `dir` at `head` and clean, the event's fields on
+/// that, and the text to store.
+pub(crate) fn left_clean(
+    ran: &Ran,
+    dir: &Path,
+    head: &str,
+    deadline: Instant,
+) -> Result<(bool, Map<String, Value>, String), CliError> {
+    let mut after = Map::from_iter(
+        ["dirty", "head_moved", "ignored_files", "status_cut"].map(|k| (k.into(), Value::Null)),
+    );
+    if !ran.passed {
+        return Ok((false, after, ran.text.clone()));
+    }
+    let found = tree_after(dir, head, deadline)?;
+    after.extend([
+        ("dirty".into(), json!(found.dirty)),
+        ("head_moved".into(), json!(found.head_moved)),
+        ("ignored_files".into(), json!(found.ignored)),
+        ("status_cut".into(), json!(found.cut)),
+    ]);
+    let passed = !(found.dirty || found.head_moved || found.cut);
+    // First: the store keeps a long text's end, the commands' output.
+    Ok((passed, after, found.listing + &ran.text))
 }
 
 /// The commit the base of lane `item` is at on GitHub.
@@ -2801,16 +2814,14 @@ fn merge_in(
 
 /// The first of the failed tests `names` that the lane's diff added or
 /// changed, or that no source file is seen to define.
-fn edited(
-    ledger: &Ledger,
+pub(crate) fn edited(
     wt: &Path,
-    item: &WorkItem,
+    base: &str,
     head: &str,
     names: &BTreeSet<String>,
 ) -> Result<Option<String>, CliError> {
     const WHOLE: [&str; 3] = ["--unified=1000000", "--src-prefix=a/", "--dst-prefix=b/"];
-    let (base, _) = changed(ledger, wt, item, head)?;
-    let patch = diff_of(wt, &WHOLE, &merge_base(wt, &base, head)?, head, &[])?;
+    let patch = diff_of(wt, &WHOLE, &merge_base(wt, base, head)?, head, &[])?;
     let args = ["hash-object", "-t", "tree", "--stdin"];
     let (empty, _) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?;
     for name in names {
@@ -2833,7 +2844,7 @@ fn edited(
 /// `repo` (none inside a slot already), the slot number its commands run
 /// inside, and the event's `slot`. Taken before the deadline is set, so the wait
 /// is not timed (#306).
-fn test_slot(
+pub(crate) fn test_slot(
     actor: &Actor,
     work: i64,
     repo: Option<String>,
@@ -3922,22 +3933,22 @@ pub(crate) fn harness_git(
 /// What the test commands did: a row for each that ran, the end of each
 /// one's output, and whether all passed and whether the time ran out.
 #[derive(Default)]
-struct Ran {
-    commands: Vec<Value>,
-    text: String,
-    passed: bool,
-    timed_out: bool,
+pub(crate) struct Ran {
+    pub(crate) commands: Vec<Value>,
+    pub(crate) text: String,
+    pub(crate) passed: bool,
+    pub(crate) timed_out: bool,
     /// The last lines of each stream of the last command.
     why: String,
     /// Some command's output lost its start.
-    cut: bool,
-    unreliable: BTreeSet<String>,
+    pub(crate) cut: bool,
+    pub(crate) unreliable: BTreeSet<String>,
 }
 
-type Edited<'a> = dyn Fn(&BTreeSet<String>) -> Result<Option<String>, CliError> + 'a;
+pub(crate) type Edited<'a> = dyn Fn(&BTreeSet<String>) -> Result<Option<String>, CliError> + 'a;
 
 /// Only the end of each stream is kept while it runs.
-fn run_commands(
+pub(crate) fn run_commands(
     commands: &[Vec<String>],
     dir: &Path,
     extra: Vec<(OsString, OsString)>,

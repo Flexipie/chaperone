@@ -32,6 +32,7 @@ use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::lane_account;
 use crate::quiet;
 use crate::starts;
+use crate::suites;
 use crate::tail;
 use crate::work::{items, observed_head, one, resolve_repo, sweep_due, sweep_merged, value};
 
@@ -345,7 +346,8 @@ pub fn run(
             };
             let ci = tail::run(ledger, db);
             let quiet = quiet::nudge(ledger, &actor);
-            let mut others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
+            let mut others = Others::read(ledger, db, true, |view| machines.ask(view, true))?;
+            let suites = suites::serve(db, machines, &others.lanes.0);
             let asked = blockers::ask(ledger, db, &others.held())?;
             others.issues = blockers::kept(db);
             let orchestrators = match orchestrate::tend(ledger, db, &actor, None, false, &others) {
@@ -358,6 +360,7 @@ pub fn run(
             let mut ran = start_all(ledger, db, machines, &actor, merges, quiet, orchestrators)?;
             if let Outcome::One(ran) = &mut ran {
                 ran["ci"] = ci;
+                ran["suites"] = suites;
             }
             if let (Outcome::One(ran), Some(why)) = (&mut ran, asked)
                 && let Some(unchecked) = ran["unchecked"].as_array_mut()

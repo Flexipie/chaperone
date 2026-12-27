@@ -1,0 +1,666 @@
+//! A Mac runs the suites the server's ready lanes still need (#727). The server never connects
+//! out (ADR 0492): the Mac's timer offers, the server picks, the Mac runs it and writes it back.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use chaperone_core::checks::RunInput;
+use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, replace};
+use chaperone_core::merge::short;
+use chaperone_core::suites::{ONLY, Suite};
+use chaperone_core::work::{LaneRow, WorkItem};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::checks::{
+    Checkout, Edited, TESTS_TIMEOUT, edited, harness_git, left_clean, merge_base, real_base,
+    refuse, run_commands, run_input, test_slot,
+};
+use crate::cli::ActorArgs;
+use crate::inbox::span;
+use crate::machines::{Machines, now, ran_on};
+use crate::merge::{from_another, in_agent_session};
+use crate::output::{CliError, ErrorBody, Outcome};
+use crate::slot;
+use crate::work::{observed_head, one};
+use crate::worktree::{Needs, commands_in, system};
+
+pub const WAITS: &str = "waits for a Mac";
+pub const FAILED: &str = "failed on a Mac";
+/// Three runs of the timer: a machine that said nothing for longer is asleep.
+const AWAKE_SECS: u64 = 15 * 60;
+const KEPT_SECS: u64 = 24 * 60 * 60;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(600);
+const SEND_EVERY: Duration = Duration::from_secs(30);
+const SENDS: u32 = 20;
+/// What a machine's result says of the run; the server adds the rest.
+const FIELDS: [&str; 11] = [
+    "commands",
+    "dirty",
+    "elapsed_ms",
+    "head_moved",
+    "ignored_files",
+    "output_truncated",
+    "profile_base",
+    "slot",
+    "status_cut",
+    "timed_out",
+    "unreliable",
+];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    work_id: i64,
+    repo: String,
+    head: String,
+    suite: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Machine {
+    name: String,
+    system: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Offer {
+    machine: Machine,
+    free: bool,
+    jobs: Vec<Job>,
+    running: Option<Job>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Report {
+    job: Job,
+    machine: Machine,
+    /// Why it could not be run: nothing is recorded then.
+    error: Option<String>,
+    #[serde(default)]
+    result: String,
+    #[serde(default)]
+    tree: String,
+    #[serde(default)]
+    profile: String,
+    #[serde(default)]
+    bin: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    fields: Map<String, Value>,
+}
+
+/// Who offers to run what, in a file beside the ledger: worth nothing a day later.
+#[derive(Default, Serialize, Deserialize)]
+struct Board(BTreeMap<String, Entry>);
+
+#[derive(Default, Serialize, Deserialize)]
+struct Entry {
+    offers: BTreeMap<String, Seen>,
+    taken: Option<Taken>,
+    error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Seen {
+    at: u64,
+    free: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Taken {
+    machine: String,
+    at: u64,
+    why: String,
+}
+
+fn awake(at: u64) -> bool {
+    now().saturating_sub(at) < AWAKE_SECS
+}
+
+fn beside(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn id(work: i64, commit: &str, suite: &str) -> String {
+    format!("{work}:{commit}:{suite}")
+}
+
+impl Job {
+    fn id(&self) -> String {
+        id(self.work_id, &self.head, &self.suite)
+    }
+}
+
+impl Board {
+    fn read(db: &Path) -> Board {
+        let text = std::fs::read(beside(db, ".suites")).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    fn change<T>(db: &Path, change: impl FnOnce(&mut Board) -> T) -> Result<T, CliError> {
+        let lock = File::create(beside(db, ".suites.lock")).map_err(LedgerError::from)?;
+        lock.lock().map_err(LedgerError::from)?;
+        let mut board = Board::read(db);
+        let done = change(&mut board);
+        let recent = |at: u64| now().saturating_sub(at) < KEPT_SECS;
+        (board.0).retain(|_, e| {
+            e.offers.values().any(|o| recent(o.at))
+                || e.taken.as_ref().is_some_and(|t| recent(t.at))
+        });
+        replace(&beside(db, ".suites"), &json!(board)).map_err(LedgerError::from)?;
+        Ok(done)
+    }
+}
+
+impl Entry {
+    fn runs_on(&self) -> Option<&Taken> {
+        self.taken.as_ref().filter(|t| awake(t.at))
+    }
+
+    /// The machine to run it and why: the owner's, else of those awake one with a free slot, then
+    /// the quickest so far. One never timed goes first, so that it is.
+    fn pick(&self, fixed: Option<&str>, times: &[(String, i64)]) -> Option<(String, String)> {
+        let took = |name: &str| times.iter().find(|(m, _)| m == name).map(|(_, ms)| *ms);
+        let on = self.offers.iter().filter(|(_, o)| awake(o.at));
+        let on = on.filter(|(name, _)| fixed.is_none_or(|fixed| fixed == *name));
+        let (name, seen) = on.min_by_key(|(name, o)| (!o.free, took(name).unwrap_or(0)))?;
+        let why = match (fixed, took(name)) {
+            (Some(_), _) => "machines.toml names it".into(),
+            (None, took) => {
+                let slot = if seen.free {
+                    "a free slot"
+                } else {
+                    "no free slot"
+                };
+                let took = took.map(|ms| span(ms.unsigned_abs() / 1000));
+                let took = took.map_or("never timed".into(), |t| format!("took {t} before"));
+                format!("awake, {slot}, {took}")
+            }
+        };
+        Some((name.clone(), why))
+    }
+}
+
+/// The suites of a lane handed off ready that need a Mac.
+pub fn of_ready(ledger: &Ledger, lane: &LaneRow) -> Result<Vec<Suite>, CliError> {
+    let handed = lane
+        .board
+        .as_ref()
+        .filter(|b| b.ready && lane.merged_at.is_none());
+    let handed = handed.and_then(|b| b.handoff.as_ref()?.handoff.commit.as_deref());
+    match handed {
+        Some(head) => Ok(ledger.suites(lane.item.id, head)?),
+        None => Ok(Vec::new()),
+    }
+}
+
+pub fn of_lane(
+    ledger: &Ledger,
+    lane: &LaneRow,
+) -> Result<Option<(&'static str, String)>, CliError> {
+    let repo = lane.item.repo_slug.as_deref();
+    said(ledger, lane.item.id, repo, &of_ready(ledger, lane)?)
+}
+
+/// What keeps a lane with `suites` from its merge: [`WAITS`] or [`FAILED`], and where each is.
+pub fn said(
+    ledger: &Ledger,
+    work: i64,
+    repo: Option<&str>,
+    suites: &[Suite],
+) -> Result<Option<(&'static str, String)>, CliError> {
+    let failed = suites.iter().find_map(|s| {
+        let run = s.ran.as_ref().filter(|r| !r.passed)?;
+        let log = run.evidence.as_deref().unwrap_or("none");
+        let (name, at) = (&s.name, short(&s.commit));
+        let text = format!(
+            "{name} on {} at {at}: `chaperone evidence show {log}`",
+            run.machine
+        );
+        Some((FAILED, text))
+    });
+    let waits: Vec<_> = suites.iter().filter(|s| s.ran.is_none()).collect();
+    let (None, false, Some(db)) = (&failed, waits.is_empty(), ledger.file()) else {
+        return Ok(failed);
+    };
+    let (board, machines) = (Board::read(&db), Machines::load(&db)?);
+    let none = Entry::default();
+    let said = waits.iter().map(|s| {
+        let entry = board.0.get(&id(work, &s.commit, &s.name)).unwrap_or(&none);
+        let fixed = machines.fixed(repo.unwrap_or_default(), &s.name);
+        let at = match (entry.runs_on(), &entry.error, entry.pick(fixed, &[])) {
+            (Some(t), ..) => format!("runs on {} ({})", t.machine, t.why),
+            (_, Some(why), _) => format!("could not be run: {why}"),
+            (_, _, Some((name, _))) => format!("is next on {name}"),
+            _ => {
+                let all = board.0.values().flat_map(|e| &e.offers);
+                let last = all.max_by_key(|(_, o)| o.at);
+                let last = last.map(|(m, o)| {
+                    let ago = span(now().saturating_sub(o.at));
+                    format!(" ({m} last asked {ago} ago)")
+                });
+                let last = last.unwrap_or(" (none has asked yet)".into());
+                match fixed {
+                    Some(m) => {
+                        format!("needs {m}, as machines.toml says, which is not awake{last}")
+                    }
+                    None => format!("needs a Mac, and none is awake{last}"),
+                }
+            }
+        };
+        format!("{} {at}", s.name)
+    });
+    Ok(Some((WAITS, said.collect::<Vec<_>>().join("; "))))
+}
+
+/// Only another machine's own chaperone, as its owner: a lane would else pass its own tests.
+fn asked_by_a_machine(ledger: &Ledger, works: &[i64]) -> Result<(), CliError> {
+    let actor = ActorArgs::default().or_owner()?;
+    let mut ok = from_another() && !in_agent_session();
+    for work in works {
+        ok = ok && ledger.is_owner(&actor, *work)?;
+    }
+    match ok {
+        true => Ok(()),
+        false => Err(refuse(
+            "only another machine's timer offers to run suites and records them, never a session"
+                .into(),
+        )),
+    }
+}
+
+fn input<T: serde::de::DeserializeOwned>() -> Result<T, CliError> {
+    serde_json::from_reader(std::io::stdin().lock()).map_err(|e| refuse(format!("stdin: {e}")))
+}
+
+/// Lane `item`'s commit now: its branch's, or the one it handed off when its worktree is gone.
+fn commit_now(ledger: &Ledger, item: &WorkItem) -> Result<String, CliError> {
+    let now = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
+    let handed = || -> Result<Option<String>, CliError> {
+        let last = ledger.work_handoffs(item.id)?.pop();
+        Ok(last.and_then(|h| h.handoff.commit))
+    };
+    Ok(now
+        .map_or_else(handed, |now| Ok(Some(now)))?
+        .unwrap_or_default())
+}
+
+/// `suite offer`: what the machine that asks runs now, if anything.
+pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
+    let offer: Offer = input()?;
+    let me = &offer.machine.name;
+    let works: Vec<i64> = offer
+        .jobs
+        .iter()
+        .chain(&offer.running)
+        .map(|j| j.work_id)
+        .collect();
+    asked_by_a_machine(ledger, &works)?;
+    let machines = Machines::load(db)?;
+    let mut waiting = Vec::new();
+    for lane in ledger.lanes(&ledger.now()?, false, None)? {
+        let repo = lane.item.repo_slug.clone().unwrap_or_default();
+        let suites = of_ready(ledger, &lane)?;
+        if suites.is_empty() {
+            continue;
+        }
+        // Its result would be refused once the lane has a newer commit.
+        let still = ledger.suites(lane.item.id, &commit_now(ledger, &lane.item)?)?;
+        for s in suites.into_iter().filter(|s| still.contains(s)) {
+            if s.ran.is_none() && s.needs["system"] == *offer.machine.system {
+                let (work_id, repo) = (lane.item.id, repo.clone());
+                waiting.push(Job {
+                    work_id,
+                    repo,
+                    head: s.commit,
+                    suite: s.name,
+                });
+            }
+        }
+    }
+    let jobs: Vec<_> = offer.jobs.iter().filter(|j| waiting.contains(j)).collect();
+    let mut times = Vec::new();
+    for job in &jobs {
+        times.push(ledger.suite_times(&job.repo, &job.suite)?);
+    }
+    let take = Board::change(db, |board| {
+        if let Some(job) = &offer.running {
+            let taken = board.0.get_mut(&job.id()).and_then(|e| e.taken.as_mut());
+            if let Some(taken) = taken.filter(|t| t.machine == *me) {
+                taken.at = now();
+            }
+            return None;
+        }
+        for job in &jobs {
+            let seen = Seen {
+                at: now(),
+                free: offer.free,
+            };
+            let entry = board.0.entry(job.id()).or_default();
+            entry.offers.insert(me.clone(), seen);
+        }
+        let mine = |job: &Job| {
+            let taken = board.0[&job.id()].runs_on();
+            taken.is_some_and(|t| t.machine == *me)
+        };
+        let mut order: Vec<_> = jobs.iter().zip(&times).collect();
+        order.sort_by_key(|(job, _)| !mine(job));
+        let found = order.into_iter().find_map(|(job, times)| {
+            let entry = &board.0[&job.id()];
+            let fixed = machines.fixed(&job.repo, &job.suite);
+            let (name, why) = entry.pick(fixed, times)?;
+            let free = entry.runs_on().is_none_or(|t| t.machine == *me);
+            (free && name == *me).then(|| ((*job).clone(), why))
+        });
+        let (job, why) = found?;
+        let entry = board.0.entry(job.id()).or_default();
+        let (machine, at) = (me.clone(), now());
+        entry.taken = Some(Taken { machine, at, why });
+        Some(job)
+    })?;
+    one(json!({ "take": take }))
+}
+
+/// `suite record`: the result of a suite this ledger waits for, as a harness's `tests`.
+pub fn record(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
+    let r: Report = input()?;
+    let (job, work) = (&r.job, r.job.work_id);
+    asked_by_a_machine(ledger, &[work])?;
+    if let Some(why) = r.error {
+        Board::change(db, |board| {
+            if let Some(entry) = board.0.get_mut(&job.id()) {
+                entry.taken = None;
+                entry.error = Some(format!("{}: {why}", r.machine.name));
+            }
+        })?;
+        return one(json!({ "work_id": work, "recorded": false }));
+    }
+    let key = format!("suite:{}", job.id());
+    if let Some(stored) = ledger.run_replay(&key)? {
+        return one(stored);
+    }
+    let item = ledger.work_get(work, &ledger.now()?)??;
+    let suites = ledger.suites(work, &commit_now(ledger, &item)?)?;
+    let is = |s: &&Suite| s.name == job.suite && s.commit == job.head && s.ran.is_none();
+    let waited = suites.iter().find(is);
+    if waited.is_none_or(|s| s.needs["system"] != *r.machine.system) {
+        return Err(refuse(format!(
+            "lane {work} does not wait for {} on {} from a machine that runs {}: its commit may \
+             have moved",
+            job.suite,
+            short(&job.head),
+            r.machine.system
+        )));
+    }
+    if !matches!(&*r.result, "pass" | "fail") {
+        return Err(refuse(format!("{:?} is no result", r.result)));
+    }
+    let stored = Evidence::beside(db)
+        .put(&r.text)
+        .map_err(LedgerError::from)?;
+    let mut fields = r.fields;
+    fields.retain(|k, _| FIELDS.contains(&&**k));
+    if stored.truncated {
+        fields.insert("output_truncated".into(), json!(true));
+    }
+    fields.extend([
+        ("result".into(), json!(r.result)),
+        ("suites".into(), json!([job.suite])),
+        (ONLY.into(), json!(true)),
+    ]);
+    let input = RunInput {
+        work,
+        check: "tests".into(),
+        head: job.head.clone(),
+        tree: r.tree,
+        profile: Some(r.profile),
+        bin: r.bin,
+        version: r.version,
+        machine: Some(json!(r.machine)),
+        evidence_ref: Some(stored.hash),
+        fields,
+        ..RunInput::default()
+    };
+    let recorded = ledger.finish_run(&timer(), &input, true, &key)??;
+    Board::change(db, |board| board.0.remove(&job.id()))?;
+    one(recorded)
+}
+
+fn timer() -> Actor {
+    Actor {
+        agent: Some("queue".into()),
+        session: Some("run".into()),
+    }
+}
+
+/// Held while this machine runs a suite, which it names.
+fn lock(db: &Path) -> Result<Option<File>, CliError> {
+    let file = File::create(beside(db, ".suite-run.lock")).map_err(LedgerError::from)?;
+    Ok(file.try_lock().is_ok().then_some(file))
+}
+
+/// `queue run`'s part here: offers what this machine can run of `lanes`, the other machines' rows,
+/// and leaves a process behind that runs the one it is given.
+pub fn serve(db: &Path, machines: &Machines, lanes: &[Value]) -> Value {
+    match offer_all(db, machines, lanes) {
+        Ok(did) => did,
+        Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
+    }
+}
+
+fn offer_all(db: &Path, machines: &Machines, lanes: &[Value]) -> Result<Value, CliError> {
+    let running = match lock(db)? {
+        Some(_) => Value::Null,
+        None => {
+            let text = std::fs::read(beside(db, ".suite-run")).unwrap_or_default();
+            serde_json::from_slice(&text).unwrap_or_default()
+        }
+    };
+    let mut offer = Offer {
+        machine: here(db)?,
+        free: slot::free()?,
+        jobs: Vec::new(),
+        running: None,
+    };
+    if let Some(there) = running["machine"].as_str() {
+        offer.running = serde_json::from_value(running["job"].clone()).ok();
+        if let Some(remote) = machines.remote(Some(there))? {
+            remote.suite("offer", &json!(offer))?;
+        }
+        return Ok(json!({ "running": running }));
+    }
+    let mut errors = Vec::new();
+    for there in machines.others() {
+        let rows = lanes
+            .iter()
+            .filter(|r| r["machine"] == there && r["age_secs"].is_null());
+        offer.jobs = rows.flat_map(|r| jobs(machines, r)).collect();
+        let Some(remote) = machines
+            .remote(Some(there))?
+            .filter(|_| !offer.jobs.is_empty())
+        else {
+            continue;
+        };
+        let took = match remote.suite("offer", &json!(offer)) {
+            Ok(took) => took,
+            Err(e) => {
+                errors.push(ErrorBody::from_cli(&e).message);
+                continue;
+            }
+        };
+        let Some(job) = offer.jobs.iter().find(|j| took["take"] == json!(j)) else {
+            continue;
+        };
+        Command::new(std::env::current_exe().map_err(LedgerError::from)?)
+            .arg("--db")
+            .arg(db)
+            .args([
+                "suite",
+                "run",
+                "--machine",
+                there,
+                "--",
+                &json!(job).to_string(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(LedgerError::from)?;
+        return Ok(json!({ "started": job, "for": there }));
+    }
+    Ok(json!({ "started": null, "errors": errors }))
+}
+
+fn here(db: &Path) -> Result<Machine, CliError> {
+    let name = ran_on(db)?["name"].as_str().unwrap_or_default().into();
+    Ok(Machine {
+        name,
+        system: system(),
+    })
+}
+
+/// What this machine may and can run of another's lane. The row is data: its repo has to be one
+/// the owner lets run here by name, and its commit a whole sha.
+fn jobs(machines: &Machines, row: &Value) -> Vec<Job> {
+    let repo = row["repo"].as_str().filter(|r| machines.names_here(r));
+    let (Some(repo), Some(work_id)) = (repo, row["work_id"].as_i64()) else {
+        return Vec::new();
+    };
+    let suites: Vec<Suite> = serde_json::from_value(row["suites"].clone()).unwrap_or_default();
+    let can = |s: &Suite| {
+        let needs = serde_json::from_value::<Needs>(s.needs.clone());
+        needs.is_ok_and(|n| n.lacks().is_none())
+    };
+    let sha = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let mine = suites.into_iter();
+    let mine = mine.filter(|s| s.ran.is_none() && sha(&s.commit) && can(s));
+    mine.map(|s| Job {
+        work_id,
+        repo: repo.into(),
+        head: s.commit,
+        suite: s.name,
+    })
+    .collect()
+}
+
+/// `suite run`, in a process of its own: the job, then the answer to the machine that gave it.
+pub fn run(db: &Path, there: &str, job: &str) -> Result<Outcome, CliError> {
+    let job: Job = serde_json::from_str(job).map_err(|e| refuse(e.to_string()))?;
+    let Some(_lock) = lock(db)? else {
+        return Ok(Outcome::Written);
+    };
+    let running = json!({ "machine": there, "job": job });
+    replace(&beside(db, ".suite-run"), &running).map_err(LedgerError::from)?;
+    let machines = Machines::load(db)?;
+    let remote = machines.remote(Some(there))?;
+    let remote = remote.ok_or_else(|| refuse(format!("{there} is this machine")))?;
+    let report = run_here(db, &job).unwrap_or_else(|e| {
+        let error = ErrorBody::from_cli(&e).message;
+        json!({ "job": job, "machine": here(db).ok(), "error": error })
+    });
+    let mut sends = 0;
+    loop {
+        sends += 1;
+        match remote.suite("record", &report) {
+            Err(CliError::Passed(e)) if e.retryable && sends < SENDS => {
+                std::thread::sleep(SEND_EVERY);
+            }
+            sent => return sent.map(Outcome::One),
+        }
+    }
+}
+
+/// The suite as the base branch's profile on GitHub has it, on the commit fetched from there: the
+/// other machine names both, and nothing it sends is run.
+fn run_here(db: &Path, job: &Job) -> Result<Value, CliError> {
+    let db = std::path::absolute(db).map_err(LedgerError::from)?;
+    let home = db.parent().unwrap_or(Path::new("/"));
+    let name = job.repo.to_lowercase().replace('/', "-");
+    let clone = home.join("clones").join(&name);
+    std::fs::create_dir_all(&clone).map_err(LedgerError::from)?;
+    let until = Instant::now() + FETCH_TIMEOUT;
+    let url = format!("https://github.com/{}.git", job.repo);
+    let login = "credential.https://github.com.helper";
+    for args in [
+        &["init", "-q"][..],
+        &["config", "core.hooksPath", "/dev/null"],
+        &["config", login, "!gh auth git-credential"],
+        &["config", "remote.origin.url", &url],
+        &[
+            "fetch",
+            "-q",
+            "--no-tags",
+            "origin",
+            "+HEAD:refs/remotes/origin/HEAD",
+            &job.head,
+        ],
+    ] {
+        harness_git(&clone, args, until)?;
+    }
+    real_base(Some(&job.repo), &clone, None)?;
+    let base = commands_in(Path::new("git"), &clone, "tests", until)?;
+    let suite = base.tests.suites.iter().find(|s| s.name == job.suite);
+    let suite =
+        suite.ok_or_else(|| refuse(format!("the base branch has no suite {}", job.suite)))?;
+    if let Some(why) = suite.needs.lacks() {
+        return Err(refuse(why));
+    }
+    let (n, _held, slot) = test_slot(&timer(), job.work_id, Some(job.repo.clone()), "tests")?;
+    let started = Instant::now();
+    let timeout = base.tests.timeout_secs.map(Duration::from_secs);
+    let deadline = started + timeout.unwrap_or(TESTS_TIMEOUT);
+    let checkout = Checkout::fresh(&clone, home.join("checkouts/suite"), &job.head, deadline)?;
+    let mut env = vec![("CHAPERONE_SLOT".into(), n.into())];
+    if let Some(var) = &base.tests.target_dir {
+        let target = home.join("targets").join(format!("suite-{name}"));
+        env.push((var.into(), target.into_os_string()));
+    }
+    let edited = |names: &BTreeSet<String>| {
+        let from = merge_base(&clone, &base.commit, &job.head)?;
+        edited(&clone, &from, &job.head, names)
+    };
+    let rerun = base.rerun.as_ref().map(|r| (r, &edited as &Edited));
+    let ran = run_commands(&suite.commands, &checkout.dir, env, deadline, rerun)?;
+    let (passed, mut fields, text) = left_clean(&ran, &checkout.dir, &job.head, deadline)?;
+    let tree = ["rev-parse", "--verify", &format!("{}^{{tree}}", job.head)];
+    let tree = harness_git(&clone, &tree, deadline)?.0;
+    fields.extend([
+        ("commands".into(), json!(ran.commands)),
+        ("timed_out".into(), json!(ran.timed_out)),
+        ("output_truncated".into(), json!(ran.cut)),
+        ("unreliable".into(), json!(ran.unreliable)),
+        (
+            "profile_base".into(),
+            json!({"ref": base.base, "commit": base.commit}),
+        ),
+        ("slot".into(), slot),
+        (
+            "elapsed_ms".into(),
+            json!(started.elapsed().as_millis() as u64),
+        ),
+    ]);
+    let by = run_input(job.work_id, "tests", job.head.clone(), String::new())?;
+    Ok(json!(Report {
+        job: job.clone(),
+        machine: here(&db)?,
+        error: None,
+        result: if passed { "pass" } else { "fail" }.into(),
+        tree: tree.trim().into(),
+        profile: base.hash,
+        bin: by.bin,
+        version: by.version,
+        text,
+        fields,
+    }))
+}
