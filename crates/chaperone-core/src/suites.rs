@@ -91,7 +91,6 @@ impl Ledger {
         let Some(mut from) = whole else {
             return Ok(Vec::new());
         };
-        // It, then those whose tests it carries, up to the first that merged the base.
         let (mut same, mut merged_base) = (vec![from.clone()], false);
         let (mut left, mut found) = (runs.len() + 1, None);
         while found.is_none() && left > 0 {

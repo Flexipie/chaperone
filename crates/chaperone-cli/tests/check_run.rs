@@ -1231,7 +1231,6 @@ fn a_suite_runs_only_on_a_machine_that_can() {
     assert_eq!(ran, ["true", "echo"]);
     assert_eq!(p["machine"], json!({"name": "box", "system": here}));
 
-    // `changed` runs in place of the commands, so a suite that is one of them still runs.
     let same = suite("same", &format!("system = \"{here}\""), "true");
     let changed = "commands = [[\"true\"]]\nchanged = [\"echo\"]\n";
     base_tests(&wt, Some(&format!("{changed}{same}")));

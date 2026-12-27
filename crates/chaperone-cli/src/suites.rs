@@ -413,7 +413,6 @@ pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
             taken.is_some_and(|t| t.machine == *me)
         };
         let mut order: Vec<_> = jobs.iter().zip(&times).collect();
-        // One that could not be run goes behind the others, the last tried last.
         let failed = |job: &Job| board.0[&job.id()].error.as_ref().map_or(0, |f| f.at);
         order.sort_by_key(|(job, _)| (!mine(job), failed(job)));
         let found = order.into_iter().find_map(|(job, times)| {
