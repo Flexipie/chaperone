@@ -272,7 +272,6 @@ fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<Vec<String>, String> 
         _ => check_state(c) == "fail",
     };
     let jobs = checks["nodes"].as_array();
-    // A run cancelled before it began, or that could not start, lists no job.
     let no_job = |s: &&Value| {
         let how = s["conclusion"].as_str();
         matches!(how, Some("CANCELLED" | "STARTUP_FAILURE"))
