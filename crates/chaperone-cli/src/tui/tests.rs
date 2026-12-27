@@ -2738,7 +2738,7 @@ fn a_failed_read_of_a_pr_keeps_what_was_known_and_alone_needs_nobody() {
 
 fn bots(app: &mut App, rows: Vec<Value>, unread: Value, set: bool) {
     let read = json!({"rows": rows, "unread": unread, "set": set});
-    app.found(Read::Bots(true), Ok(vec![read]));
+    app.found(Read::Bots(true, app.bots_acts), Ok(vec![read]));
 }
 
 fn no_bots(app: &mut App) {
@@ -2801,7 +2801,7 @@ fn a_failed_read_of_the_bots_here_keeps_them_and_says_why() {
     let db = dir.path().join("ledger.db");
     Ledger::open_and_migrate(&db).unwrap();
     let machines = Machines::load(&db).unwrap();
-    let read = |live| Read::Bots(live).run(&db, &machines);
+    let read = |live| Read::Bots(live, 0).run(&db, &machines);
     assert_eq!(read(true).unwrap()[0]["set"], false);
     std::fs::write(dir.path().join("bots.toml"), "command = ['false']\n").unwrap();
 
@@ -2817,7 +2817,7 @@ fn a_failed_read_of_the_bots_here_keeps_them_and_says_why() {
     );
     let mut failed = read(true).unwrap();
     failed[0]["rows"] = json!([bot("server", "far", true)]);
-    app.found(Read::Bots(true), Ok(failed));
+    app.found(Read::Bots(true, 0), Ok(failed));
     let line = screen(&mut app, 120, 40).join("\n");
     let said = "0 running now, 1 failed. Not read: local";
     assert!(line.contains(said), "{line}");
@@ -2882,7 +2882,7 @@ fn bots_are_read_only_while_shown_and_anew_after_an_action() {
     let mut app = two_machines(dir.path());
     let read = |app: &mut App| {
         let mut wants = app.wants();
-        wants.retain(|w| matches!(w, Read::Bots(_)));
+        wants.retain(|w| matches!(w, Read::Bots(..)));
         wants
     };
     for tab in [Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage, Tab::Merges] {
@@ -2890,21 +2890,29 @@ fn bots_are_read_only_while_shown_and_anew_after_an_action() {
         assert_eq!(read(&mut app), [], "{tab:?}");
     }
     app.tab = Tab::Home;
-    assert_eq!(read(&mut app), [Read::Bots(false)], "the last kept first");
+    assert_eq!(
+        read(&mut app),
+        [Read::Bots(false, 0)],
+        "the last kept first"
+    );
     let found = |live| json!({"rows": [bot("laptop", "b", true)], "unread": {}, "set": live});
-    app.found(Read::Bots(false), Ok(vec![found(false)]));
+    app.found(Read::Bots(false, 0), Ok(vec![found(false)]));
     app.tab = Tab::Bots;
-    assert_eq!(read(&mut app), [Read::Bots(true)]);
+    assert_eq!(read(&mut app), [Read::Bots(true, 0)]);
     press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Char('y'));
     assert_eq!(read(&mut app), [], "one is under way");
     app.done(false, Ok("Paused b".into()));
     assert_eq!(
         read(&mut app),
-        [Read::Bots(true)],
+        [Read::Bots(true, 1)],
         "that one is from before"
     );
-    app.found(Read::Bots(true), Ok(vec![found(true)]));
+    let mut paused = found(true);
+    paused["rows"][0]["paused"] = json!(true);
+    app.found(Read::Bots(true, 1), Ok(vec![paused]));
+    app.found(Read::Bots(true, 0), Ok(vec![found(true)]));
+    assert_eq!(app.bots[0]["paused"], true, "the older one lands last");
     assert_eq!(read(&mut app), [], "not again at once");
 }
 

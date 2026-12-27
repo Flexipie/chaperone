@@ -463,6 +463,8 @@ pub struct App {
     /// Home's line of the bots, None until a reading finds the setting.
     pub bots_line: Option<Value>,
     bots_known: bool,
+    /// The actions on a bot that are done.
+    pub bots_acts: usize,
     bots_read: Option<Instant>,
     /// The machine and id of the bot whose page is open.
     pub bot: Option<(String, String)>,
@@ -929,8 +931,7 @@ impl App {
         if !aside {
             self.busy = false;
             if matches!(self.dialog, Some(Dialog::Bot { .. })) {
-                // One under way may be from before it.
-                self.asked.remove(&Read::Bots(true));
+                self.bots_acts += 1;
                 self.bots_read = None;
             }
             if let Err(why) = result {
@@ -1836,7 +1837,7 @@ impl App {
             && match read {
                 Read::Repos => self.repos.is_none(),
                 Read::Issues(repo) => !self.issues.contains_key(repo),
-                Read::Plans(_) | Read::KeptPlans | Read::MergeQueues | Read::Bots(_) => true,
+                Read::Plans(_) | Read::KeptPlans | Read::MergeQueues | Read::Bots(..) => true,
                 Read::State(_) | Read::Lane(..) | Read::BeforeMerge(..) => true,
             }
     }
@@ -1923,7 +1924,7 @@ impl App {
             wants.push(Read::MergeQueues);
         }
         if matches!(self.tab, Tab::Home | Tab::Bots) && due(self.bots_read, REREAD_BOTS) {
-            wants.push(Read::Bots(self.bots_known));
+            wants.push(Read::Bots(self.bots_known, self.bots_acts));
         }
         wants.retain(|w| self.asked.insert(w.clone()));
         wants
@@ -2021,7 +2022,9 @@ impl App {
                     self.keep_merges(read);
                 }
             }
-            Read::Bots(live) => {
+            // From before an action, so it may show the bot as it was.
+            Read::Bots(_, acts) if acts != self.bots_acts => drop(self.asked.remove(&read)),
+            Read::Bots(live, _) => {
                 self.asked.remove(&read);
                 self.bots_known = true;
                 if live || self.machines.others().next().is_none() {

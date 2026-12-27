@@ -239,8 +239,9 @@ pub enum Read {
     KeptPlans,
     /// What `lanes --merge-queue` says, each repo with the time (`at`) of its reading.
     MergeQueues,
-    /// What `bots list` says, asking the other machines when true, else as last kept.
-    Bots(bool),
+    /// What `bots list` says, asking the other machines when true, else as last kept; and after
+    /// how many actions on a bot it was asked.
+    Bots(bool, usize),
 }
 
 impl Read {
@@ -296,7 +297,7 @@ impl Read {
                 }
                 Ok(vec![json!({ "rows": rows, "repos": repos })])
             }
-            Read::Bots(live) => Ok(vec![read_bots(db, machines, *live)]),
+            Read::Bots(live, _) => Ok(vec![read_bots(db, machines, *live)]),
             Read::Plans(_) | Read::KeptPlans => {
                 let max_age = match self {
                     Read::Plans(max_age) => Some(*max_age),
