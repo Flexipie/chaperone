@@ -2356,7 +2356,6 @@ fn the_profile_is_the_one_github_has() {
     lane.git(&["remote", "set-url", "origin", "/nonexistent"]);
     lane.unmerged(lane.run("owner", &MERGE), "the PR's base cannot be read");
 
-    // The clone's ref moves to a commit with no profile while CI is read.
     let lane = ci_names("exit 1", "test");
     lane.other_pr("other.rs");
     let gh = lane.dir.path().join("bin/gh");
