@@ -163,7 +163,6 @@ pub fn run(
     // The hand-off's still says to merge it, which would also keep the quiet prompt from the lane.
     let left = ledger.lane_findings(work)?.into_iter();
     let left = left.filter(|f| f.blocks && f.check == HIGH_RISK).count();
-    // Read again: the lane may have been taken over, or be over, since the session began.
     let item = ledger.work_get(work, &ledger.now()?)??;
     if left > 0 && verified.is_none() && item.status == "review" {
         let holder = Actor {
@@ -178,7 +177,6 @@ pub fn run(
             next_action: Some(next),
             ..UpdateInput::default()
         };
-        // The review is recorded, and the inbox shows its findings also where this is refused.
         let _ = ledger.work_update(&holder, work, &input, None, None, false)?;
     }
     one(recorded)
