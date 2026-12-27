@@ -3335,7 +3335,7 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
     /// findings"; the base profile's test bar and the repo's rules key the
     /// review.
     #[test]
-    fn a_lean_answer_needs_its_decision_and_the_test_bar_and_rules_key_it() {
+    fn a_lean_answer_needs_its_decision_and_the_test_bar_keys_it() {
         assert!(lean_said(json!({"findings": []})).is_err());
         let yes = json!({"findings": [], "decision": "yes", "why": "w", "proven": [],
             "not_proven": []});
