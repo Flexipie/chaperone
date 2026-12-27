@@ -265,7 +265,6 @@ fn one_lane(
             let why = format!("{CONFLICTS}, and another lane merges first");
             return Ok(("waits", why));
         }
-        // It is still owed what it could not be told, but not the merge.
         read["mergeable"] = json!("MERGEABLE");
     }
     let ci = match &read_pr {
