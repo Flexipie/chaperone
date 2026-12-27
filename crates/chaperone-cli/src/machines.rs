@@ -535,7 +535,10 @@ impl Remote {
         let out = child::run_fed(&mut cmd, input, Instant::now() + limit, ANSWER_CAP);
         let out = out.map_err(|e| match e {
             Failed::Spawn(e) => silent(format!("ssh did not start: {e}"), ""),
-            Failed::TimedOut => lost(format!("nothing in {}s", limit.as_secs())),
+            Failed::TimedOut => lost(format!(
+                "nothing in {}s, the link or {name} is too slow",
+                limit.as_secs()
+            )),
             Failed::Wait(e) => lost(e.to_string()),
         })?;
         if out.cut {
