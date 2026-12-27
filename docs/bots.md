@@ -24,7 +24,7 @@ profile cannot name the command: a repo must not choose what runs on your machin
 | `pause <id>` | starts the bot no more until `resume` |
 | `resume <id>` | undoes `pause` |
 
-It gets the environment of the caller, less what names an agent or a session, so a bot never passes for the one that
+It gets the environment of the caller, less what names an agent or a session (your own settings stay), so a bot never passes for the one that
 started it.
 
 Exit 0 is done. On any other, the last line of stderr is shown as the reason. An id is only ever one that `list` printed

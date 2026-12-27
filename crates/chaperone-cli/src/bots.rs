@@ -2,6 +2,7 @@
 //! (docs/bots.md).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,6 +35,15 @@ const OUT_CAP: usize = 1 << 20;
 const MAX_BOTS: usize = 50;
 const MAX_RUNS: usize = 10;
 const MAX_CHARS: usize = 500;
+/// The owner's own settings among what [`session_var`] matches.
+const SETTINGS: [&str; 6] = [
+    "CHAPERONE_CLAUDE_ACCOUNTS",
+    "CHAPERONE_DAISY_CLI",
+    "CHAPERONE_EXTRA_REVIEWERS",
+    "CHAPERONE_PROFILE",
+    "CHAPERONE_SLOT_DIR",
+    "DAISY_CLI_READONLY",
+];
 /// GraphQL refuses one name for two enums, so each `state` has its own.
 const STATES: &str = "... on PullRequest { pr: state } ... on Issue { issue: state stateReason }";
 
@@ -271,7 +281,8 @@ impl Bots {
         // With these the bot would pass for the owner's link from another machine, or for the
         // session that started it.
         let callers = std::env::vars_os().map(|(name, _)| name);
-        for var in callers.filter(|name| session_var(name) && !codex_login(name)) {
+        let kept = |name: &OsString| codex_login(name) || SETTINGS.iter().any(|s| name == s);
+        for var in callers.filter(|name| session_var(name) && !kept(name)) {
             cmd.env_remove(var);
         }
         let (limit, out) = match args {

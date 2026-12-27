@@ -401,14 +401,23 @@ fn a_bot_never_passes_for_who_started_it() {
         .envs([("DAISY_AGENT", "ana"), ("DAISY_SESSION", "s")])
         .envs([("CLAUDE_CODE_SESSION_ID", "chat"), ("CLAUDECODE", "1")])
         .envs([("CHAPERONE_FROM", "ui"), ("CODEX_HOME", "kept")])
+        .envs([("CHAPERONE_SLOT", "1"), ("CHAPERONE_SLOT_DIR", "kept")])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let env = std::fs::read_to_string(s.path("server/env")).unwrap();
-    let gone = ["CHAPERONE_", "DAISY_", "CLAUDECODE", "CLAUDE_CODE_SESSION"];
+    let gone = [
+        "CHAPERONE_LOCAL=",
+        "CHAPERONE_FROM=",
+        "CHAPERONE_SLOT=",
+        "DAISY_AGENT=",
+        "DAISY_SESSION=",
+        "CLAUDECODE=",
+        "CLAUDE_CODE_SESSION_ID=",
+    ];
     let left = |l: &&str| gone.iter().any(|name| l.starts_with(name));
     assert_eq!(env.lines().find(left), None);
-    assert!(env.contains("CODEX_HOME=kept"));
+    assert!(env.contains("CODEX_HOME=kept") && env.contains("CHAPERONE_SLOT_DIR=kept"));
 }
 
 /// What `run` starts goes on after the command returned.
