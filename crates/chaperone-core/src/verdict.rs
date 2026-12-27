@@ -178,6 +178,20 @@ pub fn passing_smoke(
     Ok(smokes.into_iter().find(|(_, ok)| *ok).map(|(sha, _)| sha))
 }
 
+/// The commits of lane `work` whose newest smoke ran to its end and failed, newest first.
+pub fn failed_smokes(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
+    let mut stmt = ledger.conn().prepare(
+        "SELECT payload_json->>'head_sha', max(id),
+                coalesce(payload_json->>'$.run.exit' != 0, payload_json->>'result' = 'fail'
+                  AND payload_json->>'timed_out' = 0, 0) AS failed
+           FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+            AND payload_json->>'check' = 'smoke' AND payload_json->>'outcome' = 'ran'
+          GROUP BY 1 HAVING failed ORDER BY 2 DESC",
+    )?;
+    let rows = stmt.query_map([work], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Lane `work`'s smoke skips for a small change, oldest first: each commit and its
 /// `small_change`.
 pub fn smoke_skips(ledger: &Ledger, work: i64) -> Result<Vec<(String, Value)>, LedgerError> {
