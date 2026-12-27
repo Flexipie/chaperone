@@ -5,12 +5,15 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{WorkItem, is_terminal};
-use crate::ledger::{LedgerError, running_check};
+use crate::ledger::{Ledger, LedgerError, running_check};
 
 /// A lane is quiet once it recorded nothing for so long, and stays quiet so long after its nudge.
 pub const QUIET_MINS: i64 = 30;
 
 pub const EMPTY_MINS: i64 = 10;
+
+/// How long a command that only waits may run, and how long one command brings no second nudge.
+pub const WAIT_MINS: i64 = 120;
 
 pub const QUIET_KEY: &str = "quiet:";
 
@@ -210,6 +213,21 @@ pub(super) fn ci_wait(
         Some(wait) if ends_ci_wait(conn, w.id, wait.from)? => None,
         found => found,
     })
+}
+
+impl Ledger {
+    /// Whether a quiet lane's nudge of the last [`WAIT_MINS`] was for its command `pid`, which has
+    /// run for `secs`: a nudge from before it began was for another with the same number.
+    pub fn nudged_for(&self, work: i64, pid: u32, secs: u64) -> Result<bool, LedgerError> {
+        let ago = secs.min(WAIT_MINS.unsigned_abs() * 60);
+        let after = self.now_plus(&format!("-{ago} seconds"))?;
+        let key = format!("attention:{work}:nudged:{QUIET_KEY}");
+        let mut stmt = self.conn().prepare_cached(
+            "SELECT 1 FROM events WHERE idempotency_key >= ?1 AND idempotency_key < ?1 || ';'
+               AND at > ?2 AND payload_json->>'$.pid' = ?3",
+        )?;
+        Ok(stmt.exists(params![key, after, pid])?)
+    }
 }
 
 /// The hooks report usage after any turn, so that alone ends no silence.

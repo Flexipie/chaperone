@@ -134,7 +134,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `answered` | Its answer; the first stands | `answers` (the `asked` event), and from `answer` `to_lane` (true), optional `why` (a choice made for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` event with the words) |
 | `read` | The answer reached the lane | `answers` |
 | `prompted` | A prompt reached the lane | `body` (from `hook prompt` only: the prompt on one line, at most 4000 characters) |
-| `nudged`, `revived` | The lane was told to go on, or started again | |
+| `nudged`, `revived` | The lane was told to go on, or started again | on the nudge of a quiet lane whose command runs, `pid` (that command's) |
 | `sent_back` | The lane was sent back | `round` |
 | `stopped` | A turn ended on an API error, or every Claude account is used up | |
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |

@@ -7,7 +7,9 @@ use chaperone_core::checks::AttentionInput;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::{done, prompt_agent};
 use chaperone_core::procs::{Left, agent_left};
-use chaperone_core::work::{EMPTY_MINS, LaneRow, Nudged, QUIET_KEY, QUIET_MINS, step_name};
+use chaperone_core::work::{
+    EMPTY_MINS, LaneRow, Nudged, QUIET_KEY, QUIET_MINS, WAIT_MINS, step_name,
+};
 use serde_json::{Value, json};
 
 use crate::holds;
@@ -17,9 +19,16 @@ use crate::orchestrate::was_prompted;
 use crate::output::{CliError, ErrorBody};
 use crate::slot;
 
+pub enum Idle {
+    Quiet(Quiet),
+    /// What it waits for, by the command that runs.
+    Waits(String),
+}
+
 pub struct Quiet {
     pub since: String,
     pub why: String,
+    left: Left,
 }
 
 pub struct Watch<'a> {
@@ -40,12 +49,12 @@ impl<'a> Watch<'a> {
         })
     }
 
-    pub fn quiet(
+    pub fn idle(
         &self,
         ledger: &Ledger,
         lane: &LaneRow,
         after: i64,
-    ) -> Result<Option<Quiet>, CliError> {
+    ) -> Result<Option<Idle>, CliError> {
         let (w, p) = (&lane.item, &lane.progress);
         let open = matches!(w.status.as_str(), "claimed" | "active" | "review")
             && lane.merged_at.is_none()
@@ -70,15 +79,30 @@ impl<'a> Watch<'a> {
         {
             return Ok(None);
         }
+        let left = self.left(lane);
+        if let Left::Command {
+            pid,
+            secs,
+            wait: Some(wait),
+            ..
+        } = &left
+        {
+            let ran = (secs / 60).cast_signed();
+            if ran < WAIT_MINS || p.nudged.is_none() && ledger.nudged_for(w.id, *pid, *secs)? {
+                let ran = long(ran);
+                return Ok(Some(Idle::Waits(format!("its command, for {ran}: {wait}"))));
+            }
+        }
         let (since, mins, told) = match &p.nudged {
             Some(n) => (&n.since, n.mins, " and prompted once"),
             None => (&p.last_activity_at, p.idle_mins, ""),
         };
         let long = long(mins);
-        Ok(Some(Quiet {
+        Ok(Some(Idle::Quiet(Quiet {
             since: since.clone(),
             why: format!("quiet for {long}{told}: its agent is idle and it recorded no step"),
-        }))
+            left,
+        })))
     }
 
     pub fn stays_quiet<'l>(
@@ -90,8 +114,10 @@ impl<'a> Watch<'a> {
         let Some(nudged) = nudged.filter(|n| n.late && self.agents.is_some()) else {
             return Ok(None);
         };
-        let quiet = self.quiet(ledger, lane, QUIET_MINS)?;
-        Ok(quiet.map(|q| (q.why, nudged)))
+        Ok(match self.idle(ledger, lane, QUIET_MINS)? {
+            Some(Idle::Quiet(q)) => Some((q.why, nudged)),
+            _ => None,
+        })
     }
 
     fn left(&self, lane: &LaneRow) -> Left {
@@ -123,14 +149,18 @@ pub fn nudge(ledger: &Ledger, actor: &Actor) -> Value {
         let watch = Watch::new(ledger, agents.as_array().map(Vec::as_slice))?;
         let mut told = Vec::new();
         for lane in &lanes {
-            let Some(mut quiet) = watch.quiet(ledger, lane, EMPTY_MINS)? else {
+            let Some(Idle::Quiet(mut quiet)) = watch.idle(ledger, lane, EMPTY_MINS)? else {
                 continue;
             };
-            let left = watch.left(lane);
-            if left != Left::Nothing && lane.progress.idle_mins < QUIET_MINS {
+            if quiet.left != Left::Nothing && lane.progress.idle_mins < QUIET_MINS {
                 continue;
             }
-            let (case, advice) = say(&left);
+            if let Left::Command { pid, secs, .. } = quiet.left
+                && ledger.nudged_for(lane.item.id, pid, secs)?
+            {
+                continue;
+            }
+            let (case, advice) = say(&quiet.left);
             quiet.why.push_str(&case);
             let (did, why) = match nudge_one(ledger, actor, lane, &quiet, &advice) {
                 Ok(true) => ("prompted", quiet.why),
@@ -155,7 +185,7 @@ fn say(left: &Left) -> (String, String) {
             "Nothing you started is still running, so nothing will wake you: read what it printed."
                 .into(),
         ),
-        Left::Command { text, secs } => {
+        Left::Command { text, secs, .. } => {
             let ran = long((secs / 60).cast_signed());
             (
                 format!(", its command has run for {ran}: {text}"),
@@ -188,6 +218,10 @@ fn nudge_one(
         kind: "nudged".into(),
         by: "orchestrator".into(),
         note: Some(quiet.why.clone()),
+        pid: match quiet.left {
+            Left::Command { pid, .. } => Some(pid),
+            _ => None,
+        },
         idempotency_key: Some(format!("{QUIET_KEY}{}", quiet.since)),
         ..AttentionInput::default()
     };

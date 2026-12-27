@@ -2663,6 +2663,18 @@ fn a_quiet_lane_never_reads_as_in_review() {
 }
 
 #[test]
+fn a_waiting_lane_says_for_what_in_place_of_its_old_next_action() {
+    let mut waits = lane(1, "t", "idle");
+    waits["next_action"] = json!("waiting for the review");
+    waits["waits_for"] = json!("its command, for 34m: gh pr checks 762");
+    let mut app = app(vec![], vec![waits]);
+    app.tab = Tab::Lanes;
+    let shown = screen(&mut app, 160, 30).join("\n");
+    assert!(shown.contains("for 34m: gh pr checks 762"), "{shown}");
+    assert!(!shown.contains("waiting for the review"), "{shown}");
+}
+
+#[test]
 fn the_queue_shows_the_title_an_item_was_queued_with() {
     let mut row = queued("CORE-7", None);
     row["title"] = json!("seats");
