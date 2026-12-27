@@ -106,7 +106,6 @@ prompt = "review_convex.md"
 runner = "second"
 prompt = "second_review.md"
 
-# Once a high-risk lane is ready, on top of the reviews in `verify` (#736).
 [checks.high_risk_review]
 runner = "lean"
 prompt = "high_risk_review.md"
