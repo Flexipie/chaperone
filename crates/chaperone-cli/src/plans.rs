@@ -291,8 +291,7 @@ pub fn claude_left(db: &Path) -> Result<f64, CliError> {
 }
 
 /// What the owner keeps for a lane of `repo` on this machine, and the config
-/// dir of every Claude account it may start on or move to, the
-/// caller's own first.
+/// dir of every Claude account it may start on or move to.
 pub fn lane_claude(db: &Path, repo: Option<&str>) -> Result<(ClaudeTools, Vec<PathBuf>), CliError> {
     let (tools, accounts) =
         listed(db)?.map_or_else(Default::default, |c| (c.lane_tools, c.account));
@@ -306,7 +305,7 @@ pub fn lane_claude(db: &Path, repo: Option<&str>) -> Result<(ClaudeTools, Vec<Pa
     let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty());
     let home = dirs::home_dir().map(|h| h.join(".claude"));
     let own = set.map(PathBuf::from).into_iter().chain(home);
-    let dirs = own.chain(accounts.filter_map(|a| a.config_dir)).collect();
+    let dirs = accounts.filter_map(|a| a.config_dir).chain(own).collect();
     Ok((keep, dirs))
 }
 

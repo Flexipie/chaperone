@@ -141,14 +141,12 @@ fn servers(
                 .unwrap_or_default(),
         );
     }
-    let home = dirs::home_dir().unwrap_or_default();
-    let mut own = Vec::new();
-    for dir in dirs {
-        // The default config dir has its `.claude.json` beside it.
-        let default = *dir == home.join(".claude");
-        own.push(object(
-            &if default { &home } else { dir }.join(".claude.json"),
-        )?);
+    // The session's own first: Claude Code reads one, in CLAUDE_CONFIG_DIR when that is set.
+    let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty());
+    let first = set.map(PathBuf::from).into_iter().chain(dirs::home_dir());
+    let mut configs = Vec::new();
+    for dir in first.chain(dirs.iter().cloned()) {
+        configs.push(object(&dir.join(".claude.json"))?);
     }
     let main = if common.ends_with(".git") {
         common.parent().unwrap_or(common)
@@ -156,14 +154,13 @@ fn servers(
         common
     };
     let main = main.to_string_lossy();
-    let named = |of: &Value, name: &str| of.get("mcpServers")?.get(name).cloned();
-    let local = |name: &str| {
-        let mut here = own.iter().filter_map(|o| o.get("projects")?.get(&*main));
-        here.find_map(|o| named(o, name))
-    };
-    let user = |name: &str| {
-        own.iter()
-            .find_map(|o| o.get("mcpServers")?.get(name).cloned())
+    let find = |name: &str, shipped: Option<&Value>| {
+        configs.iter().find_map(|config| {
+            let local = config.get("projects").and_then(|p| p.get(&*main));
+            let local = local.and_then(|l| l.get("mcpServers")?.get(name));
+            let user = || config.get("mcpServers")?.get(name);
+            local.or(shipped).or_else(user).cloned()
+        })
     };
 
     let shipped = repo.get("mcpServers").and_then(Value::as_object);
@@ -175,16 +172,12 @@ fn servers(
         if found.contains_key(name) {
             continue;
         }
-        match local(name)
-            .or_else(|| server.cloned())
-            .or_else(|| user(name))
-        {
-            Some(server) => _ = found.insert(name.clone(), server),
-            None if keep.mcp_servers.contains(name) => missing.push(name.clone()),
-            None => {}
+        if let Some(server) = find(name, server) {
+            found.insert(name.clone(), server);
+        } else if keep.mcp_servers.contains(name) && !missing.contains(name) {
+            missing.push(name.clone());
         }
     }
-    missing.dedup();
     Ok((found, missing))
 }
 

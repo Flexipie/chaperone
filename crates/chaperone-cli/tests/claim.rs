@@ -400,8 +400,12 @@ impl Lane {
             "projects": {main.to_str().unwrap(): {"mcpServers": {"here": {"command": "u"}, "both": {"command": "u"}}}},
         });
         lane.put("home/.claude.json", &user.to_string());
-        let spare = r#"{"mcpServers":{"mine":{"command":"spare"}}}"#;
-        lane.put("two/.claude.json", spare);
+        let spare = json!({"command": "spare"});
+        let spare = json!({
+            "mcpServers": {"mine": spare},
+            "projects": {main.to_str().unwrap(): {"mcpServers": {"mine": spare, "repo-server": spare}}},
+        });
+        lane.put("two/.claude.json", &spare.to_string());
         lane
     }
 
