@@ -308,6 +308,54 @@ fn tests_left_to_ci_are_unchecked_until_ci_passed_them() {
 }
 
 #[test]
+fn a_suite_the_machine_could_not_run_is_unchecked() {
+    let (before, head) = ("a".repeat(40), "b".repeat(40));
+    let lane = Lane::new(&head);
+    let passed = "the tests passed; no code changed since";
+    let named = |page: &MergePage| {
+        let rows = rows(page, "Tests").iter();
+        rows.filter(|r| r.text.starts_with("not run")).count()
+    };
+    let carried = json!({"tests_carried_from": before});
+    lane.check("diff", &head, carried);
+    lane.check("tests", &before, json!({"result": "pass"}));
+    says(&lane.page(), "Tests", Mark::Ok, passed);
+    assert_eq!(named(&lane.page()), 0);
+
+    let not_run = json!([{"name": "mac", "why": "needs macos, this machine is linux"}]);
+    let part = json!({"result": "pass", "not_run": not_run});
+    lane.check("tests", &before, part.clone());
+    let row = "not run, mac (tests): needs macos, this machine is linux";
+    says(&lane.page(), "Tests", Mark::Unchecked, row);
+    lane.check("tests", &head, part);
+    says(&lane.page(), "Tests", Mark::Unchecked, row);
+    says(
+        &lane.page(),
+        "Tests",
+        Mark::Ok,
+        "this machine can run passed",
+    );
+    assert_eq!(named(&lane.page()), 1);
+    let claim = json!({"producer": {"kind": "session"}, "run": {"argv": ["bash"], "exit": 0},
+        "evidence_files": [{"path": "o", "sha256": ""}]});
+    lane.check("smoke", &head, claim);
+    let rows_of = |page: &MergePage| -> Vec<Point> {
+        page.sections.iter().flat_map(|s| s.rows.clone()).collect()
+    };
+    let own = |rows: &[Point]| rows.iter().any(|r| r.text.contains("own smoke passed"));
+    assert!(own(&rows_of(&lane.page())));
+    let none = json!({"outcome": "skipped", "reason": "machine", "not_run": not_run});
+    lane.check("smoke", &head, none);
+    let page = lane.page();
+    says(&page, "Tests", Mark::Unchecked, "not run, mac (smoke)");
+    let rows = rows_of(&page);
+    assert!(!own(&rows), "{rows:?}");
+    let unchecked =
+        |r: &Point| r.mark == Mark::Unchecked && r.text == "no smoke ran on this commit";
+    assert!(rows.iter().any(unchecked), "{rows:?}");
+}
+
+#[test]
 fn unreliable_tests_of_every_commit_are_named() {
     let (first, head) = ("a".repeat(40), "b".repeat(40));
     let lane = Lane::new(&head);
