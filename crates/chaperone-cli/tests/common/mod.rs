@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::LazyLock;
 
 #[allow(unused_imports)]
-pub use program::{boxed_program, program};
+pub use program::{boxed_program, boxes, program};
 
 /// A retired pipeline this binary no longer carries gets a made-up hash.
 #[allow(dead_code)]

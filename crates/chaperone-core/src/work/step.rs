@@ -18,6 +18,9 @@ pub const QUIET_KEY: &str = "quiet:";
 pub const CI_MINS: i64 = 60;
 pub const WAITS_FOR_CI: &str = "waiting for CI";
 
+/// How the reason starts for which a lane that waits for CI is woken to merge its base.
+pub const CONFLICTS: &str = "it conflicts with its base";
+
 /// A head `verify --hand-off` pushed, which `queue run` hands off once its CI is green.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CiWait {
@@ -96,7 +99,7 @@ pub(super) fn progress(
     let (planned, checked, reviews): (bool, bool, i64) = conn
         .prepare_cached(
             "SELECT coalesce(max(c = 'plan_check'), 0),
-                    coalesce(max(c != 'plan_check' AND c NOT LIKE '%waiver'), 0),
+                    coalesce(max(c NOT IN ('plan_check', 'fits') AND c NOT LIKE '%waiver'), 0),
                     count(*) FILTER (WHERE c = 'review' AND p->>'$.producer.kind' = 'harness'
                       AND p->>'complete' = 1 AND p->>'carried_from' IS NULL)
                FROM (SELECT payload_json->>'check' AS c, payload_json AS p FROM events

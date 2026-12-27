@@ -4,7 +4,6 @@ mod program;
 mod common;
 
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chaperone_core::extra::{Reviewer, beside, resting, second, silent};
@@ -63,10 +62,7 @@ fn row(dir: &Path, script: &str, change: impl FnOnce(&mut Reviewer)) -> Value {
 fn a_reviewer_that_does_not_answer_is_named_and_waited_for_no_longer() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let boxed = Command::new("bwrap")
-        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
-        .output()
-        .is_ok_and(|out| out.status.success());
+    let boxed = program::boxes();
     let started = Instant::now();
     let ok = r#"cat > /dev/null; echo '{"is_error":false,"result":"{\"findings\":[]}"}'"#;
     let used_up = r#"echo '{"is_error":true,"result":"You are out of usage"}'; exit 1"#;

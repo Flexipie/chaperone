@@ -1557,8 +1557,13 @@ fn status(f: &Finding) -> &str {
         .unwrap_or_default()
 }
 
+/// Waived, but not as `fixed`: that is a claim about the code, which finding it again disproves.
+pub(crate) fn waived(f: &Finding) -> bool {
+    status(f) == "waived" && f.rest.get("waiver") != Some(&json!("fixed"))
+}
+
 /// Whether an earlier finding still blocks, as the gate counts it.
-fn blocks(f: &Finding) -> bool {
+pub(crate) fn blocks(f: &Finding) -> bool {
     f.rest.get("blocks") == Some(&Value::Bool(true))
 }
 
@@ -1597,6 +1602,32 @@ pub fn earlier(ledger: &Ledger, work: i64) -> Result<Vec<Finding>, LedgerError> 
         });
     }
     Ok(earlier)
+}
+
+/// [`earlier`] as a recheck's `rulings` leave it: [`rule`] moves them only once the review is stored.
+fn earlier_after(
+    ledger: &Ledger,
+    work: i64,
+    rulings: &[Ruling],
+) -> Result<Vec<Finding>, LedgerError> {
+    let mut earlier = earlier(ledger, work)?;
+    for f in &mut earlier {
+        let ruled = rulings.iter().find(|r| r.key == f.finding_key);
+        if let Some(to) = ruled.and_then(|r| moves(status(f), &r.verdict)) {
+            f.rest.insert("status".into(), json!(to));
+            f.rest.insert("blocks".into(), json!(false));
+        }
+    }
+    Ok(earlier)
+}
+
+/// The status a recheck's `verdict` moves a finding `from`, if it moves it.
+fn moves(from: &str, verdict: &str) -> Option<&'static str> {
+    match (verdict, from) {
+        ("fixed", "open" | "verified") => Some("fixed"),
+        ("disproved", "open") => Some("refuted"),
+        _ => None,
+    }
 }
 
 /// Every lens's section on the lane's `earlier` findings, and what a lens
@@ -2467,6 +2498,7 @@ pub fn record(
             plan,
             claude,
             on,
+            &[],
             &mut Vec::new(),
             &mut review,
         )? {
@@ -2557,7 +2589,7 @@ pub fn record(
         if !raises && no && v.outcome.as_ref().is_ok_and(|r| fixed(r)) {
             input.fields.insert(NO_STANDS.into(), json!(true));
         }
-        if v.outcome.is_ok() {
+        if let Ok(rulings) = &v.outcome {
             settle(plan, &mut input, &mut review);
             let on = (dir, facts, store);
             if let Err(r) = checked(
@@ -2567,6 +2599,7 @@ pub fn record(
                 plan,
                 claude,
                 on,
+                rulings,
                 &mut extra,
                 &mut review,
             )? {
@@ -2601,6 +2634,7 @@ pub fn record(
         plan,
         claude,
         on,
+        &[],
         &mut extra,
         &mut review,
     )? {
@@ -2638,6 +2672,7 @@ fn checked(
     plan: &Plan<'_>,
     claude: &Agent,
     (dir, facts, store): (&Path, &Facts, &Evidence),
+    rulings: &[Ruling],
     extra: &mut Vec<Value>,
     review: &mut Review,
 ) -> Checked<()> {
@@ -2666,7 +2701,8 @@ fn checked(
     if extra.is_empty() {
         return Ok(Ok(()));
     }
-    if let Some(l) = confirm(plan, claude, dir, facts, extra, review, store)? {
+    let earlier = earlier_after(ledger, input.work, rulings)?;
+    if let Some(l) = confirm(plan, claude, dir, facts, extra, review, &earlier, store)? {
         if let Err(r) = usage(ledger, actor, input.work, "review", &l)? {
             return Ok(Err(r));
         }
@@ -2850,16 +2886,14 @@ fn rule(ledger: &Ledger, actor: &Actor, id: i64, payload: &Payload) -> Checked<(
             params![review, key],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let disproved = r.verdict == "disproved";
-        let movable = status == "open" || status == "verified" && !disproved;
-        if moved > id || !movable {
+        let Some(to) = moves(&status, &r.verdict).filter(|_| moved <= id) else {
             continue;
-        }
+        };
         let input = FindingMove {
             check_event_id: review,
             finding_key: key.into(),
-            status: if disproved { "refuted" } else { "fixed" }.into(),
-            reason: disproved.then(|| cut(&r.why.replace(line_break, " "), NOTE_CHARS)),
+            status: to.into(),
+            reason: (to == "refuted").then(|| cut(&r.why.replace(line_break, " "), NOTE_CHARS)),
             head_sha: payload.head_sha.clone(),
             ..FindingMove::default()
         };

@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::queue::MERGED;
+use crate::work::{CONFLICTS, IS_HANDOFF};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Changed {
@@ -158,6 +159,24 @@ impl Ledger {
     /// decision is about the same two.
     pub fn merge_orders(&self) -> Result<Vec<MergeOrder>, LedgerError> {
         merge_orders(self.conn())
+    }
+
+    /// When lane `work` was first ready to merge, None before, and whether it was told to merge
+    /// its base since it last was.
+    pub fn merge_turn(&self, work: i64) -> Result<(Option<String>, bool), LedgerError> {
+        let sql = format!(
+            "SELECT min(at) FILTER (WHERE ready),
+               coalesce(max(id) FILTER (WHERE told), 0) > coalesce(max(id) FILTER (WHERE ready), 0)
+             FROM (SELECT id, at,
+                 {IS_HANDOFF} AND payload_json->>'$.handoff.ready' = 1
+                   OR kind = 'lane.ready_overridden' AND payload_json->>'$.ready' = 1 AS ready,
+                 coalesce(idempotency_key, '') LIKE 'attention:' || ?1 || ':prompted:update:%'
+                   OR kind = 'lane.updated' AND payload_json->>'$.reason' LIKE ?2 || '%' AS told
+               FROM events WHERE lane_id = ?1 AND id > coalesce((SELECT max(id) FROM events
+                 WHERE lane_id = ?1 AND kind IN ('pr.merged', 'lane.reopened')), 0))"
+        );
+        let turn = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+        Ok(self.conn().query_row(&sql, (work, CONFLICTS), turn)?)
     }
 
     pub fn lane_files(&self, store: &Evidence, work: i64) -> Result<Option<Measured>, LedgerError> {

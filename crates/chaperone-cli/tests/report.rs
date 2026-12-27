@@ -700,3 +700,30 @@ fn the_disk_and_what_lanes_take_of_it_are_shown_as_they_are_now() {
     assert_eq!(space["full_pct"], Value::Null);
     assert!(page.contains("local: not known how full;"), "{page}");
 }
+
+#[test]
+fn the_merges_of_the_base_are_counted_per_merged_lane() {
+    let s = Setup::new();
+    let pushed = |lane, head: &str, reason: &str| {
+        let p = json!({"head_sha": head, "reason": reason});
+        s.own(lane, "08:10", "lane.updated", p);
+    };
+    let busy = s.lane("08:00");
+    for head in ["a", "a", "b", "c"] {
+        pushed(busy, head, "base merge");
+    }
+    pushed(busy, "d", "ci fix");
+    s.handoff(busy, "08:20", "review", true);
+    s.merged(busy, "08:30");
+    s.merged_after_silence(DAY, 5);
+    s.merged_after_silence(DAY_BEFORE, 5);
+    let r = s.day();
+    let of = |n: usize| r["lanes"][n]["base_merges"].clone();
+    assert_eq!((of(0), of(1)), (json!(3), json!(0)));
+    let page = s.page();
+    let line =
+        "merges of the base    a lane 1.5 (0, too few) ! WORSE         most 3 (0, too few) ! WORSE";
+    assert!(page.contains(line), "{page}");
+    let none = s.json(&["--day", "2026-06-01"])["base_merges"].clone();
+    assert_eq!((&none["known"], &none["mean"]), (&json!(0), &Value::Null));
+}

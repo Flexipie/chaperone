@@ -343,7 +343,16 @@ fn review_one(
     let (outcome, mut row) = score(e, &standing(&review));
     row["tokens"] = json!(tokens);
     if extra {
-        let checked = confirm(&plan, claude, dir, &facts, &mut rows, &mut review, store);
+        let checked = confirm(
+            &plan,
+            claude,
+            dir,
+            &facts,
+            &mut rows,
+            &mut review,
+            &[],
+            store,
+        );
         let checked = checked.map_err(io)?;
         let (outcome, mut with) = score(e, &standing(&review));
         with["outcome"] = json!(outcome);
