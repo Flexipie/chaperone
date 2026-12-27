@@ -384,7 +384,6 @@ fn a_failed_suite_stops_the_merge_and_tells_the_lane_once() {
     );
     std::fs::remove_file(s.path("fails")).unwrap();
     assert_eq!((s.timer()["started"].clone(), s.runs()), (Value::Null, 1));
-    // The server's own run of the commit again cannot pass what failed there.
     s.on("server", &["check", "run", "tests", "--work=1"]);
     assert!(s.merge().unwrap_err().starts_with("mac failed on laptop"));
 }
@@ -472,7 +471,6 @@ fn a_free_machine_goes_first_then_the_quicker_one() {
     };
     s.apply(&[took("slow", 900_000), took("quick", 60_000)]);
     let forget = || std::fs::remove_file(s.path("server/ledger.db.suites")).unwrap();
-    // None of them runs it yet: each only offered.
     let offered = |machines: &[(&str, bool)]| {
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
