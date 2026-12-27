@@ -648,6 +648,7 @@ impl Ui<'_> {
                 } else {
                     "Asks"
                 };
+                out.field("Why", str(row, "cause"));
                 out.strong(label, str(row, "question"));
                 out.field("Recommends", str(row, "recommendation"));
                 for (i, option) in row["options"].as_array().into_iter().flatten().enumerate() {
