@@ -1840,7 +1840,7 @@ struct Run {
 
 /// The name and commit of `branch` (the default branch when None) of `slug`
 /// on the forge. No retry at GitHub's limit, which would refuse it too.
-fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliError> {
+pub(crate) fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliError> {
     let (owner, name) = slug.split_once('/').unwrap_or_default();
     let what = branch.map_or("defaultBranchRef".into(), |b| {
         format!("ref(qualifiedName: {})", json!(format!("refs/heads/{b}")))
@@ -2098,17 +2098,11 @@ pub(crate) fn run_diff(
                 .insert("tests_carried_from".into(), json!(from));
         } else if !jobs.is_empty() && !code.is_empty() {
             let merged = merge_base(&wt, &base, &input.head)?;
-            // GitHub runs a PR's own workflows and test config: a lane that changed one could
-            // weaken its jobs.
             let since = found.as_ref().map_or(&*merged, |f| &f.commit);
             let range = format!("{since}...{}", input.head);
             let args = ["diff", "--name-only", "--no-renames", "-z", &range, "--"];
             let (own, cut) = harness_git(&wt, &args, Instant::now() + RUN_TIMEOUT)?;
-            let config = found.as_ref().map_or(&[][..], |f| &f.ci_config);
-            let decides_ci = |path: &str| {
-                matches!(path.split('/').next(), Some(".github" | ".config"))
-                    || config.iter().any(|g| glob(g, path))
-            };
+            let decides_ci = |path: &str| found.as_ref().is_some_and(|f| f.decides_ci(path));
             if !cut
                 && !own.split_terminator('\0').any(decides_ci)
                 && remerge(&wt, &from, &merged, &input.head)?.is_some_and(|diff| diff.is_empty())
@@ -2408,7 +2402,7 @@ pub(crate) fn code<'a>(
 
 /// A code file: named by `globs` (`[diff] code`), else neither [`NOT_CODE`] nor `not_code`
 /// (`[diff] not_code`) names it.
-fn is_code(path: &str, globs: &[String], not_code: &[String]) -> bool {
+pub(crate) fn is_code(path: &str, globs: &[String], not_code: &[String]) -> bool {
     let named = |globs: &[String]| globs.iter().any(|g| glob(g, path));
     named(globs) || !(NOT_CODE.iter().any(|g| glob(g, path)) || named(not_code))
 }

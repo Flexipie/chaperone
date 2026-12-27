@@ -1935,7 +1935,13 @@ impl Ui<'_> {
             ..body
         };
         if app.busy {
-            let busy = vec![spinner(app.frame).fg(ACCENT), " Working".into()];
+            let working = match dialog {
+                Dialog::Merge { .. } => {
+                    " Working: if the base moved, it is built with the PR first"
+                }
+                _ => " Working",
+            };
+            let busy = vec![spinner(app.frame).fg(ACCENT), working.into()];
             self.line(foot, busy);
             return None;
         }
