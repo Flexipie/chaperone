@@ -3089,6 +3089,28 @@ fn tests_no_machine_here_can_run_stop_verify_and_the_handoff() {
 }
 
 #[test]
+fn verify_stops_on_a_failed_suite_this_run_could_not_run() {
+    let rules = "[smoke]\ncommands = [[\"true\"]]\n[[smoke.suites]]\nname = \"tool\"\n\
+                 needs = { tools = [\"some-tool\"] }\ncommands = [[\"some-tool\"]]\n";
+    let lane = claimed_on(clean(), rules);
+    lane.plan("1. do it\n");
+    lane.commit();
+    let tool = lane.dir.path().join("bin/some-tool");
+    common::program(&tool, "exit 1");
+    let (_, out) = lane.run("lane", &["check", "run", "smoke", "--work", "1"]);
+    assert_eq!(out["payload"]["result"], "fail", "{out}");
+    std::fs::remove_file(tool).unwrap();
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap_or_default();
+    assert!(
+        why.starts_with(r#"smoke failed: ["some-tool"] exited 1"#),
+        "{out}"
+    );
+    let stands = "that stands, as this run could not run tool needs some-tool";
+    assert!(why.contains(stands), "{why}");
+}
+
+#[test]
 fn verify_runs_the_tests_on_the_ready_head() {
     let lane = claimed_on(lean("yes", json!([]), json!([])), "");
     let profile = "[tests]\ncommands = [[\"sh\", \"-c\", \"test ! -f fail\"]]\n";

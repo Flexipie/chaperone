@@ -321,13 +321,23 @@ fn a_suite_the_machine_could_not_run_is_unchecked() {
         "this machine can run passed",
     );
     assert_eq!(named(&lane.page()), 1);
-    lane.check("smoke", &head, json!({"not_run": not_run}));
-    says(
-        &lane.page(),
-        "Tests",
-        Mark::Unchecked,
-        "not run, mac (smoke)",
-    );
+    let claim = json!({"producer": {"kind": "session"}, "run": {"argv": ["bash"], "exit": 0},
+        "evidence_files": [{"path": "o", "sha256": ""}]});
+    lane.check("smoke", &head, claim);
+    let rows_of = |page: &MergePage| -> Vec<Point> {
+        page.sections.iter().flat_map(|s| s.rows.clone()).collect()
+    };
+    let own = |rows: &[Point]| rows.iter().any(|r| r.text.contains("own smoke passed"));
+    assert!(own(&rows_of(&lane.page())));
+    let none = json!({"outcome": "skipped", "reason": "machine", "not_run": not_run});
+    lane.check("smoke", &head, none);
+    let page = lane.page();
+    says(&page, "Tests", Mark::Unchecked, "not run, mac (smoke)");
+    let rows = rows_of(&page);
+    assert!(!own(&rows), "{rows:?}");
+    let unchecked =
+        |r: &Point| r.mark == Mark::Unchecked && r.text == "no smoke ran on this commit";
+    assert!(rows.iter().any(unchecked), "{rows:?}");
 }
 
 #[test]

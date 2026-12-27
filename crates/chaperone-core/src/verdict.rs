@@ -117,45 +117,54 @@ pub fn harness(
     }))
 }
 
-/// The newest harness `check` on lane `work`'s commit `head`.
+/// The newest harness `check` on lane `work`'s commit `head`, or the failed one that
+/// `projection::stands` after it.
 pub fn newest(
     ledger: &Ledger,
     work: i64,
     check: &str,
     head: &str,
 ) -> Result<Option<(i64, Payload)>, LedgerError> {
-    let row: Option<(i64, String)> = ledger
-        .conn()
-        .query_row(
-            "SELECT id, payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-               AND json_extract(payload_json, '$.check') = ?2
-               AND json_extract(payload_json, '$.head_sha') = ?3
-               AND json_extract(payload_json, '$.producer.kind') = 'harness'
-             ORDER BY id DESC LIMIT 1",
-            params![work, check, head],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    row.map(|(id, p)| Ok((id, serde_json::from_str(&p).map_err(io::Error::other)?)))
-        .transpose()
+    let mut stmt = ledger.conn().prepare(
+        "SELECT id, payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+           AND json_extract(payload_json, '$.check') = ?2
+           AND json_extract(payload_json, '$.head_sha') = ?3
+           AND json_extract(payload_json, '$.producer.kind') = 'harness'
+         ORDER BY id",
+    )?;
+    let mut kept: Option<(i64, Payload)> = None;
+    for row in stmt.query_map(params![work, check, head], |r| {
+        Ok((r.get(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (id, p) = row?;
+        let p = serde_json::from_str(&p).map_err(io::Error::other)?;
+        if !kept
+            .as_ref()
+            .is_some_and(|(_, old)| projection::stands(old, &p))
+        {
+            kept = Some((id, p));
+        }
+    }
+    Ok(kept)
 }
 
-/// The newest commit of lane `work` whose newest harness `tests` passed.
+/// The newest commit of lane `work` whose harness `tests` ([`newest`]) passed.
 pub fn passing_tests(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> {
-    let tests = "kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'tests'
-        AND json_extract(payload_json, '$.producer.kind') = 'harness'";
-    let sql = format!(
-        "SELECT json_extract(payload_json, '$.head_sha') FROM events e
-          WHERE lane_id = ?1 AND {tests} AND json_extract(payload_json, '$.result') = 'pass'
-            AND NOT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND {tests} AND id > e.id
-              AND json_extract(payload_json, '$.head_sha') =
-                  json_extract(e.payload_json, '$.head_sha'))
-          ORDER BY id DESC LIMIT 1"
-    );
-    Ok(ledger
-        .conn()
-        .query_row(&sql, [work], |r| r.get(0))
-        .optional()?)
+    let mut stmt = ledger.conn().prepare(
+        "SELECT json_extract(payload_json, '$.head_sha') FROM events
+          WHERE lane_id = ?1 AND kind = 'check.finished'
+            AND json_extract(payload_json, '$.check') = 'tests'
+            AND json_extract(payload_json, '$.producer.kind') = 'harness'
+          GROUP BY 1 ORDER BY max(id) DESC",
+    )?;
+    for head in stmt.query_map([work], |r| r.get::<_, String>(0))? {
+        let head = head?;
+        let ran = newest(ledger, work, "tests", &head)?;
+        if ran.is_some_and(|(_, p)| p.rest.get("result") == Some(&json!("pass"))) {
+            return Ok(Some(head));
+        }
+    }
+    Ok(None)
 }
 
 /// The newest commit of lane `work` whose smoke passed (`projection::smokes`); with

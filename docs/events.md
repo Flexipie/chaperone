@@ -251,6 +251,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `required_reviews`, `deploy_order` | `diff` | The `[[review.required]]` names and `[[deploy]]` orders the change calls for |
 | `result` | `tests`, `smoke`, `cases` | `pass` or `fail`; on `cases`, `fail` when sent back |
 | `commands` | `tests`, `smoke` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
+| `suites` | `tests`, `smoke` | The names of the suites that ran or began to; absent when none did. A failed result with one stands on its commit until a run that can run it, whatever a run without it says |
 | `not_run` | `tests`, `smoke` | `{name, why}` of each `[[tests.suites]]` (`[[smoke.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
 | `timed_out`, `output_truncated` | `tests`, `smoke` | Past `timeout_secs`; some output was not kept |
 | `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |

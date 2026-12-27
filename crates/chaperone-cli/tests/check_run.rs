@@ -1135,6 +1135,12 @@ fn tests_fail_closed() {
             "each of [[tests.suites]] needs a name",
         ),
         (
+            Some(
+                "[[tests.suites]]\nname = \"a\"\ncommands = [[\"true\"]]\n[[tests.suites]]\nname = \"a\"\ncommands = [[\"true\"]]",
+            ),
+            "two of [[tests.suites]] are named \"a\"",
+        ),
+        (
             Some("[[tests.suites]]\nname = \"a\"\ncommands = []"),
             "each of [[tests.suites]] needs a name",
         ),
@@ -1257,6 +1263,59 @@ fn a_suite_runs_only_on_a_machine_that_can() {
         (&json!(false), &Value::Null)
     );
     assert_eq!(p["commands"][1]["argv"][0], "some-tool");
+    assert_eq!(p["suites"], json!(["tool"]));
+}
+
+/// A suite that failed is not passed by a run that could not run it.
+#[test]
+fn a_shorter_path_passes_no_failed_suite() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, wt, id) = tests_lane(dir.path());
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    common::program(bin.join("some-tool"), "exit 1");
+    base_tests(
+        &wt,
+        Some(
+            "commands = [[\"true\"]]\n[[tests.suites]]\nname = \"tool\"\n\
+             needs = { tools = [\"some-tool\"] }\ncommands = [[\"some-tool\"]]",
+        ),
+    );
+    let tests = |path: &str| {
+        let mut cmd = Command::new(BIN);
+        cmd.arg("--db").arg(&db);
+        cmd.args(["check", "run", "tests", "--work", &id]);
+        cmd.args(["--agent", "a", "--session", "s"])
+            .env("PATH", path);
+        cmd.env("CHAPERONE_SLOT_DIR", slots(&db));
+        let out = cmd.env_remove("CHAPERONE_SLOT").output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["data"]["payload"].clone()
+    };
+    let head = git(&wt, &["rev-parse", "feat"], &[]);
+    let passed = || {
+        let ledger = chaperone_core::ledger::Ledger::open(&db).unwrap();
+        let facts = ledger.project(id.parse().unwrap(), Some(&head)).unwrap();
+        facts.get("tests.passed").clone()
+    };
+    let (short, whole) = (
+        common::path(),
+        format!("{}:{}", bin.display(), common::path()),
+    );
+    let p = tests(&whole);
+    assert_eq!(
+        (&p["result"], &p["suites"]),
+        (&json!("fail"), &json!(["tool"]))
+    );
+    let p = tests(short);
+    assert_eq!(
+        (&p["result"], &p["not_run"][0]["name"]),
+        (&json!("pass"), &json!("tool"))
+    );
+    assert_eq!(passed(), chaperone_core::pipeline::Fact::Bool(false));
+    common::program(bin.join("some-tool"), "");
+    assert_eq!(tests(&whole)["result"], "pass");
+    assert_eq!(passed(), chaperone_core::pipeline::Fact::Bool(true));
 }
 
 fn rerun_lane(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, String) {

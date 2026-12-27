@@ -203,7 +203,13 @@ pub fn commands_in(
     }) else {
         return bad(&format!("no [{table}] commands (each a non-empty argv)"));
     };
-    for suite in &tests.suites {
+    for (i, suite) in tests.suites.iter().enumerate() {
+        if tests.suites[..i].iter().any(|s| s.name == suite.name) {
+            return bad(&format!(
+                "two of [[{table}.suites]] are named {:?}",
+                suite.name
+            ));
+        }
         let commands = &suite.commands;
         if suite.name.trim().is_empty() || commands.is_empty() || commands.iter().any(Vec::is_empty)
         {

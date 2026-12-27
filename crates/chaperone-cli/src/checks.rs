@@ -508,6 +508,14 @@ pub fn verify(
             }
             "verdict" if p["decision"] != "yes" => format!("the verdict is not yes{unjudged}"),
             "tests" | "smoke" if p["result"] != "pass" => failed(check, p),
+            "tests" | "smoke" => match verdict::newest(ledger, work, check, head)? {
+                Some((_, old)) if old.rest.get("result") != Some(&json!("pass")) => format!(
+                    "{}; that stands, as this run could not run {}",
+                    failed(check, &json!(old)),
+                    suites_said(&p["not_run"])
+                ),
+                _ => String::new(),
+            },
             "cases" if p["sent_back"] == true => sent_back(p, head),
             _ => String::new(),
         };
@@ -2651,6 +2659,15 @@ fn run_tests(
         .put(&text)
         .map_err(LedgerError::from)?;
     input.evidence_ref = Some(stored.hash);
+    let suites = base.tests.suites.iter().filter(|suite| {
+        let here = !not_run.iter().any(|s| s["name"] == suite.name);
+        let started = |argv| ran.commands.iter().any(|c| c["argv"] == json!(argv));
+        here && suite.commands.iter().any(started)
+    });
+    let suites: Vec<_> = suites.map(|suite| &suite.name).collect();
+    if !suites.is_empty() {
+        input.fields.insert("suites".into(), json!(suites));
+    }
     input.fields.extend([
         ("result".into(), json!(if passed { "pass" } else { "fail" })),
         ("commands".into(), json!(ran.commands)),
