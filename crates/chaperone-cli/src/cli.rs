@@ -1326,7 +1326,7 @@ pub enum CheckCmd {
     /// Run one check on the lane's commit in its worktree and record the
     /// result as the harness's. One run per lane at a time: a second is a
     /// conflict (exit 4). A check that fails is recorded and runs again next
-    /// time; one that is refused or cannot start records nothing. A pass on
+    /// time (but for fits); one that is refused or cannot start records nothing. A pass on
     /// the same commit replays
     Run {
         kind: RunKind,
@@ -1335,6 +1335,9 @@ pub enum CheckCmd {
         /// The plan file, for plan only: regular UTF-8 text of at most 64 KiB
         #[arg(long)]
         file: Option<PathBuf>,
+        /// For fits only: run a pair that failed again, as after a full disk or a missing tool
+        #[arg(long)]
+        again: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -1441,6 +1444,11 @@ pub enum RunKind {
     /// its but in no slot (a heavy one is written as `chaperone slot run -- ...`);
     /// no `[smoke]` table is refused, never a pass
     Smoke,
+    /// The base branch profile's `[fits]` commands, run as `tests` runs its but on the merge of
+    /// the commit and the base as GitHub has it now. A pass, a failure and a conflict each stand
+    /// for those two commits and replay (a failure until --again; one whose command was killed
+    /// or timed out runs again by itself); no `[fits]` table is refused, never a pass
+    Fits,
 }
 
 /// The harness review itself, outside any lane

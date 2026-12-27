@@ -70,6 +70,10 @@ commands = [
 ]
 target_dir = "CARGO_TARGET_DIR"
 
+[fits]
+commands = [["cargo", "nextest", "run", "--workspace", "--locked", "--no-run"]]
+target_dir = "CARGO_TARGET_DIR"
+
 # `--status-level=fail` above leaves only failed tests' lines to read, whatever their status
 # (FAIL, SIGABRT, TIMEOUT).
 [rerun]
