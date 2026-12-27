@@ -88,7 +88,7 @@ impl<'a> Watch<'a> {
         } = &left
         {
             let ran = (secs / 60).cast_signed();
-            if ran < WAIT_MINS || p.nudged.is_none() && ledger.nudged_for(w.id, *pid, *secs)? {
+            if ran < WAIT_MINS || p.nudged.is_none() && ledger.nudged_for(w.id, *pid)? {
                 let ran = long(ran);
                 return Ok(Some(Idle::Waits(format!("its command, for {ran}: {wait}"))));
             }
@@ -153,11 +153,6 @@ pub fn nudge(ledger: &Ledger, actor: &Actor) -> Value {
                 continue;
             };
             if quiet.left != Left::Nothing && lane.progress.idle_mins < QUIET_MINS {
-                continue;
-            }
-            if let Left::Command { pid, secs, .. } = quiet.left
-                && ledger.nudged_for(lane.item.id, pid, secs)?
-            {
                 continue;
             }
             let (case, advice) = say(&quiet.left);

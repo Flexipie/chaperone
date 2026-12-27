@@ -12,7 +12,7 @@ pub const QUIET_MINS: i64 = 30;
 
 pub const EMPTY_MINS: i64 = 10;
 
-/// How long a command that only waits may run, and how long one command brings no second nudge.
+/// How long a command that only waits may run, and how long it then brings no second nudge.
 pub const WAIT_MINS: i64 = 120;
 
 pub const QUIET_KEY: &str = "quiet:";
@@ -217,10 +217,9 @@ pub(super) fn ci_wait(
 
 impl Ledger {
     /// Whether a quiet lane's nudge of the last [`WAIT_MINS`] was for its command `pid`, which has
-    /// run for `secs`: a nudge from before it began was for another with the same number.
-    pub fn nudged_for(&self, work: i64, pid: u32, secs: u64) -> Result<bool, LedgerError> {
-        let ago = secs.min(WAIT_MINS.unsigned_abs() * 60);
-        let after = self.now_plus(&format!("-{ago} seconds"))?;
+    /// run for that long: for a younger one, the nudge can be another's with the same number.
+    pub fn nudged_for(&self, work: i64, pid: u32) -> Result<bool, LedgerError> {
+        let after = self.now_plus(&format!("-{WAIT_MINS} minutes"))?;
         let key = format!("attention:{work}:nudged:{QUIET_KEY}");
         let mut stmt = self.conn().prepare_cached(
             "SELECT 1 FROM events WHERE idempotency_key >= ?1 AND idempotency_key < ?1 || ';'

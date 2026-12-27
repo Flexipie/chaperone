@@ -442,10 +442,7 @@ fn elsewhere(repo: &str, others: &Others) -> Vec<String> {
         let step = step_name(&text(lane, "step"), lane["review_round"].as_i64());
         row["state"] = json!(format!("work {}  {step}", lane["work_id"]));
         let (status, next) = (text(lane, "status"), text(lane, "next_action"));
-        row["why"] = match lane["waits_for"].is_string() {
-            true => lane["why"].clone(),
-            false => json!(waits_for(&status, lane["blocker"].as_str(), &next)),
-        };
+        row["why"] = json!(waits_for(&status, lane["blocker"].as_str(), &next));
         lines.push(line(&row, ""));
     }
     for item in others.queue.0.iter().filter(ours) {

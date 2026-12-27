@@ -3108,28 +3108,28 @@ fn a_lane_that_waits_is_left_alone_for_2_hours_and_its_row_says_for_what() {
 }
 
 #[test]
-fn one_command_brings_a_second_nudge_only_after_2_hours() {
-    for (runs, first) in [("cargo test", 31), (CI, 121)] {
-        let s = Setup::new(1);
+fn a_long_wait_brings_a_second_nudge_after_2_hours_and_work_after_30_minutes() {
+    let s = Setup::new(1);
+    let answers_and_is_silent = |ran, mins, runs| {
+        s.diff(1, &[], false);
         s.ok("lane", &["work", "heartbeat", "1"]);
-        let answers_and_is_silent = |ran, mins| {
-            s.diff(1, &[], false);
-            s.ok("lane", &["work", "heartbeat", "1"]);
-            s.runs(&command(20, ran, runs));
-            s.silent(mins);
-        };
-        answers_and_is_silent(first, 31);
-        assert_eq!(s.nudge()[0]["did"], "prompted", "{runs}");
-        answers_and_is_silent(first + 60, 60);
-        assert_eq!(s.nudge(), json!([]), "{runs}");
-        let waits = s.live_row()["waits_for"].is_string();
-        assert_eq!(waits, runs == CI, "{runs}");
-        answers_and_is_silent(first + 119, 59);
-        assert_eq!(s.nudge(), json!([]), "{runs}");
-        answers_and_is_silent(first + 150, 31);
-        assert_eq!(s.nudge()[0]["did"], "prompted", "{runs}");
-        assert_eq!(s.nudges().len(), 2, "{runs}");
-    }
+        s.runs(&command(20, ran, runs));
+        s.silent(mins);
+    };
+    answers_and_is_silent(121, 31, CI);
+    assert_eq!(s.nudge()[0]["did"], "prompted");
+    answers_and_is_silent(181, 60, CI);
+    assert_eq!(s.nudge(), json!([]));
+    assert!(s.live_row()["waits_for"].is_string());
+    answers_and_is_silent(240, 59, CI);
+    assert_eq!(s.nudge(), json!([]));
+    answers_and_is_silent(271, 31, CI);
+    assert_eq!(s.nudge()[0]["did"], "prompted");
+
+    answers_and_is_silent(31, 31, "cargo test");
+    assert_eq!(s.nudge()[0]["did"], "prompted");
+    answers_and_is_silent(62, 31, "cargo test");
+    assert_eq!(s.nudge()[0]["did"], "prompted", "it can hang since");
 }
 
 #[test]
