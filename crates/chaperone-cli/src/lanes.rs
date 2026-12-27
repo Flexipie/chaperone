@@ -825,7 +825,8 @@ fn read_in(repo: &str, fields: &str) -> Result<Value, String> {
     }
 }
 
-pub fn overlap(pr: Option<&str>) -> Vec<Point> {
+/// `ours` are the paths `pr` changes, where a commit not pushed yet may change more than GitHub has.
+pub fn overlap(pr: Option<&str>, ours: Option<Vec<String>>) -> Vec<Point> {
     let files = "files(first: 100) { totalCount nodes { path } }";
     let read = read_repo(pr, |n| {
         format!(
@@ -849,7 +850,8 @@ pub fn overlap(pr: Option<&str>) -> Vec<Point> {
             .filter_map(|f| f["path"].as_str().map(String::from))
             .collect()
     };
-    let ours = paths(own);
+    let cut = part(&own["files"]).filter(|_| ours.is_none());
+    let ours = ours.unwrap_or_else(|| paths(own));
     let mut said = Vec::new();
     for other in others.iter().filter(|o| o["number"] != own["number"]) {
         let (n, title) = (
@@ -874,7 +876,7 @@ pub fn overlap(pr: Option<&str>) -> Vec<Point> {
             said.push(format!("#{n} {title}: of its files, {part}"));
         }
     }
-    said.extend(part(&own["files"]).map(|p| format!("of this PR's files, {p}")));
+    said.extend(cut.map(|p| format!("of this PR's files, {p}")));
     said.extend(part(open).map(|p| format!("of the open PRs, {p}")));
     if said.is_empty() {
         return vec![Point::new(Mark::Ok, "none changes the same files")];
@@ -885,7 +887,7 @@ pub fn overlap(pr: Option<&str>) -> Vec<Point> {
 
 pub fn before_merge(pr: Option<&str>, head: &str) -> [Vec<Point>; 3] {
     thread::scope(|s| {
-        let overlap = s.spawn(|| overlap(pr));
+        let overlap = s.spawn(|| overlap(pr, None));
         let (ci, people) = on_pr(pr, head);
         let failed = |_| vec![Point::new(Mark::Unchecked, "could not be read")];
         [ci, people, overlap.join().unwrap_or_else(failed)]

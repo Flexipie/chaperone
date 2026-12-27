@@ -9,7 +9,7 @@ use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError};
 use chaperone_core::pipeline::{by_id, sha_prefix_eq};
 use chaperone_core::review::{self, HighRisk, Review};
 use chaperone_core::risk::Tier;
-use chaperone_core::work::{LaneRow, WorkItem, is_terminal};
+use chaperone_core::work::{LaneRow, UpdateInput, WorkItem, is_terminal};
 use serde_json::{Value, json};
 
 use crate::checks::{
@@ -149,7 +149,7 @@ pub fn run(
         review::earlier_section(&known) + &others(ledger, &item, &checkout.dir, &facts.files)?;
     let claude = claude(Some((ledger, db)), [&p])?;
     let store = Evidence::beside(db);
-    one(review::record_high_risk(
+    let recorded = review::record_high_risk(
         ledger,
         actor,
         input,
@@ -159,7 +159,26 @@ pub fn run(
         &checkout.dir,
         &facts,
         &store,
-    )??)
+    )??;
+    // The hand-off's still says to merge it, which would also keep the quiet prompt from the lane.
+    let left = ledger.lane_findings(work)?.into_iter();
+    let left = left.filter(|f| f.blocks && f.check == HIGH_RISK).count();
+    if left > 0 && verified.is_none() {
+        let holder = Actor {
+            agent: item.agent.clone(),
+            session: item.session.clone(),
+        };
+        let next = format!(
+            "fix or disprove the {left} finding(s) of the high-risk review (`chaperone finding list \
+             --work {work}`), then verify again"
+        );
+        let input = UpdateInput {
+            next_action: Some(next),
+            ..UpdateInput::default()
+        };
+        ledger.work_update(&holder, work, &input, None, None, false)??;
+    }
+    one(recorded)
 }
 
 /// `verify`'s: its open findings keep the lane out of ready, so no `queue run` starts it on a fix.
@@ -237,7 +256,10 @@ fn others(
     if text.is_empty() {
         text = "\nNone of this machine's lanes changes a file this one does.\n".into();
     }
-    let all = overlap(item.pr_ref.as_deref()).into_iter().map(|p| p.text);
+    let paths = files.iter().map(|f| f.path.clone()).collect();
+    let all = overlap(item.pr_ref.as_deref(), Some(paths))
+        .into_iter()
+        .map(|p| p.text);
     let all = review::fenced("", &all.collect::<Vec<_>>().join("\n"));
     Ok(format!(
         "\n## The other open pull requests\n{text}\n### On GitHub\n\nOf every open pull request, \

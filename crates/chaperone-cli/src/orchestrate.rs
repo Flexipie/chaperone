@@ -247,7 +247,7 @@ fn read(
                 since = released;
             }
             // An hour is past any review's time limit: one that cannot run holds no lane back.
-            let held = !approved && !overruled && w.updated_at > hour_ago;
+            let held = pr.is_some() && !approved && !overruled && w.updated_at > hour_ago;
             if !(held && high_risk::to_come(ledger, w, handed)?) {
                 thing(id, &since, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
             }

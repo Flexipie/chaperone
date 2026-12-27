@@ -188,7 +188,7 @@ pub fn merge(
         }
         let deploy = deploy_order(ledger, work, head).map_err(|e| e.to_string())?;
         let rows = [
-            (OVERLAP, crate::lanes::overlap(Some(&pr))),
+            (OVERLAP, crate::lanes::overlap(Some(&pr), None)),
             (DEPLOY, deploy),
         ];
         let warned = rows.iter().flat_map(|(name, rows)| {

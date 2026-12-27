@@ -1709,7 +1709,7 @@ fn pr_body(
     }
     let (mut resolved, mut left) = (String::new(), String::new());
     for f in ledger.lane_findings(item.id)? {
-        if f.check == HIGH_RISK {
+        if f.check == HIGH_RISK && f.waived_by.is_none() {
             continue;
         }
         let risk = f.risk();

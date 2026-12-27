@@ -7274,12 +7274,6 @@ fn with_a_risk() -> (Lane, Value) {
 #[test]
 fn nobody_starts_a_high_risk_review_by_hand_on_a_commit_not_handed_off() {
     let (lane, _) = with_a_risk();
-    let inbox = lane.brief()["judge"].to_string();
-    let says = "not to merge: the high-risk review left 1 open: x";
-    assert!(
-        inbox.contains(says) && !inbox.contains("review and merge"),
-        "{inbox}"
-    );
     commit_lib(&lane, "a\nb\nfixed\n");
     let by_hand = ["check", "run", "high-risk-review", "--work", "1"];
     let (code, err) = lane.run("lane", &by_hand);
@@ -7378,4 +7372,44 @@ fn a_proof_given_with_a_merge_of_the_base_is_ruled_on_at_once() {
     script(&lane, &runs);
     assert_eq!(lane.verify()["stopped"], Value::Null);
     assert_eq!(lane.high("x")["status"], "refuted");
+}
+
+#[test]
+fn a_lane_the_high_risk_review_stops_is_prompted_to_fix_it() {
+    let (lane, _) = with_a_risk();
+    let next = lane.row()["next_action"].to_string();
+    assert!(next.contains("fix or disprove the 1 finding(s)"), "{next}");
+    assert!(!lane.brief().to_string().contains("review and merge"));
+    assert!(lane.told().is_empty());
+    lane.later(30);
+    lane.starts();
+    assert_eq!(lane.told().len(), 1);
+}
+
+#[test]
+fn a_proof_with_no_answer_twice_waits_for_the_owner() {
+    let (lane, f) = with_a_risk();
+    let (event, name) = (
+        f["check_event_id"].to_string(),
+        f["finding_key"].as_str().unwrap(),
+    );
+    let label = [
+        "finding",
+        "label",
+        &event,
+        name,
+        "--outcome",
+        "wrong",
+        "--reason",
+        "lib.rs:1",
+    ];
+    assert_eq!(lane.run("lane", &label).0, 0);
+    script(&lane, &seconded(clean(), json!([])));
+    for says in ["gave no answer", "gave no answer", "no recheck is left"] {
+        let out = lane.verify();
+        assert!(
+            out["stopped"]["why"].to_string().contains(says),
+            "{says}: {out}"
+        );
+    }
 }

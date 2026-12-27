@@ -2038,9 +2038,12 @@ impl Ledger {
         let (_, limit) = &plan.recheck;
         let granted = granted_rechecks(self.conn(), work)?;
         let high_risk = HighRisk::on(self, work, "")?;
-        let used = match high_risk.open.is_empty() {
-            true => rechecks(self, work)?,
-            false => rechecks(self, work)?.max(high_risk.rechecks),
+        // Its own recheck waits until nothing else blocks.
+        let mut found = self.lane_findings(work)?.into_iter();
+        let alone = !found.any(|f| f.blocks && f.check != HIGH_RISK);
+        let used = match alone && !high_risk.open.is_empty() {
+            true => high_risk.rechecks,
+            false => rechecks(self, work)?,
         };
         let has = limit + plan.extra_rechecks + granted;
         Ok(if used < has {
@@ -2481,17 +2484,17 @@ impl HighRisk {
         Ok(state)
     }
 
-    /// Whether a fix of its open findings would still be rechecked. Not once a fix had all its
-    /// attempts: another commit would only be for another review.
+    /// Whether a fix of its open findings would still be rechecked. Not once a fix or a proof had
+    /// all its attempts: another commit would only be for another review.
     pub fn rechecks_next(&self, plan: &Plan<'_>) -> bool {
         let limit = plan.recheck.1 + plan.extra_rechecks + self.granted;
-        let given_up = !self.read && self.failed >= plan.attempts;
+        let given_up = !self.settled() && self.failed >= plan.attempts;
         !self.open.is_empty() && self.rechecks < limit && !given_up
     }
 
     /// Whether the reviewer has something of its own to rule on now: a fix or a proof.
     pub fn rules(&self, plan: &Plan<'_>) -> bool {
-        self.rechecks_next(plan) && !self.settled() && self.failed < plan.attempts
+        self.rechecks_next(plan) && !self.settled()
     }
 
     /// Whether the commit needs no session: read, with no proof to rule on.
