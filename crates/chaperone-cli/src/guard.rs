@@ -80,6 +80,7 @@ const RUNNERS: &[&str] = &[
     "nice",
     "chaperone",
 ];
+const STREAMS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
 const COPIES: &[&str] = &["tee", "cp", "mv", "ln", "install"];
 const MERGES: &[&str] = &[
     "mergePullRequest",
@@ -520,7 +521,7 @@ impl Scan<'_> {
                 cmd.words.extend(parts.map(String::from));
             }
             Next::Word => cmd.words.push(word),
-            Next::File | Next::Input if word.starts_with("/dev/") => {}
+            Next::File | Next::Input if STREAMS.contains(&&*word) => {}
             Next::File => cmd.files.push(word),
             Next::Input => cmd.inputs.push(word),
             Next::HereString => cmd.stdin.push(word),
@@ -664,6 +665,9 @@ impl Scan<'_> {
             _ => (8, 3),
         };
         self.at -= usize::from(base == 8);
+        if !self.peek(0).is_some_and(|c| c.is_digit(base)) {
+            return QUOTED;
+        }
         let mut value = 0;
         for _ in 0..most {
             let Some(digit) = self.peek(0).and_then(|c| c.to_digit(base)) else {
@@ -686,7 +690,9 @@ impl Scan<'_> {
                 Some('\\') if escapes => match self.take() {
                     Some('n' | 't' | 'r') => '\n',
                     Some(c @ ('\\' | '\'' | '"')) => c,
-                    Some('c') => self.take().map_or(QUOTED, |c| char::from(c as u8 & 0x1f)),
+                    Some('c') if self.peek(0) != Some('\'') => {
+                        self.take().map_or(QUOTED, |c| char::from(c as u8 & 0x1f))
+                    }
                     Some(c @ ('x' | 'u' | 'U' | '0'..='7')) => match self.numbered(c) {
                         // It ends the text for bash.
                         '\0' => {
