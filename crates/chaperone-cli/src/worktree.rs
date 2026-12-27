@@ -910,26 +910,27 @@ pub fn repo_rules(
     let tree = String::from_utf8_lossy(&tree);
     // `<mode> <type> <id> <size>\t<path>\0`
     let rows = tree.split('\0').filter_map(|row| row.split_once('\t'));
-    let is_file = |(cols, _): &(&str, &str)| cols.starts_with("100");
-    let files: BTreeSet<&str> = rows.clone().filter(is_file).map(|(_, path)| path).collect();
     let (mut found, mut notes) = (Vec::new(), Vec::new());
+    let (mut rule_files, mut links) = (Vec::new(), Vec::new());
     for (cols, path) in rows {
         let nested = named.contains(path);
-        if !nested && !path.ends_with(".md") && !path.ends_with(".mdc") {
-            continue;
-        }
         let cols: Vec<_> = cols.split_whitespace().collect();
         let [mode, "blob", id, bytes] = cols[..] else {
             continue;
         };
+        let link = mode == "120000";
+        if !link && !nested && !path.ends_with(".md") && !path.ends_with(".mdc") {
+            continue;
+        }
         let args = ["cat-file", "blob", id];
         let (text, _) = git(bin, dir, &args, deadline, RULES_BYTES + 1).map_err(failed)?;
         let text = String::from_utf8_lossy(&text).into_owned();
-        if mode == "120000" {
-            if !files.contains(&*target(path, &text)) {
-                notes.push(format!("`{path}`: a symlink, not followed"));
-            }
+        if link {
+            links.push((path, nested, target(path, &text)));
             continue;
+        }
+        if !nested {
+            rule_files.push(path);
         }
         let closeness = match (nested, patterns(&text)) {
             (true, _) => path.matches('/').count(),
@@ -956,6 +957,16 @@ pub fn repo_rules(
     }
     found.sort_by_key(|(closeness, _)| std::cmp::Reverse(*closeness));
     let found: Vec<RuleFile> = found.into_iter().map(|(_, file)| file).collect();
+    for (path, nested, to) in links {
+        // A rule file read under its own path was matched there; a folder's file applies here.
+        let read = match nested {
+            true => found.iter().any(|f| f.path == to),
+            false => rule_files.iter().any(|f| Path::new(f).starts_with(&to)),
+        };
+        if !read {
+            notes.push(format!("`{path}`: a symlink, not followed"));
+        }
+    }
     for RuleFile { path, text, .. } in found.iter().filter(|f| f.path.ends_with("CLAUDE.md")) {
         let imports = text.split_whitespace().filter_map(|w| w.strip_prefix('@'));
         for import in imports.filter(|i| i.contains(['.', '/'])) {
@@ -974,7 +985,7 @@ fn target(from: &str, to: &str) -> String {
     parts.pop();
     for part in to.split('/') {
         match part {
-            "." => {}
+            "" | "." => {}
             ".." => {
                 parts.pop();
             }
@@ -1313,10 +1324,14 @@ mod tests {
             std::fs::create_dir_all(wt.join(path).parent().unwrap()).unwrap();
             std::fs::write(wt.join(path), text).unwrap();
         }
+        std::fs::create_dir(wt.join(".agents")).unwrap();
         let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, wt.join(at)).unwrap();
         link("AGENTS.md", "a/CLAUDE.md");
         link("../../.claude/rules/all.md", ".cursor/rules/all.md");
         link("../../docs/style.md", ".cursor/rules/style.md");
+        link("../../docs", ".claude/rules/shared");
+        link("../.claude/rules/", ".agents/rules");
+        link("../../.claude/rules/inline.md", "a/b/AGENTS.md");
         run(&["add", "-A"]);
         run(&["commit", "-q", "-m", "rules"]);
         assert_eq!(rules(&["a/b/x.rs"]).unwrap(), (vec![], vec![]));
@@ -1346,7 +1361,9 @@ mod tests {
             [
                 format!("`.claude/rules/braces.md`: {unread}"),
                 format!("`.claude/rules/open.md`: {unread}"),
+                "`.claude/rules/shared`: a symlink, not followed".into(),
                 "`.cursor/rules/style.md`: a symlink, not followed".into(),
+                "`a/b/AGENTS.md`: a symlink, not followed".into(),
                 "`CLAUDE.md` imports `@docs/style.md`, not followed".into(),
             ]
         );
