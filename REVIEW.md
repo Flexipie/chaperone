@@ -14,7 +14,7 @@ Chaperone is the harness that decides when a lane's work may merge. It fails whe
   is judged by;
 - a lane, the review or a smoke touches the owner's real daisy database, herdr, dotfiles or
   running lanes;
-- a public interface (`docs/cli-contract.md`, `docs/events.md`, `pipelines/`) changes without
+- a public interface (`docs/cli-contract.md`, `docs/cli-contract/`, `docs/events.md`, `pipelines/`) changes without
   its doc.
 
 `Cargo.lock` is skipped: a new dependency shows in a `Cargo.toml`.
