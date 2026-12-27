@@ -995,6 +995,26 @@ pub fn repo_rules(
     Ok((found, notes))
 }
 
+/// Why [`repo_rules`] gave `file` for the `changed` paths.
+pub fn why(file: &RuleFile, changed: &[&str]) -> String {
+    let path = Path::new(&file.path);
+    if !RULE_DIRS.iter().any(|d| path.starts_with(d)) {
+        return match path.parent().and_then(Path::to_str) {
+            None | Some("") => "for the whole repo".into(),
+            Some(folder) => format!("for all in `{folder}/`"),
+        };
+    }
+    let globs = match patterns(&file.text) {
+        None => return "the paths it is for could not be read".into(),
+        Some(globs) => globs,
+    };
+    let hit = globs.iter().find_map(|g| {
+        let on = changed.iter().find(|c| matches(g, c))?;
+        Some(format!("its `{g}` matches `{on}`"))
+    });
+    hit.unwrap_or_else(|| "for every file".into())
+}
+
 /// The path that `to`, written in the file or link `from`, names; None outside the repo.
 fn target(from: &str, to: &str) -> Option<String> {
     if to.starts_with('/') {

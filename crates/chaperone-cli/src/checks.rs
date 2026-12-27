@@ -52,6 +52,7 @@ use crate::cli::{
 };
 use crate::entry::glob;
 use crate::high_risk;
+use crate::lane_rules;
 use crate::machines::ran_on;
 use crate::merge::risk;
 use crate::orchestrate::wake_for_lane;
@@ -176,6 +177,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 }
                 return ran;
             }
+            let plan = file.clone();
             let ran = match (kind, file) {
                 (RunKind::Plan, Some(file)) => run_plan(ledger, db, work, &file, &actor),
                 (RunKind::Plan | RunKind::HighRiskReview, None) | (_, Some(_)) => Err(refuse(
@@ -191,7 +193,20 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             if let Err(CliError::Refused(Refusal::InvalidInput(why))) = &ran {
                 no_room_stops(ledger, &actor, work, why)?;
             }
-            ran
+            match ran? {
+                Outcome::One(mut recorded) => {
+                    let told = match (kind, &plan) {
+                        (RunKind::Plan, Some(plan)) => lane_rules::for_plan(ledger, work, plan),
+                        (RunKind::Diff, _) => lane_rules::for_diff(ledger, db, work),
+                        _ => None,
+                    };
+                    if let Some(told) = told {
+                        recorded["rules"] = json!(told);
+                    }
+                    Ok(Outcome::One(recorded))
+                }
+                ran => Ok(ran),
+            }
         }
         CheckCmd::Waive {
             kind,
@@ -643,11 +658,17 @@ pub fn verify(
     }
     let elapsed_ms = round.elapsed().as_millis() as u64;
     let rounds = pr_rounds(ledger, &item, work)?;
-    one(
-        json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
-               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?,
-               "words": ask_words(ledger, work)?, "hand_off": handed}),
-    )
+    let mut out = json!({"work_id": work, "steps": steps, "stopped": stopped,
+        "elapsed_ms": elapsed_ms, "pr_rounds": rounds,
+        "unclosed_questions": ledger.answered_in_chat(work)?,
+        "words": ask_words(ledger, work)?, "hand_off": handed});
+    let measured = out["steps"].as_array().into_iter().flatten();
+    if measured.into_iter().any(|s| s["check"] == "diff")
+        && let Some(note) = lane_rules::note(ledger, db, work)
+    {
+        out["rules"] = json!(note);
+    }
+    one(out)
 }
 
 fn runs_tests(facts: &FactBundle) -> bool {
@@ -3443,7 +3464,7 @@ fn user_profile() -> Result<Option<(PathBuf, String)>, CliError> {
 /// most [`PLAN_BYTES`] of UTF-8 text that is not blank. It may sit outside
 /// the worktree, as plans are kept in the agent's own folder; it is the
 /// lane's text, given to the reviewer as fenced data and stored redacted.
-fn plan_text(path: &Path) -> Result<String, CliError> {
+pub(crate) fn plan_text(path: &Path) -> Result<String, CliError> {
     let bad = |why: &str| refuse(format!("plan {}: {why}", path.display()));
     match text_file(path, PLAN_BYTES) {
         Ok(text) if !text.trim().is_empty() => Ok(text),

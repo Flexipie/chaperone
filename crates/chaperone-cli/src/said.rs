@@ -526,7 +526,7 @@ fn spoken(words: &str, act: &Act, yeses: Vec<String>) -> Result<Said, CliError> 
     })
 }
 
-fn transcript(chat: &str) -> Option<PathBuf> {
+pub(crate) fn transcript(chat: &str) -> Option<PathBuf> {
     if chat.is_empty() || chat.contains('/') {
         return None;
     }

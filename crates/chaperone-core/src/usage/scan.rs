@@ -3,7 +3,7 @@
 //! and a subagent's type and description leave this module; message text
 //! never does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -68,8 +68,7 @@ pub(crate) fn claude_projects(
             let Some(session) = jsonl_stem(&path, "") else {
                 continue;
             };
-            let cwd = |d: &Value| str_at(d, "cwd").map(|c| under(c, worktree));
-            if !first(&path, b"\"cwd\"", cwd)?.unwrap_or(false) {
+            if !started_in(&path, worktree)? {
                 continue;
             }
             let base = json!({"cli": "claude", "session_id": session});
@@ -96,6 +95,80 @@ pub(crate) fn claude_projects(
         }
     }
     Ok(())
+}
+
+fn started_in(session: &Path, worktree: &str) -> io::Result<bool> {
+    let cwd = |d: &Value| str_at(d, "cwd").map(|c| under(c, worktree));
+    Ok(first(session, b"\"cwd\"", cwd)?.unwrap_or(false))
+}
+
+/// For each of `texts`, whether the Claude session whose transcript is at `path` was shown it: nine
+/// in ten of its lines, less a `---` header (Claude Code drops it), in what tools answered or Claude
+/// Code loaded. None for a session that did not start in `worktree`.
+pub fn shown(path: &Path, worktree: &str, texts: &[&str]) -> io::Result<Option<Vec<bool>>> {
+    if !started_in(path, worktree)? {
+        return Ok(None);
+    }
+    let wanted: Vec<HashSet<&str>> = texts.iter().map(|t| body_lines(t).collect()).collect();
+    let mut missing: HashSet<&str> = wanted.iter().flatten().copied().collect();
+    lines(path, |line| {
+        let row = parse(line, b"\"tool_result\"").or_else(|| parse(line, b"\"attachment\""));
+        // A subagent's reads are not in the lane's context.
+        if let Some(row) = row.filter(|d| d["isSidechain"] != true) {
+            for text in given(&row) {
+                for line in text.lines().map(str::trim) {
+                    missing.remove(line);
+                    missing.remove(unnumbered(line));
+                }
+            }
+        }
+        true
+    })?;
+    let most = |w: &HashSet<&str>| w.intersection(&missing).count() * 10 <= w.len();
+    Ok(Some(wanted.iter().map(most).collect()))
+}
+
+fn body_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rows = text.lines().map(str::trim);
+    let header = rows.clone().next() == Some("---") && rows.clone().skip(1).any(|l| l == "---");
+    if header {
+        rows.next();
+        rows.by_ref().find(|l| *l == "---");
+    }
+    rows.filter(|l| !l.is_empty())
+}
+
+/// `Read` puts each line's number and a tab or an arrow before it.
+fn unnumbered(line: &str) -> &str {
+    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let text = rest
+        .strip_prefix(['\t', '\u{2192}'])
+        .filter(|_| rest.len() < line.len());
+    text.map_or(line, str::trim)
+}
+
+/// The texts a row put in the context: tool answers, and the files Claude Code loaded.
+fn given(row: &Value) -> Vec<&str> {
+    let loaded = &row["attachment"];
+    match str_at(loaded, "type") {
+        Some("nested_memory") => {
+            return str_at(&loaded["content"], "content").into_iter().collect();
+        }
+        Some("instructions") => {
+            let files = loaded["files"].as_array().into_iter().flatten();
+            return files.filter_map(|f| str_at(f, "content")).collect();
+        }
+        _ => {}
+    }
+    let content = row["message"]["content"].as_array().into_iter().flatten();
+    let answers = content
+        .filter(|c| c["type"] == "tool_result")
+        .map(|c| &c["content"]);
+    let texts = answers.flat_map(|a| match a {
+        Value::Array(parts) => parts.iter().filter_map(|p| str_at(p, "text")).collect(),
+        text => Vec::from_iter(text.as_str()),
+    });
+    texts.collect()
 }
 
 /// Claude Code writes `<synthetic>` messages itself, as after an API error.
