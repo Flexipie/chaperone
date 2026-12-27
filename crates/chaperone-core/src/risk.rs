@@ -91,6 +91,19 @@ const APPROVAL_OF: &str = "lane_id = ?1 AND kind = 'merge.approved'
     AND lower(payload_json->>'$.pr') = lower(?2) AND length(?3) >= 7
     AND substr(payload_json->>'$.head_sha', 1, length(?3)) = ?3";
 
+/// When the owner said yes: a carried approval counts from the one it came from.
+const YES: &str = "coalesce(payload_json->>'$.from.event', id)";
+
+/// The owner's approval that an approval of a later commit was carried from: only the base was
+/// merged since.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CarriedFrom {
+    pub event: i64,
+    pub head_sha: String,
+    /// The commit's tier when the owner approved it.
+    pub tier: Tier,
+}
+
 impl Ledger {
     /// Whether the actor is the owner, who has never held lane `work`: read
     /// as declared, as sessions are.
@@ -175,8 +188,105 @@ impl Ledger {
         pr: &str,
         head: &str,
     ) -> Result<Option<String>, LedgerError> {
-        let sql = format!("SELECT max(at) FROM events WHERE {APPROVAL_OF}");
-        Ok((self.conn()).query_row(&sql, params![work, pr, head], |r| r.get(0))?)
+        Ok(self.approval(work, pr, head)?.map(|(at, _)| at))
+    }
+
+    /// None once a choice was overruled after the owner's yes. A carried one holds up to the tier
+    /// the owner approved.
+    fn approval(
+        &self,
+        work: i64,
+        pr: &str,
+        head: &str,
+    ) -> Result<Option<(String, Option<CarriedFrom>)>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT at, payload_json->>'$.from' FROM events
+              WHERE {APPROVAL_OF} AND {YES} > ?4 ORDER BY id DESC"
+        ))?;
+        let overruled = self.newest_overrule(work)?.unwrap_or_default();
+        let rows = stmt.query_map(params![work, pr, head, overruled], |r| {
+            Ok((r.get(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        let tier = self.risk(work, head)?.tier;
+        for row in rows {
+            let (at, from) = row?;
+            let Some(from) = from else {
+                return Ok(Some((at, None)));
+            };
+            let from: CarriedFrom = serde_json::from_str(&from).map_err(std::io::Error::other)?;
+            if tier <= from.tier {
+                return Ok(Some((at, Some(from))));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The owner's approvals of earlier commits of `pr` that `head` may take over when only the
+    /// base was merged since, newest first: none when `head` has one.
+    pub fn approvals_to_carry(
+        &self,
+        work: i64,
+        pr: &str,
+        head: &str,
+    ) -> Result<Vec<CarriedFrom>, LedgerError> {
+        if self.merge_approved(work, pr, head)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn().prepare(
+            "SELECT id, payload_json->>'$.head_sha',
+                    (SELECT d.payload_json->>'$.risk.tier' FROM events d
+                      WHERE d.lane_id = ?1 AND d.kind = 'check.finished' AND d.id < e.id
+                        AND d.payload_json->>'$.check' = 'diff'
+                        AND d.payload_json->>'$.producer.kind' = 'harness'
+                        AND d.payload_json->>'$.head_sha' = e.payload_json->>'$.head_sha'
+                      ORDER BY d.id DESC LIMIT 1)
+               FROM events e
+              WHERE lane_id = ?1 AND kind = 'merge.approved' AND actor_agent = 'owner'
+                AND lower(payload_json->>'$.pr') = lower(?2)
+                AND payload_json->>'$.from' IS NULL AND id > ?3
+              ORDER BY id DESC",
+        )?;
+        let overruled = self.newest_overrule(work)?.unwrap_or_default();
+        let rows = stmt.query_map(params![work, pr, overruled], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?))
+        })?;
+        let now = self.risk(work, head)?.tier;
+        let mut found = Vec::new();
+        for row in rows {
+            let (event, head_sha, tier) = row?;
+            let tier = tier.and_then(|t| serde_json::from_value(json!(t)).ok());
+            if let Some(tier) = tier.filter(|tier| now <= *tier) {
+                found.push(CarriedFrom {
+                    event,
+                    head_sha,
+                    tier,
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    /// The caller has checked that only the base was merged from `from` to `head`.
+    pub fn carry_approval(
+        &self,
+        actor: &Actor,
+        (work, pr): (i64, &str),
+        head: &str,
+        from: &CarriedFrom,
+    ) -> Checked<Recorded> {
+        let rest = [("pr".to_string(), json!(pr)), ("from".into(), json!(from))];
+        let approval = Mutation::Event {
+            kind: EventKind::MergeApproved,
+            lane_id: Some(work),
+            spec_id: None,
+            payload: Payload {
+                head_sha: Some(head.into()),
+                rest: rest.into_iter().collect(),
+                ..Payload::default()
+            },
+        };
+        let applied = self.apply(actor, None, &self.now()?, approval)?;
+        Ok(recorded(applied, Some(work)))
     }
 
     /// A choice on the lane was overruled, and the lane has not handed off since it read that, nor
@@ -189,7 +299,7 @@ impl Ledger {
     ) -> Result<bool, LedgerError> {
         let sql = format!(
             "SELECT 1 FROM (SELECT id AS asked FROM events WHERE {OVERRULE_OF})
-             WHERE asked > coalesce((SELECT max(id) FROM events WHERE {APPROVAL_OF}), 0)
+             WHERE asked > coalesce((SELECT max({YES}) FROM events WHERE {APPROVAL_OF}), 0)
                AND NOT EXISTS (SELECT 1 FROM events
                  WHERE idempotency_key = 'attention:' || ?1 || ':read:' || asked
                    AND id < (SELECT max(id) FROM events WHERE lane_id = ?1 AND {IS_HANDOFF}))"
@@ -205,19 +315,23 @@ impl Ledger {
     ) -> Result<Merges, LedgerError> {
         let risk = self.risk(work, head)?;
         let approved = match pr {
-            Some(pr) if risk.orchestrator != Tier::None => self.merge_approved(work, pr, head)?,
-            _ => false,
+            Some(pr) if risk.orchestrator != Tier::None => self.approval(work, pr, head)?,
+            _ => None,
         };
         let mut merges = match approved {
-            true => Merges {
-                by: "orchestrator".into(),
-                why: format!(
-                    "{} risk, and the owner approved {}",
-                    risk.tier.name(),
-                    short(head)
-                ),
-            },
-            false => risk.merges(),
+            Some((_, from)) => {
+                let said = match &from {
+                    Some(from) => {
+                        format!("{}; only the base was merged since", short(&from.head_sha))
+                    }
+                    None => short(head).into(),
+                };
+                Merges {
+                    by: "orchestrator".into(),
+                    why: format!("{} risk, and the owner approved {said}", risk.tier.name()),
+                }
+            }
+            None => risk.merges(),
         };
         if let Some(on) = self.full_send(work)? {
             if risk.orchestrator != Tier::None {

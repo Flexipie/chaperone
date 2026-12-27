@@ -5,7 +5,8 @@
 `merge`: write, calls gh and herdr. The owner by default. Without the owner's yes: never a lane; an orchestrator up to the repo's
 tier, a commit the owner approved, or a lane with full send on (neither where the tier is `none`), with every CI check passed.
 
-`approve`: write. No actor.
+`approve`: write. No actor. The approval holds for a later commit when the lane only merged the base since, with conflicts only
+resolved to lines of either side, and the risk tier is not higher. An overrule after it ends it.
 
 `reviews record`: write.
 

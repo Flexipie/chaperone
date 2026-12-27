@@ -2172,7 +2172,33 @@ pub(crate) fn run_diff(
         let before = before.map(|sha| ("smoke_failed_before".into(), json!(sha)));
         input.fields.extend(before);
     }
-    one(ledger.check_run(actor, &input)??)
+    let ran = ledger.check_run(actor, &input)??;
+    if let Some(pr) = &item.pr_ref {
+        carry_approval(ledger, db, &wt, &base, (work, pr), &input.head, actor)?;
+    }
+    one(ran)
+}
+
+/// The owner's approval of an earlier commit holds for `head` when only the base was merged since.
+/// What git cannot read carries none.
+fn carry_approval(
+    ledger: &Ledger,
+    db: &Path,
+    wt: &Path,
+    base: &str,
+    (work, pr): (i64, &str),
+    head: &str,
+    actor: &Actor,
+) -> Result<(), CliError> {
+    for from in ledger.approvals_to_carry(work, pr, head)? {
+        let diff = merge_base(wt, base, head)
+            .and_then(|base| merged_again(db, wt, work, &from.head_sha, &base, head));
+        if matches!(diff, Ok(Some(diff)) if adds_nothing(&diff)) {
+            ledger.carry_approval(actor, (work, pr), head, &from)??;
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// A diff that fails or is cut changes some.
@@ -3132,7 +3158,10 @@ fn remerge(dir: &Path, last: &str, base: &str, head: &str) -> Result<Option<Stri
     if cut || own.lines().any(|l| l.split(' ').count() != 3) {
         return Ok(None);
     }
+    // With diff3 in the user's config a resolution that puts the old lines back adds none.
     let args = [
+        "-c",
+        "merge.conflictStyle=merge",
         "log",
         "--remerge-diff",
         "--format=",
@@ -3163,6 +3192,41 @@ fn only_resolves(diff: &str) -> bool {
     files.split("\ndiff --git ").skip(1).all(|file| {
         let mut hunks = file.split("\n@@ ").skip(1).peekable();
         hunks.peek().is_some() && hunks.all(|h| h.lines().any(marker))
+    })
+}
+
+/// Stricter than [`only_resolves`], which lets a resolution add lines: each line taken out was
+/// inside a conflict, and each line added is one that was taken out of the same conflict.
+fn adds_nothing(diff: &str) -> bool {
+    let files = format!("\n{diff}");
+    files.split("\ndiff --git ").skip(1).all(|file| {
+        let mut hunks = file.split("\n@@ ");
+        if hunks.next().is_some_and(|header| header.contains(" mode ")) {
+            return false;
+        }
+        let mut lines = hunks.flat_map(|h| h.split('\n').skip(1)).peekable();
+        let (mut inside, mut cut) = (false, Vec::new());
+        lines.peek().is_some()
+            && lines.all(|line| match line.split_at_checked(1) {
+                Some(("-", l)) if !inside => {
+                    cut.clear();
+                    inside = l.starts_with("<<<<<<< ");
+                    inside
+                }
+                Some(("-", l)) => {
+                    inside = !l.starts_with(">>>>>>> ");
+                    if inside && l != "=======" {
+                        cut.push(l);
+                    }
+                    true
+                }
+                Some(("+", l)) => {
+                    let own = cut.iter().position(|c| *c == l);
+                    own.map(|i| cut.swap_remove(i)).is_some()
+                }
+                _ => true,
+            })
+            && !inside
     })
 }
 
@@ -3280,9 +3344,26 @@ pub(crate) fn extra_lenses(
     Ok((needed, not_needed))
 }
 
+/// [`remerge`] in the harness's checkout: the lane's clone may have a merge driver that hides a
+/// conflict.
+fn merged_again(
+    db: &Path,
+    wt: &Path,
+    work: i64,
+    last: &str,
+    base: &str,
+    head: &str,
+) -> Result<Option<String>, CliError> {
+    if !ancestor(wt, last, head) || ancestor(wt, base, last) {
+        return Ok(None);
+    }
+    let name = format!("lane-{work}");
+    let checkout = lane_checkout(db, wt, &name, head, Instant::now() + CHECKOUT_TIMEOUT)?;
+    remerge(&checkout.dir, last, base, head)
+}
+
 /// A merge of the base that is clean, or conflicts only in files `[generated]` names, keeps the
-/// reviewed `patch_id`. Merged again in the harness's
-/// checkout: the lane's clone may have a merge driver that hides a conflict.
+/// reviewed `patch_id`.
 fn insert_patch_id(
     ledger: &Ledger,
     db: &Path,
@@ -3294,15 +3375,12 @@ fn insert_patch_id(
     let base = merge_base(wt, base, &head)?;
     if let Some((last, id)) = ledger.reviewed_patch(work)? {
         let merged = || -> Result<bool, CliError> {
-            if !ancestor(wt, &last, &head) || ancestor(wt, &base, &last) {
+            let Some(diff) = merged_again(db, wt, work, &last, &base, &head)? else {
                 return Ok(false);
-            }
-            let name = format!("lane-{work}");
-            let checkout = lane_checkout(db, wt, &name, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
-            let diff = remerge(&checkout.dir, &last, &base, &head)?;
+            };
             let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
             let generated = found.map_or_else(Vec::new, |f| f.generated);
-            Ok(diff.is_some_and(|diff| only_resolves(&diff) && only_in(&diff, &generated)))
+            Ok(only_resolves(&diff) && only_in(&diff, &generated))
         };
         if last == head || merged()? {
             input.fields.insert("patch_id".into(), json!(id));
@@ -4475,6 +4553,41 @@ mod tests {
             matches!(refused, Err(CliError::Refused(Refusal::InvalidInput(_)))),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_resolution_adds_nothing_only_with_its_conflicts_own_lines() {
+        let file = |header: &str, hunks: &[&str]| {
+            let hunks = hunks.iter().map(|h| format!("\n@@ -1 +1 @@ x\n{h}"));
+            format!(
+                "diff --git a/f b/f\n{header}index 1..2{}\n",
+                hunks.collect::<String>()
+            )
+        };
+        let sides = "-<<<<<<< a (l)\n-L\n-=======";
+        let both = file("", &["-<<<<<<< a (l)", "-=======", "->>>>>>> b (m)"]);
+        let moved = file("", &[sides, "->>>>>>> b (m)\n+L"]);
+        for fine in ["", &both, &moved, &format!("{both}{moved}")] {
+            assert!(adds_nothing(fine), "{fine}");
+        }
+        for changed in [
+            file("", &[]),
+            file("", &["-gone"]),
+            file("", &["+new"]),
+            file("", &["-old\n-<<<<<<< a (l)\n-=======\n->>>>>>> b (m)"]),
+            file("", &[sides, "->>>>>>> b (m)\n+L\n+L"]),
+            file("", &[sides, "->>>>>>> b (m)\n+L\r"]),
+            file("", &[sides, "->>>>>>> b (m)\n+======="]),
+            file("", &[sides]),
+            file("", &[sides, "->>>>>>> b (m)", "-after"]),
+            file(
+                "old mode 100644\nnew mode 100755\n",
+                &[sides, "->>>>>>> b (m)"],
+            ),
+            both.clone() + &file("", &["+new"]),
+        ] {
+            assert!(!adds_nothing(&changed), "{changed}");
+        }
     }
 
     #[test]

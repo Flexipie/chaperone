@@ -1118,6 +1118,10 @@ impl Risky {
 
     fn next_commit(&mut self) {
         self.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+        self.hand_off();
+    }
+
+    fn hand_off(&mut self) {
         self.head = self.git(&["rev-parse", "HEAD"]);
         let handoff = self.dir.path().join("handoff.json");
         let body = json!({"summary": "s", "commit": self.head, "pull_request": "o/r#1"});
@@ -1140,6 +1144,40 @@ impl Risky {
         let (from, rest) = script.split_once("head_sha=").unwrap();
         let script = format!("{from}head_sha={}{}", self.head, &rest[40..]);
         common::program(&gh, script);
+    }
+
+    /// The base gets `file`, and the lane merges it: a conflict in it is resolved as `resolved`.
+    fn merges_base(&self, (file, text): (&str, &str), resolved: Option<&str>) {
+        let path = self.dir.path().join("wt").join(file);
+        self.git(&["checkout", "-q", "main"]);
+        std::fs::write(&path, text).unwrap();
+        self.git(&["add", "."]);
+        self.git(&["commit", "-qm", "base moved"]);
+        self.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+        self.git(&["checkout", "-q", "feat"]);
+        match resolved {
+            None => drop(self.git(&["merge", "-q", "--no-edit", "main"])),
+            Some(resolved) => {
+                self.git(&["merge", "-q", "--no-commit", "-s", "ours", "main"]);
+                std::fs::write(&path, resolved).unwrap();
+                // As a merge that stopped on the conflict leaves the base's other files.
+                self.git(&["checkout", "main", "--", ".chaperone"]);
+                self.git(&["add", "."]);
+                self.git(&["commit", "-qm", "merge"]);
+            }
+        }
+    }
+
+    fn overruled(&self) {
+        let ask = "attention record --work 1 --type asked --by orchestrator --note instead \
+            --reason question.done_ambiguous --idempotency-key overruled:9";
+        let (ok, asked) = self.run("owner", &ask.split_whitespace().collect::<Vec<_>>());
+        assert!(ok, "{asked}");
+    }
+
+    fn measured(&self) {
+        let (ok, out) = self.run("lane", &["check", "run", "diff", "--work", "1"]);
+        assert!(ok, "{out}");
     }
 
     /// Writes `payload` as the harness's check.
@@ -2544,4 +2582,172 @@ fn a_base_that_moves_under_an_orchestrators_merge_is_judged_by_its_own_rules() {
     common::program(&gh, moves + &body);
     lane.unmerged(lane.run("orchestrator", &MERGE), "is high risk");
     assert_eq!(lane.proofs(), 1);
+}
+
+const NEEDS_YES: &str = "approve --work 1 --head";
+
+/// (cases base-merge, two-merges, conflict-resolved)
+#[test]
+fn an_approval_holds_while_the_lane_only_merges_the_base() {
+    for resolved in [None, Some("a\nmain\n"), Some("main\na\n"), Some("main\n")] {
+        let mut lane = high();
+        assert!(lane.shell(true, &[], &APPROVE).0);
+        let approved = lane.head.clone();
+        lane.merges_base(("one.txt", "1\n"), None);
+        lane.hand_off();
+        lane.measured();
+        let file = if resolved.is_some() {
+            "lib.rs"
+        } else {
+            "two.txt"
+        };
+        lane.merges_base((file, "main\n"), resolved);
+        lane.hand_off();
+        lane.measured();
+        let merges = lane.merge_page()["merges"].clone();
+        let why = format!(
+            " risk, and the owner approved {}; only the base was merged since",
+            &approved[..7]
+        );
+        let said = merges["why"].as_str().unwrap();
+        assert!(
+            merges["by"] == "orchestrator" && said.ends_with(&why),
+            "{merges}"
+        );
+        let from = format!(
+            "kind = 'merge.approved' AND actor_agent = 'lane'
+             AND payload_json->>'$.head_sha' = '{}'
+             AND payload_json->>'$.from.head_sha' = '{approved}'",
+            lane.head
+        );
+        assert_eq!(lane.count(&from), 1);
+        let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+        assert!(
+            ok && out["merge_sha"] == "e".repeat(40),
+            "{resolved:?}: {out}"
+        );
+        assert_eq!(lane.count(&from), 1);
+    }
+}
+
+/// (cases hidden-change, more-commits, failed-read, never-approved)
+#[test]
+fn an_approval_ends_at_a_commit_that_does_more_than_merge_the_base() {
+    let refused = |what: &str, approve: bool, then: &dyn Fn(&Risky)| {
+        let mut lane = high();
+        if approve {
+            assert!(lane.shell(true, &[], &APPROVE).0, "{what}");
+        }
+        then(&lane);
+        lane.hand_off();
+        lane.shell_refused(false, &ORCHESTRATOR, &MERGE, NEEDS_YES);
+        assert_eq!(lane.merge_page()["merges"]["by"], "owner", "{what}");
+        let measured = format!(
+            "kind = 'check.finished' AND payload_json->>'$.check' = 'diff'
+             AND payload_json->>'$.head_sha' = '{}'",
+            lane.head
+        );
+        assert_eq!(lane.count(&measured), 1, "{what}");
+    };
+    let clean = |lane: &Risky| lane.merges_base(("one.txt", "1\n"), None);
+    let more = |lane: &Risky| drop(lane.git(&["commit", "-q", "--allow-empty", "-m", "more"]));
+    let amended = |lane: &Risky, file: &str| {
+        std::fs::write(lane.dir.path().join("wt").join(file), "hidden\n").unwrap();
+        lane.git(&["add", "."]);
+        lane.git(&["commit", "-q", "--amend", "--no-edit"]);
+    };
+    refused("never approved", false, &clean);
+    refused("a line of its own in a conflict", true, &|lane| {
+        lane.merges_base(("lib.rs", "main\n"), Some("a\nmain\nhidden\n"));
+    });
+    for file in ["lib.rs", "new.rs"] {
+        refused("a change in a clean merge", true, &|lane| {
+            clean(lane);
+            amended(lane, file);
+        });
+    }
+    refused("a commit after the merge", true, &|lane| {
+        clean(lane);
+        more(lane);
+    });
+    refused("a commit before the merge", true, &|lane| {
+        more(lane);
+        clean(lane);
+    });
+    refused("no checkout to merge again in", true, &|lane| {
+        clean(lane);
+        let checkouts = lane.dir.path().join("checkouts");
+        let _ = std::fs::remove_dir_all(&checkouts);
+        std::fs::write(checkouts, "").unwrap();
+    });
+}
+
+/// (cases higher-tier, no-tier)
+#[test]
+fn a_carried_approval_ends_at_a_higher_tier() {
+    let medium = || {
+        let mut lane = Risky::new();
+        lane.base("[risk]\nlow = [\"none\"]\norchestrator = \"low\"\n");
+        lane.measured();
+        assert!(lane.shell(true, &[], &APPROVE).0);
+        lane.merges_base(("one.txt", "1\n"), None);
+        lane.hand_off();
+        lane
+    };
+    let high = "[risk]\nhigh = [\"lib.rs\"]\n";
+    let lane = medium();
+    lane.base(high);
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "lane 1 is high risk");
+
+    let lane = medium();
+    lane.measured();
+    assert_eq!(lane.merge_page()["merges"]["by"], "orchestrator");
+    lane.base(high);
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "lane 1 is high risk");
+    assert_eq!(lane.merge_page()["merges"]["by"], "owner");
+
+    let mut lane = Risky::new();
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    lane.merges_base(("one.txt", "1\n"), None);
+    lane.hand_off();
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, NEEDS_YES);
+}
+
+/// (case overruled)
+#[test]
+fn an_overrule_ends_an_approval() {
+    for carried in [false, true] {
+        let mut lane = high();
+        assert!(lane.shell(true, &[], &APPROVE).0);
+        if !carried {
+            lane.overruled();
+        }
+        lane.merges_base(("one.txt", "1\n"), None);
+        lane.hand_off();
+        lane.measured();
+        assert_eq!(lane.approvals(), 1 + i64::from(carried));
+        if carried {
+            assert_eq!(lane.merge_page()["merges"]["by"], "orchestrator");
+            lane.overruled();
+        }
+        lane.shell_refused(false, &ORCHESTRATOR, &MERGE, NEEDS_YES);
+        assert_eq!(lane.merge_page()["merges"]["by"], "owner");
+        assert!(lane.shell(true, &[], &APPROVE).0);
+        let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+        assert!(ok, "{out}");
+    }
+}
+
+/// (case other-pr)
+#[test]
+fn an_approval_of_another_pr_is_not_carried() {
+    let mut lane = high();
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    let db = rusqlite::Connection::open(lane.dir.path().join("ledger.db")).unwrap();
+    let other = "UPDATE events SET payload_json = json_set(payload_json, '$.pr', 'o/r#2')
+        WHERE kind = 'merge.approved'";
+    assert_eq!(db.execute(other, []).unwrap(), 1);
+    lane.merges_base(("one.txt", "1\n"), None);
+    lane.hand_off();
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, NEEDS_YES);
 }

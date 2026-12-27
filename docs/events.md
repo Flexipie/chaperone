@@ -112,7 +112,10 @@ An event of a pipeline that is gone can also hold `accepted` or `deferred`.
 | --- | --- | --- |
 | `pr.opened` | `pr open`, or `work update --pr` when the lane had none | `pr`, `head_sha` (the commit it was opened on, else the latest handoff's, else absent), `changed`, optional `reason` |
 | `pr.merged` | `work merged`, `merge`, `work sweep-merged`, `queue run` | `pr`, `merge_sha`, `head_sha` (the PR head that merged), `merged_at` (the forge's time; `at` is when it was recorded), `patch_id` (nullable), `full_send` (only when it was on as this was recorded: `event`, the switch's, `by` who turned it on, and `at`) |
-| `merge.approved` | `approve`, or `a` in the UI's merge dialog | `pr`, `head_sha` (the full sha approved: no other commit) |
+| `merge.approved` | `approve`, or `a` in the UI's merge dialog; `check run diff`, `verify`, `pr open` and an orchestrator's `merge`, which carry one to a later commit | `pr`, `head_sha` (the full sha approved: no other commit), `from` (only on a carried one, whose actor is who measured the commit: `event`, the owner's approval, `head_sha`, the commit they approved, and `tier`, its risk then) |
+
+An approval is carried only when each commit since is a merge of the base that adds no line of its own. It holds no
+longer once a choice is overruled after the owner's yes, and a carried one not at a tier above `from.tier`.
 
 A handoff can set the PR first: then its `changed.pr_ref.from` is null and there is no `pr.opened`.
 
