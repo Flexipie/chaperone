@@ -194,7 +194,6 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 no_room_stops(ledger, &actor, work, why)?;
             }
             match ran? {
-                // Told once per commit: a replay says nothing.
                 Outcome::One(mut recorded) if recorded["replayed"] != true => {
                     let told = match (kind, &plan) {
                         (RunKind::Plan, Some(plan)) => lane_rules::for_plan(ledger, work, plan),
