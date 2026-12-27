@@ -84,6 +84,7 @@ kinds! {
     OrchestratorPaused => "orchestrator.paused",
     OrchestratorOverruled => "orchestrator.overruled",
     SessionHeld => "session.held",
+    BotAsked => "bot.asked",
 }
 
 impl EventKind {
