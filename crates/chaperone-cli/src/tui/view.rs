@@ -1,4 +1,5 @@
 use chaperone_core::queue::Level;
+use chaperone_core::usage::new_cached_total;
 use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -12,14 +13,18 @@ use super::app::{
     Act, App, Dialog, Issue, KEYS, Key, New, PANES, Pane, Step, TABS, Tab, lane_id, needs_owner,
     repo_name,
 };
-use super::data::{REPOS, age, checks_itself, count, now, short, str, until, with_key, works};
+use super::data::{
+    REPOS, age, checks_itself, count, lasted, local, now, short, str, until, with_key, works,
+};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
-use crate::lane::symbol;
+use crate::lane::{COUNTED, spent, started, symbol};
 use crate::lanes::MERGING;
 use crate::orchestrate::ago;
 
 const WIDE: u16 = 120;
+/// A `lanes` row's new tokens, those read from cache and the total.
+const TOKENS: [&str; 3] = ["tokens", "cache_read_tokens", "total_tokens"];
 /// Home's panels go in two columns from this width.
 const PANELS: u16 = 140;
 /// The room of `? all` in the footer, which is never left out.
@@ -711,6 +716,16 @@ impl Ui<'_> {
         ];
         let runs: Vec<&str> = runs.into_iter().filter(|r| !r.is_empty()).collect();
         out.field("Runs on", &runs.join(", "));
+        if let Some(at) = lane["started_at"].as_str() {
+            out.field(
+                "Started",
+                &format!("{}, running {}", local(at), lasted(at, None)),
+            );
+        }
+        let tokens = TOKENS.map(|k| lane[k].as_i64());
+        if tokens[0].is_some() {
+            out.field("Tokens", &spent(tokens, count));
+        }
         let handoff = &lane["handoff"]["handoff"];
         out.field("Goal", str(&handoff["brief"], "goal"));
         out.field("Handed off", &handed_off(lane));
@@ -737,17 +752,33 @@ impl Ui<'_> {
         let key = widest(4, 12, &|r| lane_key(r).to_string());
         let name_w = match area.width {
             160.. => 24,
-            WIDE.. => 18,
+            WIDE.. => 14,
             _ => 7,
         };
-        let (model_w, account) = (
+        let (model_w, account_w) = (
             widest(5, name_w.max(10), &model),
             widest(8, name_w.max(8), &|r| str(r, "account").into()),
         );
         let machine = widest(7, name_w, &|r| app.machine_of(r).to_string());
-        let (step_w, age_w, tokens) = (8 + gap, 4 + gap, 6);
-        let fixed = key + step_w + age_w + model_w + account + machine + tokens + 2;
-        let free = (usize::from(area.width).saturating_sub(fixed + 3)).max(4);
+        let (step_w, age_w, run_w, new_w) = (8 + gap, 4 + gap, 5 + gap, 7 + gap);
+        let started = |r: &Value| r["started_at"].as_str().map_or("-".into(), local);
+        let fixed = 3 + key + step_w + age_w + run_w + model_w + machine + new_w;
+        let mut free = usize::from(area.width).saturating_sub(fixed);
+        // What a title had at 80 columns before RUN, TOTAL and STARTED came (#800).
+        let least = (36 + 2 * gap).saturating_sub(key + model_w.min(10 + gap));
+        let wide = area.width >= WIDE;
+        // In the order they come back in as the screen gets wider.
+        let mut room = true;
+        let mut extra = |width: usize, always: bool| {
+            room = always || (room && free >= least + width);
+            let width = if room { width } else { 0 };
+            free = free.saturating_sub(width);
+            width
+        };
+        let total_w = extra(7 + gap, wide);
+        let started_w = extra(widest(7, 12, &started), wide);
+        let account_w = extra(account_w, false);
+        let free = free.max(4);
         let waiting = |r: &Value| app.waiting(lane_id(r)?);
         let any_waits = rows.iter().any(|r| !waits_for(r, waiting(r)).is_empty());
         let title = if free > 40 && any_waits {
@@ -757,17 +788,20 @@ impl Ui<'_> {
         } else {
             free
         };
-        let columns = |lane: [&str; 9], most: usize| {
+        let columns = |lane: [&str; 12], most: usize| {
             let widths = [
                 (key, 1),
                 (title, most),
                 (free - title, most),
                 (step_w, 1),
                 (age_w, 1),
+                (started_w, 1),
+                (run_w, 1),
                 (model_w, 1),
-                (account, 1),
+                (account_w, 1),
                 (machine, 1),
-                (tokens + gap, 1),
+                (new_w, 1),
+                (total_w, 1),
             ];
             let cells: Vec<_> = (lane.iter().zip(widths))
                 .map(|(text, (width, most))| (*text, width, most))
@@ -780,10 +814,13 @@ impl Ui<'_> {
             "WAITS FOR",
             "STEP",
             "LAST",
+            "STARTED",
+            "RUN",
             "MODEL",
             "ACCOUNT",
             "MACHINE",
-            "TOKENS",
+            "NEW TOK",
+            "  TOTAL",
         ];
         let mut head = vec![Span::raw("   ")];
         let named = columns(names, 1).into_iter().flatten();
@@ -816,7 +853,8 @@ impl Ui<'_> {
             } else {
                 String::new()
             };
-            let tokens = row["tokens"].as_i64().map_or("-".into(), count);
+            // An older chaperone on another machine sends `tokens` alone.
+            let tokens = |k: &str| row[k].as_i64().map_or("-".into(), count);
             let columns = columns(
                 [
                     lane_key(row),
@@ -824,10 +862,13 @@ impl Ui<'_> {
                     &waits,
                     &step(row),
                     &age(str(row, "last_activity_at")),
+                    &started(row),
+                    &lasted(str(row, "started_at"), None),
                     &or(&model(row)),
                     &or(str(row, "account")),
                     app.machine_of(row),
-                    &format!("{tokens:>6}"),
+                    &format!("{:>7}", tokens("tokens")),
+                    &format!("{:>7}", tokens("total_tokens")),
                 ],
                 most,
             );
@@ -2317,15 +2358,13 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
     out.field("Model", &lane.map_or(String::new(), model));
     out.field("Account", &or(&w.account));
     out.field("Branch", &or(&w.branch));
-    let total = &s.tokens["total"];
-    let n = |k: &str| total[k].as_i64().map_or("?".into(), count);
-    if total.is_object() {
-        let (fresh, write, read) = (n("uncached_input"), n("cache_write"), n("cache_read"));
-        out.field(
-            "Tokens",
-            &format!("{fresh} fresh, {write} cache write, {} output", n("output")),
-        );
-        out.field("", &format!("{read} read from cache"));
+    if s.started_at.is_some() {
+        out.field("Started", &started(s, local));
+    }
+    if s.tokens["total"].is_object() {
+        let tokens = new_cached_total(&s.tokens["total"]);
+        out.field("Tokens", &spent(tokens, count));
+        out.field("", COUNTED);
     }
 }
 

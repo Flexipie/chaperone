@@ -142,7 +142,11 @@ pub fn rows(
     for row in &mut rows {
         let of = row["work_id"].as_i64().and_then(|id| spent.get(&id));
         row["model"] = json!(of.and_then(|u| u.model.as_deref()));
-        row["tokens"] = json!(of.and_then(|u| u.tokens));
+        let (new, cached) = (of.and_then(|u| u.tokens), of.and_then(|u| u.cache_read));
+        row["tokens"] = json!(new);
+        row["new_tokens"] = json!(new);
+        row["cache_read_tokens"] = json!(cached);
+        row["total_tokens"] = json!(new.zip(cached).map(|(n, c)| n + c));
     }
     let (holds, watch) = (holds::on(ledger)?, Watch::new(ledger, agents)?);
     for (row, l) in rows.iter_mut().zip(lanes) {
@@ -515,7 +519,7 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         "repo": w.repo_slug, "pane": found.map(|a| &a["pane_id"]),
         "agent": agent, "account": w.account, "workspace": w.session, "branch": w.branch, "pr": w.pr_ref,
         "pr_state": pr_state,
-        "merged_at": pr["mergedAt"].as_str().or(l.merged_at.as_deref()),
+        "started_at": l.started_at, "merged_at": pr["mergedAt"].as_str().or(l.merged_at.as_deref()),
         "draft": pr["isDraft"], "mergeable": pr["mergeable"], "ci": ci, "head_sha": pr["headRefOid"],
         "open_threads": open_threads, "people_threads": people, "pending_reviews": pending_reviews,
         "has_handoff": has_handoff, "handoff": board.and_then(|b| b.handoff.as_ref()),

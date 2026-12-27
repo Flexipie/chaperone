@@ -73,6 +73,14 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 `{items, next_cursor, has_more}`. `--limit` is 1 to 500, default 50. `--cursor` takes the opaque `next_cursor` of the same
 command. In `jsonl` the trailer is the only line with an `ok` key, and carries `meta.page`.
 
+A lane's start and tokens, null when unknown, in `lanes` and `lane`:
+
+- `started_at` is its first claim, which a takeover, a renewal or a reopen does not move. `lane` also has
+  `taken_over_at` and `reopened_at`, the newest of each.
+- `lanes` has `new_tokens` (fresh input, cache writes and output; `tokens` is the same number under its older name),
+  `cache_read_tokens` (input read from cache) and `total_tokens` (both). The reviewers' tokens are in all of them. They are
+  null for a done or cancelled lane.
+
 ## Statuses
 
 `queued`, `claimed`, `active`, `blocked`, `review`, `done`, `cancelled`. Ready is not a status (events.md, "Folded rows").
