@@ -811,6 +811,7 @@ impl Cmd {
             | Cmd::Slot(_)
             | Cmd::Install
             | Cmd::Uninstall
+            | Cmd::Suite(SuiteCmd::Wanted { .. })
             | Cmd::Timer(TimerCmd::Check) => None,
             Cmd::Suite(_) => Some("suite"),
             Cmd::Timer(TimerCmd::Install) => Some("timer install"),
@@ -821,6 +822,11 @@ impl Cmd {
 
 #[derive(Subcommand, Debug)]
 pub enum SuiteCmd {
+    /// The suites ready lanes wait for a machine that runs this system to run
+    Wanted {
+        #[arg(long)]
+        system: String,
+    },
     /// On stdin what another machine could run now; prints the one it is to run
     Offer,
     /// On stdin the result of one
@@ -1775,8 +1781,10 @@ pub enum QueueCmd {
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
     /// hands off or wakes each lane that waits for its CI (`verify --hand-off`, printed as
-    /// `ci`), prompts each lane that went quiet (idle, nothing recorded for 10
-    /// minutes with none of its commands running, else for 30) once, then does what `orchestrate` does for each repo at `watch` or `auto`
+    /// `ci`), prompts once each lane that went quiet (idle, nothing recorded for 10
+    /// minutes with none of its commands running, else for 30; one whose command only waits
+    /// (`wait-for`, `gh pr checks --watch`, `gh run watch`) once that ran for 2 hours, and again
+    /// 2 hours later), then does what `orchestrate` does for each repo at `watch` or `auto`
     #[command(hide = true)]
     Run {
         #[command(flatten)]

@@ -2824,6 +2824,9 @@ fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
     if checks_itself(row) || row["quiet_since"].is_string() {
         return str(row, "why").into();
     }
+    if let Some(what) = row["waits_for"].as_str() {
+        return what.into();
+    }
     let next = str(row, "next_action");
     work::waits_for(str(row, "status"), row["blocker"].as_str(), next)
 }
