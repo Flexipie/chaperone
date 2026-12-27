@@ -195,14 +195,18 @@ fn found(review: &Payload) -> u64 {
         .sum()
 }
 
-/// What a `tests` or `smoke` run did, without `ms`, which differs on
-/// every run of the same commands.
+/// What a `tests` or `smoke` run did, and the suites it could not run, without
+/// `ms`, which differs on every run of the same commands.
 fn ran(p: &Payload) -> Value {
     let commands = p.rest.get("commands").and_then(Value::as_array);
     let commands = commands.into_iter().flatten();
     let commands = commands.map(|c| json!({"argv": c["argv"], "exit": c["exit"]}));
     let field = |k: &str| p.rest.get(k).cloned().unwrap_or(Value::Null);
-    json!({"result": field("result"), "timed_out": field("timed_out"), "commands": commands.collect::<Vec<_>>()})
+    let mut ran = json!({"result": field("result"), "timed_out": field("timed_out"), "commands": commands.collect::<Vec<_>>()});
+    if let Some(not_run) = p.rest.get("not_run") {
+        ran["not_run"] = not_run.clone();
+    }
+    ran
 }
 
 /// The newest smoke on lane `work`'s commit `head`, as the

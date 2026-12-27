@@ -1144,13 +1144,21 @@ fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), 
 /// Verify's why for a `tests` or `smoke` step that did not pass: the command that
 /// failed and the read of the run's output, so a
 /// lane runs that one command, not the suite again.
+pub(crate) fn none_here(check: &str, not_run: &Value) -> String {
+    let suites = suites_said(not_run);
+    format!("this machine can run none of the {check}: {suites}")
+}
+
+fn suites_said(not_run: &Value) -> String {
+    let suites = not_run.as_array().into_iter().flatten();
+    let suites = suites.map(|s| [&s["name"], &s["why"]].map(|v| v.as_str().unwrap_or("?")));
+    let suites: Vec<_> = suites.map(|s| s.join(" ")).collect();
+    suites.join(", ")
+}
+
 fn failed(check: &str, p: &Value) -> String {
     if p["outcome"] == "skipped" {
-        let suites = p["not_run"].as_array().into_iter().flatten();
-        let suites = suites.map(|s| [&s["name"], &s["why"]].map(|v| v.as_str().unwrap_or("?")));
-        let suites: Vec<_> = suites.map(|s| s.join(" ")).collect();
-        let suites = suites.join(", ");
-        return format!("this machine can run none of the {check}: {suites}");
+        return none_here(check, &p["not_run"]);
     }
     let last = p["commands"].as_array().and_then(|c| c.last());
     let what = match last.map(|c| (&c["argv"], &c["exit"])) {
@@ -1568,6 +1576,10 @@ fn pr_body(
     let mut smokes = Vec::new();
     if let Some(result) = smoke["harness"]["result"].as_str() {
         smokes.push(format!("harness run {result}"));
+    }
+    let not_run = &smoke["harness"]["not_run"];
+    if not_run.is_array() {
+        smokes.push(format!("not run: {}", suites_said(not_run)));
     }
     let claim = &smoke["lane_claim"];
     if let Some(outcome) = claim["outcome"].as_str() {
@@ -2517,8 +2529,8 @@ fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<Strin
 
 /// `check run tests` (or `smoke`, `check` naming the profile's table and
 /// the event's check): the `[tests]` commands of the base branch's profile
-/// (or its `changed` argv alone, given the merge base, the head and the
-/// changed paths), in order, in a fresh checkout of the lane's commit that
+/// (or its `changed` argv in their place, given the merge base, the head and
+/// the changed paths), then those of its suites, in order, in a fresh checkout of the lane's commit that
 /// the harness makes and removes, then the checkout must still be at that
 /// commit with no change or new untracked file. A suite this machine cannot
 /// run is named in `not_run`; with nothing else to run, it is `skipped`. A pass on the same commit
