@@ -13,7 +13,8 @@ use serde_json::Value;
 use super::event::{Actor, Applied, Event, EventKind, Mutation, Payload, Refusal};
 use super::{Ledger, LedgerError, check_schema, fold, redact};
 use crate::checks::{
-    LANE_OUTCOMES, NON_BLOCKING_SEVERITIES, NOTE_CHARS, RATINGS, WAIVER_KINDS, one_line, sha_ok,
+    LANE_OUTCOMES, NON_BLOCKING_SEVERITIES, NOTE_CHARS, RATINGS, WAIVER_KINDS, is_review, one_line,
+    sha_ok,
 };
 use crate::engine;
 use crate::orchestrators;
@@ -62,6 +63,7 @@ const HARNESS_CHECKS: &[&str] = &[
     "tidy",
     "explain",
     crate::checks::FITS,
+    crate::checks::HIGH_RISK,
 ];
 
 enum By {
@@ -948,7 +950,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 if to != from
                     || to != "open"
                     || !(daisy
-                        || raised_by.as_deref() == Some("review")
+                        || raised_by.as_deref().is_some_and(is_review)
                             && (quiet || outcome.as_str() == Some("wrong")))
                     || p.rest.contains_key("waiver")
                 {
@@ -991,7 +993,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             // the run: its authority is the binary's, and only that code
             // path sets this producer. Its move only, on harness reviews'
             // findings only (`apply` takes any payload).
-            let reviewed = raised_by.as_deref() == Some("review");
+            let reviewed = raised_by.as_deref().is_some_and(is_review);
             let ruled = harness && reviewed && matches!(to, "fixed" | "refuted");
             // The lane fixes a review finding or leaves it open: a dispute or
             // a deferral would take it out of the recheck and spend the

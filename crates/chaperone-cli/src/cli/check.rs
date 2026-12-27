@@ -163,6 +163,9 @@ pub enum RunKind {
     /// decides whether it should merge, beside one for each review the base
     /// profile requires; after a fix, a session that rechecks what was open
     Review,
+    /// One more fresh session on a high-risk commit, which `queue run` starts once the lane is
+    /// ready; after that only on what changed since, and on its own findings still open
+    HighRiskReview,
     /// The decision of the commit's complete review, written as its verdict;
     /// it starts no session
     Verdict,
