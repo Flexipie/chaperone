@@ -1,7 +1,7 @@
 //! What the screen shows, read as the commands read it, and the writes it
 //! asks for.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
@@ -18,13 +18,13 @@ use chaperone_core::queue::{Level, QueueAdd, SourceText};
 use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
 
-use crate::cli::ActorArgs;
+use crate::cli::{ActorArgs, BotArgs, BotsCmd};
 use crate::inbox::PrStates;
-use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
+use crate::machines::{INBOX, LANES, Machines, QUEUE, View, unread};
 use crate::merge::typed_from;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue::{Others, issue_text};
-use crate::{checks, inbox, issues, lanes, merge, orchestrate, plans, work};
+use crate::{bots, checks, inbox, issues, lanes, merge, orchestrate, plans, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
@@ -36,6 +36,7 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 /// The repos asked of GitHub, last pushed first; its largest page.
 pub const REPOS: usize = 100;
+const BOTS_FILE: &str = "bots.toml";
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -238,6 +239,8 @@ pub enum Read {
     KeptPlans,
     /// What `lanes --merge-queue` says, each repo with the time (`at`) of its reading.
     MergeQueues,
+    /// What `bots list` says, asking the other machines when true, else as last kept.
+    Bots(bool),
 }
 
 impl Read {
@@ -293,6 +296,7 @@ impl Read {
                 }
                 Ok(vec![json!({ "rows": rows, "repos": repos })])
             }
+            Read::Bots(live) => Ok(vec![read_bots(db, machines, *live)]),
             Read::Plans(_) | Read::KeptPlans => {
                 let max_age = match self {
                     Read::Plans(max_age) => Some(*max_age),
@@ -315,6 +319,40 @@ impl Read {
             }
         }
     }
+}
+
+/// The bots, each with the time (`at`) of its reading; what was `unread` and why, by machine; and
+/// whether the setting is made (`set`).
+fn read_bots(db: &Path, machines: &Machines, live: bool) -> Value {
+    let (list, mut meta) = (BotsCmd::List { live }, Meta::default());
+    let read = Ledger::open(db).map_err(CliError::from);
+    let read = read.and_then(|l| bots::run(&l, db, machines, None, list, &[], &mut meta));
+    let fresh = meta.source_freshness.unwrap_or_default();
+    let (mut rows, mut why) = (Vec::new(), BTreeMap::new());
+    match read {
+        Ok(Outcome::Page(page)) => rows = page.items,
+        Ok(_) => {}
+        Err(e) => drop(why.insert(&*machines.machine, ErrorBody::from_cli(&e).message)),
+    }
+    if let Some(own) = fresh["machines"][&machines.machine]["error"].as_str() {
+        why.insert(&machines.machine, own.into());
+    }
+    for view in ["machines", "queue", "lanes"] {
+        for (name, read) in fresh[view].as_object().into_iter().flatten() {
+            if let (false, Some(not)) = (why.contains_key(&**name), unread(read)) {
+                why.insert(name, not);
+            }
+        }
+    }
+    if let Some(not) = fresh["github"]["error"].as_str() {
+        why.insert("GitHub", not.into());
+    }
+    for row in &mut rows {
+        row["at"] = json!(now() - row["age_secs"].as_u64().unwrap_or(0));
+    }
+    // A machine whose command fails names the file in its error; one without the file names none.
+    let set = db.with_file_name(BOTS_FILE).exists() || why.values().any(|w| w.contains(BOTS_FILE));
+    json!({ "rows": rows, "unread": why, "set": set })
 }
 
 /// Identity taken when the UI opens; `replaced` compares against it.
@@ -419,6 +457,12 @@ pub enum Job {
     /// Lanes at once, by machine and repo; no repo is the whole machine.
     Limit(Vec<(Option<String>, Option<String>, u32)>),
     Level(Vec<(Option<String>, String, Level)>),
+    /// `run`, `pause` or `resume` a bot.
+    Bot {
+        machine: Option<String>,
+        act: &'static str,
+        id: String,
+    },
 }
 
 impl Job {
@@ -725,6 +769,25 @@ impl Job {
                     told.push(line);
                 }
                 Ok(told.join(". "))
+            }
+            Job::Bot { machine, act, id } => {
+                let ledger = open("bots")?;
+                let machines = Machines::load(db).map_err(said)?;
+                let who = who()?;
+                let there = as_actor(vec!["bots", act, &id], "--agent", &who);
+                let bot = BotArgs {
+                    id: id.clone(),
+                    actor: owner.clone(),
+                };
+                let (cmd, done) = match act {
+                    "run" => (BotsCmd::Run(bot), "Started"),
+                    "pause" => (BotsCmd::Pause(bot), "Paused"),
+                    _ => (BotsCmd::Resume(bot), "Resumed"),
+                };
+                let (on, meta) = (machine.as_deref(), &mut Meta::default());
+                bots::run(&ledger, db, &machines, on, cmd, &there, meta).map_err(said)?;
+                let on = on.map_or(String::new(), |m| format!(" on {m}"));
+                Ok(format!("{done} {id}{on}"))
             }
         }
     }
