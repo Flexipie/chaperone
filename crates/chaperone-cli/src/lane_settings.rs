@@ -141,27 +141,21 @@ fn servers(
                 .unwrap_or_default(),
         );
     }
-    // The session's own first: Claude Code reads one, in CLAUDE_CONFIG_DIR when that is set.
+    // Claude Code reads one, in CLAUDE_CONFIG_DIR when that is set.
     let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty());
-    let first = set.map(PathBuf::from).into_iter().chain(dirs::home_dir());
-    let mut configs = Vec::new();
-    for dir in first.chain(dirs.iter().cloned()) {
-        configs.push(object(&dir.join(".claude.json"))?);
-    }
+    let dir = set.map(PathBuf::from).or_else(dirs::home_dir);
+    let config = dir.map(|d| object(&d.join(".claude.json"))).transpose()?;
+    let config = config.unwrap_or_default();
     let main = if common.ends_with(".git") {
         common.parent().unwrap_or(common)
     } else {
         common
     };
     let main = main.to_string_lossy();
-    let find = |name: &str, shipped: Option<&Value>| {
-        configs.iter().find_map(|config| {
-            let local = config.get("projects").and_then(|p| p.get(&*main));
-            let local = local.and_then(|l| l.get("mcpServers")?.get(name));
-            let user = || config.get("mcpServers")?.get(name);
-            local.or(shipped).or_else(user).cloned()
-        })
-    };
+    let local = config.get("projects").and_then(|p| p.get(&*main));
+    let named = |of: Option<&Value>, name: &str| of?.get(name).cloned();
+    let local = local.and_then(|l| l.get("mcpServers"));
+    let user = config.get("mcpServers");
 
     let shipped = repo.get("mcpServers").and_then(Value::as_object);
     let shipped = shipped.into_iter().flatten();
@@ -172,7 +166,8 @@ fn servers(
         if found.contains_key(name) {
             continue;
         }
-        if let Some(server) = find(name, server) {
+        let server = named(local, name).or_else(|| server.cloned());
+        if let Some(server) = server.or_else(|| named(user, name)) {
             found.insert(name.clone(), server);
         } else if keep.mcp_servers.contains(name) && !missing.contains(name) {
             missing.push(name.clone());
