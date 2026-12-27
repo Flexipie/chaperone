@@ -25,7 +25,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
+      # The space as in ci.yml (#813).
       - run: cargo nextest run --workspace --locked --profile ci
+        env:
+          CARGO_TARGET_DIR: target/a space
 
   # As `budgets (linux)` in ci.yml.
   budgets:
