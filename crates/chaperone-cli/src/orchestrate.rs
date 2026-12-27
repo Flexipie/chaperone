@@ -21,7 +21,7 @@ use chaperone_core::pipeline;
 use chaperone_core::queue::{Elsewhere, Level, Mark, QueueItem, refused_plan};
 use chaperone_core::review::cut_cap;
 use chaperone_core::stats::{RECENT_LANES, measured_per_estimate};
-use chaperone_core::work::{CreateInput, LaneRow, WorkItem, step_name, waits_for};
+use chaperone_core::work::{CreateInput, LaneRow, QUIET_MINS, WorkItem, step_name, waits_for};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -37,7 +37,7 @@ use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::plans::no_orchestrator;
 use crate::queue::Others;
-use crate::quiet::Watch;
+use crate::quiet::{Idle, Watch};
 use crate::suites;
 use crate::timer;
 use crate::tui::{age, orchestrator_agent, owner_asks, tell_orchestrator};
@@ -204,6 +204,10 @@ fn read(
         let next = on_mac
             .as_ref()
             .map_or(next, |(state, why)| format!("{state}: {why}"));
+        let next = match watch.idle(ledger, &lane, QUIET_MINS)? {
+            Some(Idle::Waits(what)) => format!("waits for {what}"),
+            _ => next,
+        };
         let mut row = lane_row(&lane, &format!("work {}  {step}", w.id), Some(&next));
         row["order"] = json!(overlap::said(&orders, w.id).map(|(_, text)| text));
         lanes.push(line(&row, ""));

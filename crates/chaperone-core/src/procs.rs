@@ -39,7 +39,13 @@ pub struct Stopped {
 #[derive(Debug, PartialEq)]
 pub enum Left {
     Nothing,
-    Command { text: String, secs: u64 },
+    Command {
+        pid: u32,
+        text: String,
+        secs: u64,
+        /// The process under it that only waits, as its line has it.
+        wait: Option<String>,
+    },
     Unknown,
 }
 
@@ -72,10 +78,22 @@ fn left_by(table: &[Proc], agents: &[u32], worktree: &Path) -> Left {
     };
     let left = || table.iter().filter(|p| p.pgid != agent.pgid);
     let own = || left().filter(|p| agents.contains(&p.ppid));
-    let commands = own().filter_map(|p| Some((p.secs?, shell_command(&p.command)?)));
-    if let Some((secs, text)) = commands.max_by_key(|(secs, _)| *secs) {
-        let text = cut(&redact_text(&text).0, COMMAND_CHARS);
-        return Left::Command { text, secs };
+    let short = |text: String| cut(&redact_text(&text).0, COMMAND_CHARS);
+    let commands = own().filter_map(|p| {
+        let (secs, text) = (p.secs?, shell_command(&p.command)?);
+        let mut under = table
+            .iter()
+            .filter(|c| line(table, c).any(|up| up.pid == p.pid));
+        let wait = under.find_map(|c| wait_command(&c.command));
+        Some((p.pid, secs, text, wait))
+    });
+    if let Some((pid, secs, text, wait)) = commands.max_by_key(|c| (c.3.is_none(), c.1)) {
+        return Left::Command {
+            pid,
+            text: short(text),
+            secs,
+            wait: wait.map(short),
+        };
     }
     let under = |p: &Proc| p.cwd.as_deref().is_some_and(|c| c.starts_with(worktree));
     if own().next().is_some() || left().any(|p| !p.tty && under(p)) {
@@ -89,6 +107,25 @@ fn shell_command(line: &str) -> Option<String> {
     let (_, line) = line.split_once("&& eval '")?;
     let (text, _) = line.rsplit_once("' ")?;
     Some(text.replace(r#"'"'"'"#, "'"))
+}
+
+/// `wait-for`, `gh pr checks --watch` or `gh run watch`, itself or as a script its shell runs.
+fn wait_command(line: &str) -> Option<String> {
+    let name = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
+    let (first, rest) = line.split_once(' ')?;
+    let line = match &*name(first) {
+        "sh" | "bash" => rest,
+        _ => line,
+    };
+    let (program, args) = line.split_once(' ')?;
+    let program = name(program);
+    let words: Vec<&str> = args.split(' ').collect();
+    let waits = match (&*program, &words[..]) {
+        ("wait-for", _) | ("gh", ["run", "watch", ..]) => true,
+        ("gh", ["pr", "checks", rest @ ..]) => rest.contains(&"--watch"),
+        _ => false,
+    };
+    waits.then(|| format!("{program} {args}"))
 }
 
 /// `ps`'s `[[days-]hours:]minutes:seconds`.
@@ -373,6 +410,15 @@ mod tests {
         }
     }
 
+    fn work(pid: u32, text: &str) -> Left {
+        Left::Command {
+            pid,
+            text: text.into(),
+            secs: pid.into(),
+            wait: None,
+        }
+    }
+
     fn left(more: Vec<Proc>) -> Left {
         let mut table = vec![
             p(10, 5, 10, 501, "/x/wt"),
@@ -394,16 +440,81 @@ mod tests {
     fn the_longest_command_is_named() {
         let quoted = r#"echo '"'"'a'"'"' && make"#;
         let found = left(vec![shell(40, "sleep 9"), shell(41, quoted)]);
-        let text = "echo 'a' && make".into();
-        assert_eq!(found, Left::Command { text, secs: 41 });
+        assert_eq!(found, work(41, "echo 'a' && make"));
     }
 
     #[test]
     fn a_command_with_a_heredoc_has_no_input_redirect() {
         let mut heredoc = shell(40, "cat <<X it X");
         heredoc.command = heredoc.command.replace(" < /dev/null", "");
-        let text = "cat <<X it X".into();
-        assert_eq!(left(vec![heredoc]), Left::Command { text, secs: 40 });
+        assert_eq!(left(vec![heredoc]), work(40, "cat <<X it X"));
+    }
+
+    fn runs(pid: u32, ppid: u32, command: &str) -> Proc {
+        Proc {
+            command: command.into(),
+            ..p(pid, ppid, 40, 501, "/elsewhere")
+        }
+    }
+
+    fn waits(more: Vec<Proc>) -> Option<String> {
+        match left(more) {
+            Left::Command { wait, .. } => wait,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_wait_is_told_by_the_process_that_runs() {
+        let watch = "gh pr checks 762 --watch --fail-fast --interval 60";
+        let behind = format!("timeout 90m {watch}");
+        let found = waits(vec![
+            shell(
+                40,
+                "sleep 45; timeout 90m gh pr checks 762 --watch | tail -40",
+            ),
+            runs(41, 40, &behind),
+            runs(42, 41, watch),
+            runs(43, 40, "tail -40"),
+        ]);
+        assert_eq!(found.as_deref(), Some(watch));
+
+        let script = "/bin/bash /home/u/.local/bin/wait-for --timeout 8h -- bash -c true";
+        let found = waits(vec![shell(40, "x"), runs(41, 40, script)]);
+        assert_eq!(
+            found.as_deref(),
+            Some("wait-for --timeout 8h -- bash -c true")
+        );
+        let run = "/usr/bin/gh run watch 51927714114 --interval 60";
+        let found = waits(vec![shell(40, "x"), runs(41, 40, run)]);
+        assert_eq!(
+            found.as_deref(),
+            Some("gh run watch 51927714114 --interval 60")
+        );
+    }
+
+    #[test]
+    fn what_only_names_a_wait_is_work() {
+        let named = || shell(40, "cargo test; gh pr checks 762 --watch");
+        for running in [
+            "cargo test",
+            "gh pr checks 762",
+            "gh pr view 762",
+            "grep wait-for x",
+            "bash -c wait-for x",
+        ] {
+            let found = waits(vec![named(), runs(41, 40, running)]);
+            assert_eq!(found, None, "{running}");
+        }
+        let of_another = runs(41, 60, "gh pr checks 762 --watch");
+        assert_eq!(waits(vec![named(), of_another]), None);
+    }
+
+    #[test]
+    fn work_beside_a_longer_wait_is_the_one_named() {
+        let wait = runs(43, 42, "wait-for --timeout 8h -- true");
+        let found = left(vec![shell(40, "make"), shell(42, "wait-for x"), wait]);
+        assert_eq!(found, work(40, "make"));
     }
 
     #[test]
