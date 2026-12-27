@@ -8,6 +8,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chaperone_core::child::{self, Failed};
+use chaperone_core::full_send;
 use chaperone_core::github::{self, Api};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
 use chaperone_core::merge::agents;
@@ -25,6 +26,7 @@ use crate::checks::{daisy, daisy_here, harness_git, refuse};
 use crate::cli::QueueCmd;
 use crate::holds;
 use crate::inbox::span;
+use crate::issues;
 use crate::lanes::{self, in_repo};
 use crate::machines::{ALL_LANES, Asked, LANES, Machines, QUEUE, View, argv, unread};
 use crate::orchestrate;
@@ -230,9 +232,13 @@ pub fn run(
         let mut done = match cmd {
             QueueCmd::Level { .. } => remote.level(&args)?,
             QueueCmd::Add { .. } => remote.queue_add(&args, text.as_ref())?,
+            QueueCmd::FullSend { .. } => remote.full_send(&args)?,
             _ => remote.write(&args)?,
         };
         let _ = machines.refresh(QUEUE);
+        if let QueueCmd::FullSend { .. } = cmd {
+            let _ = machines.refresh(LANES);
+        }
         if let Some(unchecked) = unchecked {
             done["unchecked"] = json!(unchecked);
             say_level(&mut done, on);
@@ -258,6 +264,7 @@ pub fn run(
             orchestrator: _,
             direct,
             approve,
+            full_send,
             dry_run,
             actor,
         } => {
@@ -274,9 +281,15 @@ pub fn run(
             };
             let dry_run = dry(dry_run);
             let actor = actor.or_owner()?;
+            if let Some(refused) = full_send::refusal(&actor).filter(|_| full_send) {
+                return Err(refused.into());
+            }
             let mut added = value(ledger.queue_add(&actor, &add, dry_run)??)?;
             if let (Some((_, mark)), false) = (mark, dry_run) {
                 ledger.queue_mark(&actor, &add.key, mark, false)??;
+            }
+            if full_send && !dry_run {
+                added["full_send"] = switch(ledger, db, &actor, &add.key, true, false)?;
             }
             let repo = added["payload"]["repo"].as_str().unwrap_or_default();
             let level = ledger.levels()?.remove(&repo.to_lowercase());
@@ -416,6 +429,15 @@ pub fn run(
             let actor = actor.or_owner()?;
             one(ledger.queue_mark(&actor, &key, Mark::Direct, dry(dry_run))??)
         }
+        QueueCmd::FullSend {
+            state,
+            lane,
+            dry_run,
+            actor,
+        } => {
+            let actor = actor.or_owner()?;
+            one(switch(ledger, db, &actor, &lane, state, dry(dry_run))?)
+        }
         QueueCmd::Move {
             key,
             before,
@@ -444,6 +466,50 @@ pub fn run(
             actor,
         } => one(ledger.queue_limit(&actor.or_owner()?, repo, lanes, dry(dry_run))??),
     }
+}
+
+/// Turns full send on or off. `note` is what that does not do.
+fn switch(
+    ledger: &Ledger,
+    db: &Path,
+    actor: &Actor,
+    lane: &str,
+    on: bool,
+    dry_run: bool,
+) -> Result<Value, CliError> {
+    let target = ledger.full_send_target(lane)??;
+    let mut done = value(ledger.full_send_switch(actor, lane, on, dry_run)??)?;
+    let repo = target.repo.as_deref().unwrap_or_default();
+    done["note"] = json!(match (on, &target.pr) {
+        (true, _) => {
+            let queue = ledger.queue()?.repos.remove(&repo.to_lowercase());
+            let checkout = target.worktree.or(queue.map(|r| r.path));
+            let limit = issues::profile(repo, checkout.as_deref()).map(|p| {
+                p.get("risk")?
+                    .get("orchestrator")?
+                    .as_str()
+                    .map(String::from)
+            });
+            match limit {
+                Ok(limit) if limit.as_deref() == Some("none") => Some(format!(
+                    "{repo} leaves every merge to the owner ([risk] orchestrator = \"none\"), so \
+                     its orchestrator still merges nothing"
+                )),
+                Ok(_) => None,
+                Err(why) => Some(format!(
+                    "whether {repo} leaves every merge to the owner was not read: {why}"
+                )),
+            }
+        }
+        (false, Some(pr)) => Some(format!(
+            "if {pr} is in GitHub's merge queue already, it stays there and merges"
+        )),
+        (false, None) => None,
+    });
+    if on && !dry_run {
+        orchestrate::wake_soon(ledger, db, repo, false);
+    }
+    Ok(done)
 }
 
 fn say_level(added: &mut Value, on: Option<&str>) {

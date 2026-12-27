@@ -486,7 +486,9 @@ pub(crate) fn waits(
 }
 
 pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> Value {
-    item_row(&lane.item, state, why.unwrap_or_default())
+    let mut row = item_row(&lane.item, state, why.unwrap_or_default());
+    row["full_send"] = json!(lane.full_send);
+    row
 }
 
 fn item_row(w: &WorkItem, state: &str, why: &str) -> Value {
@@ -550,7 +552,11 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
             order => format!("  {order}"),
         };
         let why = show("why");
-        format!("{state}  {at}{name}  {why}{order}  ({})", show("title"))
+        let sent = row["full_send"].as_object().map_or("", |_| "  full send");
+        format!(
+            "{state}  {at}{name}  {why}{order}{sent}  ({})",
+            show("title")
+        )
     } else if let Some(answer) = row["answer"]["text"].as_str() {
         format!("{state}  {at}{id}  {name}  {answer}  (asked: {question})")
     } else {

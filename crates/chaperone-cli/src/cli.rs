@@ -734,6 +734,7 @@ impl Cmd {
             Cmd::Queue { cmd, .. } => match cmd {
                 QueueCmd::Add { .. } => Some("queue add"),
                 QueueCmd::Direct { .. } => Some("queue direct"),
+                QueueCmd::FullSend { .. } => Some("queue full-send"),
                 QueueCmd::Move { .. } => Some("queue move"),
                 QueueCmd::Remove { .. } => Some("queue remove"),
                 QueueCmd::Limit { .. } => Some("queue limit"),
@@ -811,8 +812,9 @@ fn question_id(text: &str) -> Result<(Option<String>, i64), String> {
 #[derive(Args, Debug, Clone)]
 pub struct ByArgs {
     /// Who you act as (default: owner). --agent orchestrator is always the
-    /// orchestrator, who may only merge a commit the owner approved above the
-    /// base profile's `[risk] orchestrator` tier (low without one)
+    /// orchestrator, who above the base profile's `[risk] orchestrator` tier
+    /// (low without one) may only merge a commit the owner approved, or a lane
+    /// with full send on
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     by: Option<String>,
 }

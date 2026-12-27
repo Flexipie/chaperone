@@ -67,6 +67,9 @@ pub enum QueueCmd {
         /// does not begin with yes, ok or approved sends the plan back
         #[arg(long, conflicts_with = "direct")]
         approve: bool,
+        /// Turn full send on for it and the lane that starts from it: see `queue full-send`
+        #[arg(long)]
+        full_send: bool,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long, hide = true)]
         dry_run: bool,
@@ -151,6 +154,25 @@ pub enum QueueCmd {
     /// questions as they are. The owner's: an agent's session needs --said or --asked
     Direct {
         key: String,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long, hide = true)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Let the repo's orchestrator merge one queued issue or open lane at any risk
+    ///
+    /// Let the repo's orchestrator merge one queued issue or open lane at any risk, without your
+    /// yes for each commit. Set on a queued issue, it holds for the lane that starts from it.
+    /// The verdict, the CI checks, a second review and people's threads hold a merge as before,
+    /// and a repo whose `[risk] orchestrator` is "none" stays yours to merge. It ends when the
+    /// lane is merged, done or cancelled. `on` is the owner's: an agent's session needs --said or
+    /// --asked. `off` is anyone's and works at once
+    FullSend {
+        #[arg(value_parser = PossibleValuesParser::new(["on", "off"]).map(|s| s == "on"), action = clap::ArgAction::Set)]
+        state: bool,
+        /// Its key (owner/repo#N or TEAM-123), or the lane's work id
+        lane: String,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long, hide = true)]
         dry_run: bool,
