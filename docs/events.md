@@ -88,7 +88,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `check.requested` | `reviews record`, job not done | `check` (`local_review` or `pr_review`), `job`, `head_sha`, `review {status, phase, source, pr_ref, branch, repo}` |
-| `check.finished` | `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `explain`, `reviews record`, a ready `work handoff` and `queue run` (a `tests` pass read from CI) | `check`, `outcome`, `head_sha`, `producer`, optional `evidence_ref`, and the check's own fields (next section) |
+| `check.finished` | `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `explain`, `reviews record`, a ready `work handoff` `queue run` (a `tests` pass read from CI) and `suite record` (a suite another machine ran) | `check`, `outcome`, `head_sha`, `producer`, optional `evidence_ref`, and the check's own fields (next section) |
 | `finding.updated` | `finding dispute`, `waive`, `answer`, `overturn`, `label`; a recheck in `check run review` | `check_event_id`, `finding_key`, `status`, `reason`, `head_sha` (the commit that fixes it, with `fixed`), `waiver {kind, ref}` (with `waived`; `kind` is `fixed`, `disproved`, `scope`, `deferred` or `accepted`), `label` (`wrong`, `intentional`, `did_not_matter` or `fixed`; `status` is then unchanged; `wrong` on a risk that blocks is the lane's proof, which a recheck rules on), `producer` (a recheck's ruling) |
 
 A finding starts `open`. `open`, `verified` and `disputed` are unsettled. "Lane" is a session that has
@@ -259,7 +259,8 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `result` | `tests`, `smoke`, `cases`, `fits` | `pass` or `fail`; on `cases`, `fail` when sent back; on `fits` also `conflict`, with no command run. A `fits` result stands for its `head_sha` and `base` (a `fail` until `--again`), unless its last command's `exit` is null |
 | `commands` | `tests`, `smoke`, `fits` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
 | `suites` | `tests`, `smoke`, `fits` | The names of the suites that ran or began to; absent when none did. A failed `tests` or `smoke` with one stands on its commit until a run that can run it, whatever a run without it says |
-| `not_run` | `tests`, `smoke`, `fits` | `{name, why}` of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
+| `not_run` | `tests`, `smoke`, `fits` | `{name, why, needs}` (`needs` as the profile has it; none before #727) of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
+| `only_suites` | `tests` | `true` on a result another machine wrote back of its one `suites` entry (#727): `machine` is that one, `profile` the base profile's sha256 there. A pass leaves the `result` of the rest as it is, a `fail` fails the commit's tests. One per commit and suite |
 | `timed_out`, `output_truncated` | `tests`, `smoke`, `fits` | Past `timeout_secs`; some output was not kept |
 | `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke`, `fits` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |
 | `scope`, `changed_base` | `tests` | `full`, or `changed` with the merge base given to `[tests] changed` |

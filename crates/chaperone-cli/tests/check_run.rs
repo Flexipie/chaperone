@@ -1216,7 +1216,8 @@ fn a_suite_runs_only_on_a_machine_that_can() {
     };
     let elsewhere = suite("elsewhere", &format!("system = \"{other}\""), "false");
     let lacks = json!([{"name": "elsewhere",
-        "why": format!("needs {other}, this machine is {here}")}]);
+        "why": format!("needs {other}, this machine is {here}"),
+        "needs": {"system": other, "tools": []}}]);
 
     let own = suite("own", &format!("system = \"{here}\""), "echo");
     base_tests(
@@ -1229,6 +1230,17 @@ fn a_suite_runs_only_on_a_machine_that_can() {
     let ran: Vec<_> = ran.iter().map(|c| &c["argv"][0]).collect();
     assert_eq!(ran, ["true", "echo"]);
     assert_eq!(p["machine"], json!({"name": "box", "system": here}));
+
+    let same = suite("same", &format!("system = \"{here}\""), "true");
+    let changed = "commands = [[\"true\"]]\nchanged = [\"echo\"]\n";
+    base_tests(&wt, Some(&format!("{changed}{same}")));
+    let p = tests()["payload"].clone();
+    let ran = p["commands"].as_array().unwrap().iter();
+    let ran: Vec<_> = ran.map(|c| c["argv"][0].as_str().unwrap()).collect();
+    assert_eq!(
+        (&*ran, &p["suites"]),
+        (&["echo", "true"][..], &json!(["same"]))
+    );
 
     let own = suite("own", &format!("system = \"{here}\""), "false");
     base_tests(&wt, Some(&format!("commands = [[\"true\"]]\n{own}")));

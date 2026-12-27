@@ -18,6 +18,7 @@ use super::theme::Theme;
 use crate::issues;
 use crate::lanes::MERGING;
 use crate::machines::{Machines, UNNAMED};
+use crate::suites;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -508,7 +509,7 @@ fn is_repo(text: &str) -> bool {
 pub fn needs_owner(row: &Value) -> bool {
     match str(row, "group") {
         "question" => row["state"] == "open" && row["to"] != "orchestrator",
-        "ready" => row["state"] != MERGING,
+        "ready" => row["state"] != MERGING && row["state"] != suites::WAITS,
         "queue" => row["state"] != "not read",
         group => group != "repo" && group != "choice",
     }

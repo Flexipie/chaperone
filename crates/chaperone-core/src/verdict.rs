@@ -14,6 +14,7 @@ use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, SMALL_CHANGE};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload, projection};
 use crate::pipeline::{Fact, Pipeline, canonical_string};
 use crate::review::{self, cut, cuts};
+use crate::suites::passed_alone;
 
 /// The event's check, with the harness producer.
 pub const EVENT_CHECK: &str = "merge_verdict";
@@ -138,10 +139,8 @@ pub fn newest(
     })? {
         let (id, p) = row?;
         let p = serde_json::from_str(&p).map_err(io::Error::other)?;
-        if !kept
-            .as_ref()
-            .is_some_and(|(_, old)| projection::stands(old, &p))
-        {
+        let stands = |(_, old): &(i64, Payload)| projection::stands(old, &p);
+        if !passed_alone(&p) && !kept.as_ref().is_some_and(stands) {
             kept = Some((id, p));
         }
     }

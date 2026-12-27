@@ -31,6 +31,7 @@ pub mod said;
 pub mod slot;
 pub mod spec;
 pub mod stats;
+pub mod suites;
 pub mod test_changes;
 pub mod tidy;
 pub mod unreliable;
