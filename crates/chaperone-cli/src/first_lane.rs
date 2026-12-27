@@ -10,7 +10,7 @@ use chaperone_core::child;
 use chaperone_core::ledger::Ledger;
 use serde_json::{Value, json};
 
-use crate::checks::executable;
+use crate::checks::{executable, none_here};
 use crate::output::{CliError, Outcome};
 use crate::worktree::{Error, commands_in, declares};
 
@@ -93,16 +93,21 @@ fn claude_projects() -> Result<Value, String> {
 
 fn tools(dir: &Path) -> Result<Vec<String>, Error> {
     let (git, deadline) = (Path::new("git"), Instant::now() + TIMEOUT);
-    let mut commands = Vec::new();
+    let (mut commands, mut stops) = (Vec::new(), BTreeSet::new());
     for table in ["tests", "smoke"] {
         if table == "tests" || declares(git, dir, table, deadline)? {
             let tests = commands_in(git, dir, table, deadline)?.tests;
+            let (suites, not_run) = tests.suites_here();
+            if tests.commands.is_empty() && suites.is_empty() {
+                stops.insert(none_here(table, &json!(not_run)));
+            }
+            commands.extend(suites);
             commands.extend(tests.commands.into_iter().chain(tests.changed));
         }
     }
     let missing = commands.iter().filter_map(|c| lacks(dir, c));
-    let missing: BTreeSet<_> = missing.collect();
-    Ok(missing.into_iter().collect())
+    stops.extend(missing);
+    Ok(stops.into_iter().collect())
 }
 
 fn lacks(dir: &Path, argv: &[String]) -> Option<String> {

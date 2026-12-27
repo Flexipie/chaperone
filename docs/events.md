@@ -234,11 +234,12 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `check`, `head_sha` | all | The check's name, the commit it is about |
 | `outcome` | all | `ran` or `skipped` |
 | `redactions`, `said` | all | Set by the write: secrets redacted; the owner's words |
-| `reason` | skipped | claim: `nothing_runs`, `attempt_failed`, `small_change`. `plan_check`: a session's `measure`, `investigation`, `docs`, `tests`. `size_waiver`: `overturned`. `tidy`, `explain`: `no_answer`. daisy: `failed`, `cancelled`, or the `--none` line |
+| `reason` | skipped | claim: `nothing_runs`, `attempt_failed`, `small_change`. `plan_check`: a session's `measure`, `investigation`, `docs`, `tests`. `size_waiver`: `overturned`. `tidy`, `explain`: `no_answer`. `tests`, `smoke`, `fits`: `machine` (this one can run none of it; no `result`). daisy: `failed`, `cancelled`, or the `--none` line |
 | `tree` | harness | The commit's tree; can be empty on a failed `explain` |
+| `machine` | harness, claim with `run` | `{name, system}` it ran on: the name in `machines.toml` (`local` without one), `linux` or `macos`. None on a pass read from CI and on events from before #726 |
 | `elapsed_ms` | harness | From the start of the run to the write |
 | `checkout_ms` | `tests`, `smoke`, `fits`, `review`, `tidy` | Of that, the fresh checkout; not on a carried review |
-| `profile` | `diff`, `tests`, `smoke`, `fits`, `review`, `merge_verdict`, `plan` | The base profile's sha256 (plus `diff`'s measures and stack base, or a `changed` run's merge base, or `fits`' `base`); on the last three the pipeline's hash (`review` folds in the required lenses) |
+| `profile` | `diff`, `tests`, `smoke`, `fits`, `review`, `merge_verdict`, `plan` | The base profile's sha256 (plus `diff`'s measures and stack base, a `changed` run's merge base, `fits`' `base`, or a digest of `not_run`); on the last three the pipeline's hash (`review` folds in the required lenses) |
 | `profile_base` | `diff`, `tests`, `smoke`, `fits` | `{ref, commit}` the profile was read at |
 | `evidence_ref` | `diff`, `tests`, `smoke`, `fits` | The file list, a JSON object per line; or the git status, then each command's output |
 | `base` | `diff`, `review`, `explain`, `fits` | `diff`: the ref measured against, else `base_sha`; `fits`: the base's commit on GitHub, merged with `head_sha`; the others: the merge base |
@@ -257,6 +258,8 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `required_reviews`, `deploy_order` | `diff` | The `[[review.required]]` names and `[[deploy]]` orders the change calls for |
 | `result` | `tests`, `smoke`, `cases`, `fits` | `pass` or `fail`; on `cases`, `fail` when sent back; on `fits` also `conflict`, with no command run. A `fits` result stands for its `head_sha` and `base` (a `fail` until `--again`), unless its last command's `exit` is null |
 | `commands` | `tests`, `smoke`, `fits` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
+| `suites` | `tests`, `smoke`, `fits` | The names of the suites that ran or began to; absent when none did. A failed `tests` or `smoke` with one stands on its commit until a run that can run it, whatever a run without it says |
+| `not_run` | `tests`, `smoke`, `fits` | `{name, why}` of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
 | `timed_out`, `output_truncated` | `tests`, `smoke`, `fits` | Past `timeout_secs`; some output was not kept |
 | `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke`, `fits` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |
 | `scope`, `changed_base` | `tests` | `full`, or `changed` with the merge base given to `[tests] changed` |
