@@ -5308,7 +5308,7 @@ fn tail_lane_on(rules: &str) -> Lane {
         r#"echo "$*" >> {at}/gh.log
 case "$1 $2" in
 "pr create") cat > /dev/null; [ ! -e {at}/during ] || sh {at}/during; echo https://github.com/o/r/pull/7;;
-"api graphql") cat {at}/pr.json;;
+"api graphql") cat {at}/pr.json; [ ! -e {at}/once ] || rm {at}/pr.json;;
 "api repos/o/r/pulls/7") cat > /dev/null; [ ! -e {at}/nopatch ] || exit 1;;
 "run view") [ ! -e {at}/log ] || exec cat {at}/log
   printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
@@ -5532,8 +5532,20 @@ fn queue_run_hands_off_a_merge_of_the_base_on_green_ci() {
     assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
     lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
     assert_eq!(lane.queue_run(), "waits");
+    lane.github(&[("test", "SKIPPED")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told();
+    assert!(told[0].contains("its job test did not run"), "{told:?}");
+    lane.hands_off();
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
-    assert_eq!(lane.queue_run(), "handed off");
+    std::fs::write(lane.dir.path().join("bin/once"), "").unwrap();
+    let did = lane.queue_run();
+    assert_eq!(
+        did,
+        "handed off",
+        "GitHub answers one read: {:?}",
+        lane.told()
+    );
     assert_eq!(newest(&lane, "tests")["ci"]["pr"], "o/r#7");
 }
 
@@ -5579,10 +5591,24 @@ fn any_other_merge_runs_the_tests_here() {
         out["payload"].clone()
     };
     const WORKFLOW: &str = ".github/workflows/ci.yml";
+    const NEXTEST: &str = ".config/nextest.toml";
+    const NAMED: &str = "tools/ci/filter";
+    let blank = claimed_on(clean(), &format!("{CI}config = [\" \"]\n"));
+    blank.commit();
+    let (code, err) = blank.run("lane", &["check", "run", "diff", "--work", "1"]);
+    let why = err["message"].as_str().unwrap_or_default();
+    assert!(
+        code == 1 && why.contains("[ci] config has a blank"),
+        "{err}"
+    );
     for case in [
         "clean",
         "the base's workflow",
         "the lane's workflow",
+        "the base's test config",
+        "the lane's test config",
+        "the base's named path",
+        "the lane's named path",
         "no pass",
         "untested commit",
         "edited",
@@ -5590,14 +5616,19 @@ fn any_other_merge_runs_the_tests_here() {
         "octopus",
         "another branch",
     ] {
-        let lane = claimed_on(clean(), CI);
+        let lane = claimed_on(clean(), &format!("{CI}config = [\"tools/ci/**\"]\n"));
         lane.plan("1. do it\n");
         git(&lane.wt, &["checkout", "-qb", "topic"], &[]);
         git(&lane.wt, &["add", "."], &[("topic.rs", b"TOPIC\n")]);
         git(&lane.wt, &["commit", "-qm", "topic"], &[]);
         git(&lane.wt, &["checkout", "-q", "feat"], &[]);
-        if case == "the lane's workflow" {
-            git(&lane.wt, &["add", "."], &[(WORKFLOW, b"LANE\n")]);
+        let config = match case.split_once("'s ") {
+            Some((_, "workflow")) => WORKFLOW,
+            Some((_, "test config")) => NEXTEST,
+            _ => NAMED,
+        };
+        if case.starts_with("the lane's") {
+            git(&lane.wt, &["add", "."], &[(config, b"LANE\n")]);
         }
         lane.commit();
         if case != "no pass" {
@@ -5617,8 +5648,8 @@ fn any_other_merge_runs_the_tests_here() {
             merge.arg("-C").arg(&lane.wt).args(["merge", "main"]);
             assert!(!merge.output().unwrap().status.success());
             commit_lib(&lane, "a\nMAIN\nb\n");
-        } else if case == "the base's workflow" {
-            merge_main(&lane, WORKFLOW);
+        } else if case.starts_with("the base's") {
+            merge_main(&lane, config);
         } else {
             merge_main(&lane, "main.rs");
         }
@@ -5635,7 +5666,8 @@ fn any_other_merge_runs_the_tests_here() {
             git(&lane.wt, &["commit", "-qa", "--amend", "-m", "merge"], fix);
         }
         let left = match case {
-            "clean" | "the base's workflow" => json!({"from": before, "jobs": ["test"]}),
+            "clean" => json!({"from": before, "jobs": ["test"]}),
+            _ if case.starts_with("the base's") => json!({"from": before, "jobs": ["test"]}),
             _ => Value::Null,
         };
         assert_eq!(check(&lane, "diff")["tests_left_to_ci"], left, "{case}");

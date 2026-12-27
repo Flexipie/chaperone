@@ -204,7 +204,7 @@ pub fn run(
             let raw = read_json(file)?;
             let input: HandoffInput = serde_json::from_str(&raw)
                 .map_err(|e| Refusal::InvalidInput(format!("handoff JSON: {e}")))?;
-            hand_off(ledger, db, id, input, dry(dry_run), &actor.resolve())
+            hand_off(ledger, db, id, input, None, dry(dry_run), &actor.resolve())
         }
         WorkCmd::Words {
             id,
@@ -399,6 +399,7 @@ pub(crate) fn hand_off(
     db: &Path,
     id: i64,
     mut input: HandoffInput,
+    read: Option<&Value>,
     dry_run: bool,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
@@ -428,7 +429,7 @@ pub(crate) fn hand_off(
         && let Some(at) = head.as_ref().or(input.commit.as_ref())
     {
         let pr = input.pull_request.as_deref();
-        tail::tests_by_ci(ledger, id, pr, (at, done), actor)?;
+        tail::tests_by_ci(ledger, id, (pr, read), (at, done), actor)?;
     }
     let written = ledger.work_handoff(actor, id, &input, head.as_deref(), None, dry_run)??;
     let mut out = value(written)?;

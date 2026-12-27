@@ -284,7 +284,8 @@ fn one_lane(
                 next_action: Some(format!("needs you: review and merge {pr}{note}")),
                 ..HandoffInput::default()
             };
-            match hand_off(ledger, db, id, input, false, &holder) {
+            let read = read.get(pr).and_then(|read| read.as_ref().ok());
+            match hand_off(ledger, db, id, input, read, false, &holder) {
                 Ok(_) => return Ok(("handed off", format!("CI is green on {}", wait.head))),
                 Err(CliError::Refused(r)) => format!("the ready handoff was refused: {r}"),
                 Err(e) => return Err(e),
@@ -312,11 +313,11 @@ fn one_lane(
 }
 
 /// Records the pass of the tests left to CI on `head` (#653); refuses while CI is not
-/// known to be green there.
+/// known to be green there. `read` is the PR as the caller read it; without it, it is read here.
 pub fn tests_by_ci(
     ledger: &Ledger,
     work: i64,
-    pr: Option<&str>,
+    (pr, read): (Option<&str>, Option<&Value>),
     (head, done): (&str, bool),
     actor: &Actor,
 ) -> Result<(), CliError> {
@@ -342,8 +343,11 @@ pub fn tests_by_ci(
     let named = pr.map(|pr| pr_of(pr).unwrap_or_else(|| pr.into()));
     let pr = item.pr_ref.or(named);
     let pr = pr.ok_or_else(|| not_ready("open the PR first".into()))?;
-    let read = pulls(std::slice::from_ref(&pr), FIELDS, 0).remove(&pr);
-    let read = read.unwrap_or_else(|| Err("its PR was not read".into()));
+    let read = match read {
+        Some(read) => Ok(read.clone()),
+        None => (pulls(std::slice::from_ref(&pr), FIELDS, 0).remove(&pr))
+            .unwrap_or_else(|| Err("its PR was not read".into())),
+    };
     match judge(&read.map_err(not_ready)?, head, NO_CI_MINS, &names) {
         Ci::Green(_) => {}
         Ci::Waits(why) | Ci::Red(why, _) => return Err(not_ready(why)),
