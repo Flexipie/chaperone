@@ -1398,7 +1398,7 @@ pub enum CheckCmd {
     /// size cap of one whose change only makes sense whole. There the lane writes its own
     /// size reason (no --lines), which the owner can overturn. rounds, review,
     /// second-review, and --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept
-    /// (--lines) a size the lane gave its reason for, at any risk tier
+    /// (--lines) a size the lane gave its reason for, at any risk tier; with full send on, any of both
     Waive {
         kind: WaiveKind,
         #[arg(long)]
@@ -1675,7 +1675,7 @@ pub struct WaiveArgs {
     /// Who you act as. A review's risk from lean7 on needs `owner` or
     /// `orchestrator` here; on a high-risk lane any session but the lane's own
     /// needs `owner`, as an `owner:` finding does on any lane, and --agent orchestrator is refused with it too,
-    /// but on a `cut:` finding of a lane that gave its own size reason
+    /// but on a `cut:` finding of a lane that gave its own size reason, or with full send on
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub by: Option<String>,
 }
@@ -1850,7 +1850,7 @@ pub enum QueueCmd {
     /// Let the repo's orchestrator merge one queued issue or open lane at any risk
     ///
     /// Let the repo's orchestrator merge one queued issue or open lane at any risk, without your
-    /// yes for each commit. Set on a queued issue, it holds for the lane that starts from it.
+    /// yes for each commit, answer its questions and waive its risks, size and rechecks. Set on a queued issue, it holds for the lane that starts from it.
     /// The verdict, the CI checks, a second review and people's threads hold a merge as before,
     /// and a repo whose `[risk] orchestrator` is "none" stays yours to merge. It ends when the
     /// lane is merged, done or cancelled. `on` is the owner's: an agent's session needs --said or

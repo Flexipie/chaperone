@@ -3368,3 +3368,41 @@ fn a_lane_passed_to_the_owner_is_to_judge_again_once_full_send_is_on() {
     s.ok("owner", &["queue", "full-send", "off", "1"]);
     assert_eq!(s.ready_id(1), None, "the owner's again, as decided");
 }
+
+/// (cases one-way, command-question, paused, off-again)
+#[test]
+fn a_lanes_questions_are_the_orchestrators_while_full_send_is_on() {
+    let s = Setup::new(1);
+    s.on();
+    let risk = s.ask("1", "owner", "verdict_no");
+    let one_way = s.ask("1", "owner", "one_way");
+    let ask = ["ask", "--work=1", "--to=owner", "--reason=question.size"];
+    let rest = ["Four?", "--recommend=yes", "--blocks=all"];
+    let command = ["--", "queue", "limit", "4"];
+    let command = s.ok("lane", &[&ask[..], &rest, &command].concat())["event_id"].to_string();
+    let judged = |id: &str| s.judge().contains(&format!("question:{id}"));
+    let answer = |id: &str| s.refused(&s.holder(), &["answer", id, "Yes.", "--why", "w"]);
+    assert!(!judged(&risk));
+    assert!(answer(&risk).contains("the owner's to answer"));
+
+    s.ok("owner", &["queue", "full-send", "on", "1"]);
+    assert!(judged(&risk));
+    s.ok("owner", &PAUSE);
+    assert!(!judged(&risk));
+    s.ok("owner", &RESUME);
+    for theirs in [&one_way, &command] {
+        assert!(!judged(theirs));
+        assert!(answer(theirs).contains("the owner's to answer"));
+    }
+    let bare = s.refused(&s.holder(), &["answer", &risk, "It may stay."]);
+    assert!(bare.contains("--why"), "{bare}");
+    let args = ["answer", &risk, "It may stay.", "--why", "rare"];
+    let choice = s.ok(&s.holder(), &args)["event_id"].take();
+
+    s.ok("owner", &["queue", "full-send", "off", "1"]);
+    let next = s.ask("1", "owner", "recorded_decision");
+    assert!(answer(&next).contains("the owner's to answer"));
+    let inbox = s.ok("owner", &["inbox", "--json"]);
+    let chosen = rows(&inbox, "choice");
+    assert_eq!((chosen.len(), &chosen[0]["id"]), (1, &choice));
+}

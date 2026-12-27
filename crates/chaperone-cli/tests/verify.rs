@@ -7392,15 +7392,28 @@ fn a_granted_recheck_counts_for_the_high_risk_review() {
         fix(n, "open");
         assert_eq!(lane.prompts(RECHECK).len(), n);
     }
-    let out = fix(4, "fixed");
-    assert!(
-        out["stopped"]["why"]
-            .to_string()
-            .contains("no recheck is left"),
-        "{out}"
-    );
+    let none_left = |out: &Value| {
+        let why = out["stopped"]["why"].to_string();
+        assert!(why.contains("no recheck is left"), "{why}");
+        why
+    };
+    let why = none_left(&fix(4, "open"));
+    assert!(why.contains("--to owner"), "{why}");
     assert_eq!(lane.prompts(RECHECK).len(), 3);
     let (code, out) = lane.run("owner", &grant);
+    assert_eq!(code, 0, "{out}");
+    lane.verify();
+    assert_eq!(lane.prompts(RECHECK).len(), 4);
+
+    none_left(&fix(5, "fixed"));
+    let (_, err) = lane.run("orchestrator", &grant);
+    assert!(err.to_string().contains("another is the owner's"), "{err}");
+    let on = ["queue", "full-send", "on", "1"];
+    assert_eq!(lane.run("owner", &on).0, 0);
+    let why = none_left(&lane.verify());
+    let asks = why.contains("--to orchestrator") && !why.contains("finding waive");
+    assert!(asks, "{why}");
+    let (code, out) = lane.run("orchestrator", &grant);
     assert_eq!(code, 0, "{out}");
     assert_eq!(lane.verify()["stopped"], Value::Null);
     assert_eq!(lane.high("x")["status"], "fixed");

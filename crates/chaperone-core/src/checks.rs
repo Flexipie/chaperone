@@ -17,6 +17,7 @@ use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
     Refusal, canonical_at, exists, has_held, redact_payload,
 };
+use crate::orchestrators::CHOICE;
 use crate::pipeline::{Fact, Pipeline, canonical_string};
 use crate::questions::{ASKED, CLOSED, chat_answer, unanswerable};
 use crate::review;
@@ -536,6 +537,9 @@ impl Ledger {
         if let Some(to) = to {
             payload.rest.insert(field.into(), json!(to));
         }
+        if let Some(on) = full_send::lets(self.conn(), actor, work)? {
+            payload.rest.insert("full_send".into(), json!(on));
+        }
         self.session_check(actor, work, payload, false)
     }
 
@@ -698,7 +702,11 @@ impl Ledger {
         )?;
         let canonical =
             canonical_string(&json!({"work": work, "payload": stored, "after": latest}));
-        let key = format!("check:{:x}", Sha256::digest(canonical));
+        let of = match payload.rest.contains_key("full_send") {
+            true => CHOICE,
+            false => "",
+        };
+        let key = format!("{of}check:{:x}", Sha256::digest(canonical));
         self.finish_check(actor, &key, work, payload, dry_run)
     }
 
@@ -1735,10 +1743,24 @@ impl Ledger {
         if let Some((field, value)) = extra {
             payload.rest.insert(field.into(), value.clone());
         }
+        let raised_on = self.finding_lane(input.check_event_id, &input.finding_key)?;
+        let sent = match raised_on.filter(|_| input.status == "waived") {
+            Some(work) => full_send::lets(self.conn(), actor, work)?,
+            None => None,
+        };
+        // A retry is refused as waived already, so the time only tells one waiver from the next.
+        let key = match &sent {
+            Some(on) => {
+                payload.rest.insert("full_send".into(), json!(on));
+                let (event, finding) = (input.check_event_id, &input.finding_key);
+                Some(format!("{CHOICE}finding:{event}:{finding}:{}", self.now()?))
+            }
+            None => None,
+        };
         let mut lane = None;
         let (applied, _) = self.apply_planned(
             actor,
-            None,
+            key.as_deref(),
             None,
             dry_run,
             |conn, _| {

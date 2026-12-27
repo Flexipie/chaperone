@@ -551,3 +551,49 @@ fn the_owners_words_dispute_and_countersign() {
     to("b", "disputed").unwrap();
     to("a", "waived").unwrap();
 }
+
+/// (case answered-then-waives)
+#[test]
+fn full_send_lets_only_the_orchestrator_waive_after_another_event_on_the_lane() {
+    let (_dir, path, ledger) = common::ledger();
+    let (lane, check) = review(&ledger, &["blocker:a", "blocker:b"]);
+    let named = |agent: &str| Actor {
+        agent: Some(agent.into()),
+        session: Some(agent.into()),
+    };
+    let waive = |agent: &str, key: &str| {
+        let input = FindingMove {
+            check_event_id: check,
+            finding_key: key.into(),
+            status: "waived".into(),
+            reason: Some("rare".into()),
+            waiver_kind: Some("accepted".into()),
+            ..FindingMove::default()
+        };
+        ledger.finding_update(&named(agent), &input, false).unwrap()
+    };
+    let switch = |on: bool| {
+        let id = lane.to_string();
+        let switched = ledger.full_send_switch(&named("owner"), &id, on, false);
+        switched.unwrap().unwrap().event_id
+    };
+    for agent in ["orchestrator", "other"] {
+        let size = ledger.limit_waive(&named(agent), lane, "abc1234", SIZE_WAIVER, Some(900), "r");
+        size.unwrap().unwrap();
+    }
+    let refused = |agent: &str, key: &str| {
+        let why = waive(agent, key).unwrap_err().to_string();
+        assert!(why.contains("countersigned"), "{why}");
+    };
+    refused("orchestrator", "a");
+    let on = switch(true);
+    refused("other", "a");
+    let waived = waive("orchestrator", "a").unwrap();
+    assert_eq!(waived.payload.rest["full_send"]["event"], on);
+    switch(false);
+    refused("orchestrator", "b");
+    let listed = ledger.choices(None, 9).unwrap();
+    let listed: Vec<_> = listed.iter().map(|c| (c.id, c.why.as_str())).collect();
+    assert_eq!(listed, [(waived.event_id, "rare")]);
+    common::assert_consistent(&path);
+}

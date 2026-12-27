@@ -2066,7 +2066,7 @@ fn full_send_does_not_open_a_repo_that_leaves_every_merge_to_the_owner() {
     let (ok, on) = lane.shell(false, &[], &ON);
     let note = on["note"].as_str().unwrap_or_default();
     assert!(
-        ok && note.contains("leaves every merge to the owner"),
+        ok && note.contains("leaves every merge to the owner") && note.contains("theirs to waive"),
         "{on}"
     );
     lane.shell_refused(
@@ -2100,6 +2100,101 @@ fn full_send_turned_off_while_ci_is_read_stops_the_merge() {
     common::program(&gh, off + &was);
     lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "lane 1 is high risk");
     assert_eq!(lane.count("kind = 'full_send.switched'"), 2);
+}
+
+/// (cases waive-high, owner-finding, none-tier, overrule-waiver, not-orchestrator)
+#[test]
+fn full_send_lets_the_orchestrator_waive_a_risk_at_high_and_the_owner_take_it_back() {
+    let lane = Risky::new();
+    let found = |key: &str, title: &str| json!({"finding_key": key, "severity": "risk", "title": title, "body": "b"});
+    lane.harness(
+        json!({"check": "review", "outcome": "ran", "head_sha": lane.head,
+        "complete": true, "findings": [found("a", "slow"), found("b", "owner: drops a table")]}),
+    );
+    let review = "SELECT max(id) FROM events WHERE payload_json->>'$.check' = 'review'";
+    let db = rusqlite::Connection::open(lane.dir.path().join("ledger.db")).unwrap();
+    let event: i64 = db.query_row(review, [], |r| r.get(0)).unwrap();
+    let event = event.to_string();
+    let waive = |key: &'static str| {
+        let args = ["finding", "waive", &event, key, "--kind", "accepted"];
+        let more = ["--reason", "rare", "--by", "orchestrator"];
+        [&args[..], &more]
+            .concat()
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let refused = |who: &str, key: &'static str, why: &str| {
+        let args = waive(key);
+        lane.refused(
+            who,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            why,
+        );
+    };
+    lane.diff(&lane.head, "high", "none");
+    assert!(lane.run("owner", &ON).0);
+    refused("orchestrator", "a", "leaves every merge to the owner");
+    assert!(lane.run("owner", &OFF).0);
+    lane.diff(&lane.head, "high", "medium");
+    refused("orchestrator", "a", "lane 1 is high risk");
+    assert!(lane.run("owner", &ON).0);
+    refused("orchestrator", "b", "is an `owner:` one");
+    refused("other", "a", "lane 1 is high risk");
+    let args = waive("a");
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (ok, waived) = lane.run("orchestrator", &args);
+    assert!(
+        ok && waived["payload"]["full_send"]["by"] == "owner",
+        "{waived}"
+    );
+
+    let id = waived["event_id"].to_string();
+    let (_, inbox) = lane.shell(false, &[], &["inbox", "--json"]);
+    let mut rows = inbox["items"].as_array().unwrap().iter();
+    let row = rows.find(|r| r["group"] == "choice").unwrap();
+    let listed = [&row["choice"], &row["why"], &row["state"]];
+    assert_eq!(listed, ["waived the finding: slow", "rare", "chosen"]);
+    assert_eq!(row["id"].to_string(), id);
+    let overrule = ["overrule", &id, "Fix it."];
+    for _ in 0..2 {
+        let (ok, out) = lane.run("owner", &overrule);
+        assert!(ok, "{out}");
+        let back = "kind = 'finding.updated' AND payload_json->>'$.status' = 'verified'
+             AND payload_json->>'$.reason' = 'Fix it.'";
+        assert_eq!(lane.count(back), 1);
+    }
+    assert!(lane.run("owner", &OFF).0);
+    refused("orchestrator", "a", "lane 1 is high risk");
+}
+
+/// (cases not-opened, none-tier, overrule-waiver)
+#[test]
+fn full_send_opens_the_size_and_no_other_limit() {
+    let lane = Risky::new();
+    common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean7");
+    let waive = |rest: &[&'static str]| {
+        let ends = ["--work", "1", "--reason", "r"];
+        [&["check", "waive"], rest, &ends].concat()
+    };
+    let size = waive(&["size", "--lines", "900"]);
+    lane.diff(&lane.head, "high", "none");
+    lane.refused("orchestrator", &size, "leaves every merge to the owner");
+    assert!(lane.run("owner", &ON).0);
+    for closed in [&["rounds", "--rounds", "4"][..], &["review"]] {
+        let why = "leaves every merge to the owner";
+        lane.refused("orchestrator", &waive(closed), why);
+    }
+    let second = waive(&["second-review"]);
+    lane.refused("orchestrator", &second, "is the owner's");
+    let (ok, granted) = lane.run("orchestrator", &size);
+    assert!(ok, "{granted}");
+    let id = granted["event_id"].to_string();
+    let (ok, out) = lane.run("owner", &["overrule", &id, "Cut it."]);
+    assert!(ok, "{out}");
+    let back = "payload_json->>'$.check' = 'size_waiver'
+         AND payload_json->>'$.reason' = 'overturned'";
+    assert_eq!(lane.count(back), 1);
 }
 
 /// What stands in for a compiler: `lib.rs` of the lane does not build once `api2` is in.

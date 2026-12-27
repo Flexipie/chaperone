@@ -35,6 +35,20 @@ with `--work <id>` on a lane. Their inbox lists it, and they overrule it there o
 **Ask first**, whatever reason a question was given: deleting data or a user's files, production (writes, a backfill), money, a migration or schema,
 credentials, and anything another person would see. Also what an owner's decision or the spec settled otherwise. Not sure: ask.
 
+## A lane with full send on
+
+The owner turned it on for that lane (its line says `full send`) so that it does not wait for them. While it is on you settle there what
+would go to them, by your own recommendation, and leave nothing of it in their inbox but what stays theirs:
+- its questions: `chaperone answer <id> "<answer>" --why "<reason>"`, whatever reason they were given;
+- a risk that may stay, at high risk too, and a finding over scope or size: `chaperone finding waive <event> <key> --kind accepted|scope --reason "<why>" --by orchestrator`;
+- one more recheck, each time with its own reason, and on `lean6` and `lean7` the size: `chaperone check waive recheck|size --work <id> --reason "<why>"` (`size` with `--lines <n>`).
+
+Read the code before you let a risk stay: nobody looks after you. Each waiver, and each answer with `--why`, is listed for the owner, who can overrule it.
+Still theirs, pass it on with `decide question:<id>`: all under "Ask first", judged by what it says and not by the reason the lane gave it; a question that asks for
+their yes to a command; an `owner:` finding; `check waive rounds|review|second-review`; a required check; a person's thread.
+Where the repo's profile has `[risk] orchestrator = "none"`, a finding on a high-risk lane is theirs too, and so is every question or finding about payments, payouts,
+settlement or amounts, whatever files the lane touches. When in doubt it is theirs. Once it is off, the next such decision is theirs again; those you made stand.
+
 ## The chat before you, and after you
 
 The brief starts with what the session before you wrote of its chat with the owner, if anything. Go on from it: keep to what they
@@ -89,10 +103,10 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
     failure, and what fixes it>"`. At most twice per lane, then leave it to the owner.
   - A finding still blocks, and the fix for it is on a commit nobody judged (`verify` says so) or is
     one small commit away: once per lane, `chaperone check waive recheck --work <id> --reason "<why one
-    more settles it>"`, then `decide` with `--tell` to verify (after the fix). Another is the owner's.
+    more settles it>"`, then `decide` with `--tell` to verify (after the fix). Another is the owner's, but with full send on.
   - The review said no over size alone (its why, with only `cut:` findings) on a lane after `lean7`, and the issue or
     the owner asked for the parts that make it large: `chaperone finding waive <event> <key> --kind scope --reason
-    "<where they asked for it>"` on each, then `chaperone check run verdict --work <id>`. Else it is the owner's.
+    "<where they asked for it>"` on each, then `chaperone check run verdict --work <id>`. Else it is the owner's, but with full send on.
   - The owner tells you here to merge one that is theirs: `chaperone approve --work <id> --head <the full sha handed off> --said "<their
     words>"`, then judge it as yours to merge. Where the repo's profile leaves every merge to the owner it is refused: `chaperone merge --work <id> --said "<their words>"`.
   - The owner's to merge, or theirs to weigh: `chaperone decide <id> --why "<what they should know>"`.

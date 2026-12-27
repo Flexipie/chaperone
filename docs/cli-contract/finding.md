@@ -7,7 +7,8 @@ other word.
 
 `finding dispute`: write, `--dry-run`.
 
-`finding waive`: write, `--dry-run`.
+`finding waive`: write, `--dry-run`. On a high-risk lane the owner's, and the orchestrator's while full send is on, but not where
+`[risk] orchestrator` is `none`. An `owner:` finding is always the owner's.
 
 `finding answer`: write, `--dry-run`.
 

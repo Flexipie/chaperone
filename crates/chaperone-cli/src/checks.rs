@@ -226,12 +226,13 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             }
             let head = lane_head(&item)?;
             let (actor, by) = (actor.resolve(), by.resolve());
+            let sent = ledger.full_send_lets(&actor, work)?;
             let refused = match kind {
                 WaiveKind::Recheck => {
                     let plan = review::plan(lane_pipeline(&item)?).map_err(refuse)?;
-                    ledger.recheck_refusal(work, &plan, orchestrates(&actor, by))?
+                    ledger.recheck_refusal(work, &plan, orchestrates(&actor, by) && !sent)?
                 }
-                WaiveKind::Size if ledger.size_reason(work)? => None,
+                WaiveKind::Size if sent || ledger.size_reason(work)? => None,
                 _ => ledger.risk_refusal(&actor, by, work, &head, "waives its checks")?,
             };
             if let Some(why) = refused {
@@ -1115,7 +1116,8 @@ fn risks_left(
         ));
     }
     let one_way = left.iter().any(|f| f.title.starts_with("owner:"));
-    let owners = one_way || ledger.risk(work, head)?.tier == Tier::High;
+    let risk = ledger.risk(work, head)?;
+    let owners = one_way || risk.tier == Tier::High && !ledger.waives_high(work, &risk)?;
     let (who, act) = match owners {
         true => (
             "owner",

@@ -74,14 +74,25 @@ pub struct Before {
     pub typed_after: bool,
 }
 
-/// What an orchestrator chose for the owner: an answer with its `why`, or a decision with its `what`.
+/// How the key of each event [`Ledger::choices`] lists starts.
+pub(crate) const CHOICE: &str = "attention:choice:";
+
+/// What an orchestrator chose for the owner: an answer with its `why`, or a waiver while full send
+/// was on.
 #[derive(Clone, Debug, Serialize)]
 pub struct Choice {
     pub id: i64,
     pub repo: String,
     pub work_id: i64,
     pub key: Option<String>,
-    pub question: i64,
+    /// None for a waiver.
+    pub question: Option<i64>,
+    /// The waived finding: the check that raised it, and its key.
+    #[serde(skip)]
+    pub finding: Option<(i64, String)>,
+    /// The waived check.
+    #[serde(skip)]
+    pub check: Option<String>,
     pub choice: String,
     pub why: String,
     pub chosen_at: String,
@@ -522,15 +533,24 @@ impl Ledger {
         limit: usize,
     ) -> Result<Vec<Choice>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
-            "SELECT id, repo, work, key, question, choice, why, at, instead, overruled_at FROM (
+            "SELECT id, repo, work, key, question, choice, why, at, instead, overruled_at,
+               check_event, finding, waived FROM (
                SELECT a.id, coalesce({LANE_REPO}, '') AS repo, lanes.id AS work, source_id AS key,
                  json_extract(a.payload_json, '$.answers') AS question,
-                 json_extract(a.payload_json, '$.note') AS choice,
-                 json_extract(a.payload_json, '$.why') AS why, a.at,
+                 json_extract(a.payload_json, '$.check_event_id') AS check_event,
+                 json_extract(a.payload_json, '$.finding_key') AS finding,
+                 json_extract(a.payload_json, '$.check') AS waived,
+                 CASE a.kind WHEN 'finding.updated' THEN 'waived the finding: ' || f.title
+                   WHEN 'check.finished' THEN 'granted a ' || replace(json_extract(a.payload_json, '$.check'), '_', ' ')
+                   ELSE json_extract(a.payload_json, '$.note') END AS choice,
+                 coalesce(json_extract(a.payload_json, '$.why'), json_extract(a.payload_json, '$.reason'),
+                   json_extract(a.payload_json, '$.note')) AS why, a.at,
                  json_extract(o.payload_json, '$.note') AS instead, o.at AS overruled_at,
                  row_number() OVER (PARTITION BY lower(coalesce({LANE_REPO}, ''))
                    ORDER BY o.id IS NOT NULL, a.id DESC) AS place
                FROM events a JOIN lanes ON lanes.id = a.lane_id
+               LEFT JOIN findings f ON f.check_event_id = json_extract(a.payload_json, '$.check_event_id')
+                 AND f.finding_key = json_extract(a.payload_json, '$.finding_key')
                LEFT JOIN events o ON o.idempotency_key >= 'overruled:' || a.id || ':'
                  AND o.idempotency_key < 'overruled:' || a.id || ';'
                WHERE a.idempotency_key >= 'attention:choice:'
@@ -545,6 +565,8 @@ impl Ledger {
                 work_id: r.get(2)?,
                 key: r.get(3)?,
                 question: r.get(4)?,
+                finding: Option::zip(r.get(10)?, r.get(11)?),
+                check: r.get(12)?,
                 choice: r.get(5)?,
                 why: r.get(6)?,
                 chosen_at: r.get(7)?,

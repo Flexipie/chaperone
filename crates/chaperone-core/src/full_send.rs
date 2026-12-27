@@ -1,4 +1,5 @@
-//! Full send (#791): while it is on, a repo's orchestrator merges the lane at any risk tier.
+//! Full send (#791, #792): while it is on, a repo's orchestrator merges the lane at any risk tier,
+//! answers its questions and grants its waivers.
 
 use rusqlite::{Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,7 @@ use serde_json::json;
 use crate::checks::{Recorded, recorded};
 use crate::ledger::{Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal};
 use crate::queue::{LANE_REPO, MERGED};
+use crate::risk::orchestrates;
 use crate::spec::slice::KEY_LANES;
 use crate::work::OWNER_UI;
 
@@ -77,16 +79,34 @@ pub(crate) fn of_claim(
     Ok(Some(of_item(conn, &key, &added_at)?.map(|on| on.event)))
 }
 
-pub(crate) fn of_lane(conn: &Connection, work: i64) -> Result<Option<FullSend>, LedgerError> {
-    let sql = format!(
+/// The switch of the lane whose id is the SQL expression `lane`; no row while it is off.
+pub(crate) fn lane_switch(lane: &str) -> String {
+    format!(
         "SELECT s.id, coalesce(s.actor_agent, ''), s.at FROM events e JOIN lanes l ON l.id = e.lane_id
            JOIN events s ON s.id = coalesce(e.payload_json->>'$.full_send', e.id)
          WHERE {ON} AND l.status NOT IN ('done', 'cancelled') AND e.id =
-           (SELECT max(id) FROM events WHERE lane_id = ?1
+           (SELECT max(id) FROM events WHERE lane_id = {lane}
              AND (kind IN ('full_send.switched', 'lane.reopened', 'pr.merged')
                OR kind = 'lane.claimed' AND json_type(payload_json, '$.full_send') IS NOT NULL))"
-    );
-    Ok(conn.query_row(&sql, [work], read).optional()?)
+    )
+}
+
+pub(crate) fn of_lane(conn: &Connection, work: i64) -> Result<Option<FullSend>, LedgerError> {
+    Ok(conn
+        .query_row(&lane_switch("?1"), [work], read)
+        .optional()?)
+}
+
+/// The switch, when `actor` is the orchestrator it lets decide on lane `work`.
+pub(crate) fn lets(
+    conn: &Connection,
+    actor: &Actor,
+    work: i64,
+) -> Result<Option<FullSend>, LedgerError> {
+    match orchestrates(actor, None) {
+        true => of_lane(conn, work),
+        false => Ok(None),
+    }
 }
 
 fn target(conn: &Connection, name: &str) -> Checked<Target> {
@@ -145,6 +165,11 @@ fn target(conn: &Connection, name: &str) -> Checked<Target> {
 impl Ledger {
     pub fn full_send(&self, work: i64) -> Result<Option<FullSend>, LedgerError> {
         of_lane(self.conn(), work)
+    }
+
+    /// Whether full send lets `actor` waive what is the owner's on lane `work`.
+    pub fn full_send_lets(&self, actor: &Actor, work: i64) -> Result<bool, LedgerError> {
+        Ok(lets(self.conn(), actor, work)?.is_some())
     }
 
     /// What `name`, a key or a work id, names now.

@@ -9,13 +9,15 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use chaperone_core::checks::{AskInput, AttentionInput, NOTE_CHARS};
+use chaperone_core::checks::{
+    AskInput, AttentionInput, FindingMove, LaneFinding, NOTE_CHARS, SIZE_WAIVER,
+};
 use chaperone_core::child;
 use chaperone_core::extra;
 use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal, lock_orchestrators};
 use chaperone_core::merge::{prompt_agent, runs_agent, short};
-use chaperone_core::orchestrators::{Before, Orchestrator, Order, is_off};
+use chaperone_core::orchestrators::{Before, Choice, Orchestrator, Order, is_off};
 use chaperone_core::overlap;
 use chaperone_core::pipeline;
 use chaperone_core::queue::{Elsewhere, Level, Mark, QueueItem, refused_plan};
@@ -1553,6 +1555,38 @@ fn tell_lane(
     }
 }
 
+/// A recheck stays granted: it may have run.
+fn take_back(
+    ledger: &Ledger,
+    who: &Actor,
+    work: i64,
+    choice: &Choice,
+    why: &str,
+) -> Result<(), CliError> {
+    if let Some((event, key)) = &choice.finding {
+        let mut found = ledger.lane_findings(work)?.into_iter();
+        let this = |f: &LaneFinding| f.check_event_id == *event && f.finding_key == *key;
+        if found.any(|f| this(&f) && f.status == "waived") {
+            let input = FindingMove {
+                check_event_id: *event,
+                finding_key: key.clone(),
+                status: "verified".into(),
+                reason: Some(why.into()),
+                ..FindingMove::default()
+            };
+            ledger.finding_update(who, &input, false)??;
+        }
+    }
+    if choice.check.as_deref() == Some(SIZE_WAIVER.0)
+        && let Some((waiver, _)) = ledger.size_waiver(work)?
+        && !waiver.rest.contains_key("reason")
+    {
+        let head = waiver.head_sha.unwrap_or_default();
+        ledger.size_overturn(who, work, &head, why)??;
+    }
+    Ok(())
+}
+
 pub fn overrule(
     ledger: &Ledger,
     db: &Path,
@@ -1581,6 +1615,7 @@ pub fn overrule(
     let work = open.map(|l| l.item.id);
     let (mut question, mut told) = (None, Value::Null);
     if let Some(work) = work {
+        take_back(ledger, &who, work, &choice, instead)?;
         let what = format!(
             "What replaces the orchestrator's choice, which the owner overruled: {}",
             choice.choice

@@ -295,9 +295,15 @@ impl Ledger {
         Ok(recorded(applied, Some(work)))
     }
 
+    /// Whether the orchestrator waives a finding of lane `work` at high risk: full send is on, and
+    /// not where every merge is the owner's, as nothing there tells which finding is about money.
+    pub fn waives_high(&self, work: i64, risk: &Risk) -> Result<bool, LedgerError> {
+        Ok(risk.orchestrator != Tier::None && self.full_send(work)?.is_some())
+    }
+
     /// Why the actor may not waive a finding of lane `work`: on a high one,
-    /// anyone but the lane, whose deferral has its own rules, needs to
-    /// declare itself the owner. Below it a risk is the orchestrator's too, and no other session's,
+    /// anyone but the lane, whose deferral has its own rules, and the orchestrator while full send
+    /// is on, needs to declare itself the owner. Below it a risk is the orchestrator's too, and no other session's,
     /// on a pipeline that settles risks (#706). An `owner:` finding is the
     /// owner's to waive at any risk: no revert undoes it.
     pub fn finding_waive_refusal(
@@ -344,6 +350,9 @@ impl Ledger {
             return Ok(Some(format!(
                 "finding {event}/{key} is an `owner:` one: only the owner waives it, with --by owner"
             )));
+        }
+        if orchestrates(actor, None) && self.waives_high(work, &risk)? {
+            return Ok(None);
         }
         let what = "waives its findings, with --by owner";
         Ok(Some(refusal(work, &risk, what)))

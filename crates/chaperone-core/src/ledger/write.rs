@@ -17,6 +17,7 @@ use crate::checks::{
     sha_ok,
 };
 use crate::engine;
+use crate::full_send;
 use crate::orchestrators;
 use crate::pipeline::{REQUIRED_TRANSITIONS, Route};
 use crate::queue;
@@ -1027,7 +1028,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                     "reason is one non-blank line of at most {NOTE_CHARS} characters"
                 )));
             }
-            check!(waiver(tx, lane_id, session, p, to));
+            check!(waiver(tx, lane_id, &event.actor, p, to));
             // A fix is confirmed on a commit, so it names the commit.
             if to == "fixed" && !p.head_sha.as_deref().is_some_and(sha_ok) {
                 refuse!(invalid(
@@ -1040,7 +1041,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
     Ok(Ok(()))
 }
 
-fn waiver(tx: &Connection, lane_id: i64, session: &str, p: &Payload, to: &str) -> Checked<()> {
+fn waiver(tx: &Connection, lane_id: i64, actor: &Actor, p: &Payload, to: &str) -> Checked<()> {
     let w = p.rest.get("waiver");
     if to != "waived" {
         if w.is_some() {
@@ -1072,7 +1073,12 @@ fn waiver(tx: &Connection, lane_id: i64, session: &str, p: &Payload, to: &str) -
     if p.rest.contains_key("said") {
         return Ok(Ok(()));
     }
-    // The orchestrator wants the lane through, so it is never the only judge (#235).
+    // The orchestrator wants the lane through, so it is never the only judge (#235), unless the
+    // owner turned full send on (#792).
+    if full_send::lets(tx, actor, lane_id)?.is_some() {
+        return Ok(Ok(()));
+    }
+    let session = actor.session.as_deref().unwrap_or_default();
     if exists(
         tx,
         "SELECT 1 FROM events WHERE lane_id = ?1 AND actor_session = ?2
