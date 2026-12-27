@@ -13,7 +13,7 @@ use chaperone_core::work::WorkItem;
 use serde_json::Value;
 
 use crate::checks::{
-    DIFF_BYTES, RUN_TIMEOUT, forge_tip, harness_git, is_code, merge_base, real_base,
+    DIFF_BYTES, RUN_TIMEOUT, forge_tip, harness_git, is_code, merge_base, none_here, real_base,
 };
 use crate::merge::SESSION_MARKERS;
 use crate::output::{CliError, ErrorBody};
@@ -258,6 +258,12 @@ impl Pr<'_> {
         };
         if ran["result"] == "pass" {
             return Ok(Fits::Proved(pair));
+        }
+        if ran["outcome"] == "skipped" {
+            return Err(format!(
+                "the PR is not proven to build with the base as it is now: {}",
+                none_here("fits", &ran["not_run"])
+            ));
         }
         let conflict = ran["result"] == "conflict";
         let last = ran["commands"].as_array().and_then(|all| all.last());

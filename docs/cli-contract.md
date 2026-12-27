@@ -129,7 +129,7 @@ one line on stderr, before the envelope.
   changes is no code by `[diff]` of the base's profile, or when the repo has a merge queue, which tests the two itself.
 - **They do not fit:** `invalid_input` with the first errors. The lane's agent is told once for the two commits; nobody else
   has to act.
-- **Not known:** a base that cannot be read, one that moved with code during the proof, and a build that was stopped are
-  refused too.
+- **Not known:** a base that cannot be read, one that moved with code during the proof, a build that was stopped, and a
+  machine that can run none of `[fits]` are refused too. One that can run some of its suites judges by those.
 - **No `[fits]` in the base's profile, or a lane with no worktree:** merged, with a `fits: ...` line in `warnings` that says
   the PR is not proven to build with the base.

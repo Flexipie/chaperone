@@ -2283,6 +2283,17 @@ fn a_lane_is_told_only_what_its_pr_did() {
     lane.unmerged(lane.run("owner", &MERGE), "says nothing about the PR");
     assert!(lane.prompts().is_empty());
 
+    let lane = beside_a_base("true");
+    lane.base(
+        "[[fits.suites]]\nname = \"far\"\nneeds = { tools = [\"no-such-tool\"] }\n\
+         commands = [[\"no-such-tool\"]]\n",
+    );
+    lane.unmerged(
+        lane.run("owner", &MERGE),
+        "this machine can run none of the fits: far needs no-such-tool",
+    );
+    assert!(lane.prompts().is_empty());
+
     let lane = beside_a_base("echo 'error: x' >&2; exit 1");
     lane.agent("working");
     lane.unmerged(
