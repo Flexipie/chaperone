@@ -7485,7 +7485,7 @@ fn a_lane_the_high_risk_review_stops_is_prompted_to_fix_it() {
     let (lane, _) = with_a_risk();
     let next = lane.row()["next_action"].to_string();
     assert!(next.contains("fix or disprove the 1 finding(s)"), "{next}");
-    let says = "not to merge: the high-risk review left 1 open: x";
+    let says = "the high-risk review left 1 blocking finding(s) open, round 1: x";
     let shown = |out: Value| {
         let out = out["judge"].to_string();
         assert!(
@@ -7504,6 +7504,91 @@ fn a_lane_the_high_risk_review_stops_is_prompted_to_fix_it() {
     lane.later(30);
     lane.starts();
     assert_eq!(lane.told().len(), 1);
+}
+
+#[test]
+fn from_its_third_round_an_open_risk_is_shown_on_a_lane_at_work_too() {
+    let (lane, f) = with_a_risk();
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let at_work = || {
+        db.execute("UPDATE lanes SET status = 'active'", [])
+            .unwrap();
+    };
+    let line = || {
+        let judge = lane.brief()["judge"].take();
+        let mut lines = judge.as_array().unwrap().iter();
+        let line = lines.find(|t| t["line"].to_string().contains("open risk"));
+        line.map(|t| (t["id"].as_str().unwrap().to_string(), t["line"].to_string()))
+    };
+    let fix = |n: usize, runs: &Value| {
+        commit_lib(&lane, &format!("a\nb\n{n}\n"));
+        lane.smoke();
+        recheck_raising(&lane, runs, &[(&f, "open")], json!([]), "no");
+        lane.verify();
+    };
+    at_work();
+    assert_eq!(line(), None, "round 1");
+    fix(1, &high_runs(json!([])));
+    assert_eq!(line(), None, "round 2");
+    commit_lib(&lane, "a\nb\nno answer\n");
+    lane.smoke();
+    script(&lane, &seconded(clean(), json!([])));
+    lane.verify();
+    assert_eq!(line(), None, "no answer is no round");
+    fix(2, &high_runs(json!([])));
+    let (id, said) = line().unwrap();
+    assert!(
+        said.contains("1 blocking finding(s) open, round 3: x"),
+        "{said}"
+    );
+
+    let decided = "INSERT INTO events (at, kind, idempotency_key, payload_json)
+        VALUES (?1, 'orchestrator.decided', 'decided:' || ?2, '{}')";
+    db.execute(decided, [&lane.updated("1"), &id]).unwrap();
+    assert_eq!(line(), None, "decided");
+    fix(3, &high_runs(json!([])));
+    let (next, said) = line().unwrap();
+    assert!(next != id && said.contains("round 4: x"), "{said}");
+}
+
+#[test]
+fn verify_wakes_the_orchestrator_for_the_third_round() {
+    let (lane, f) = with_a_risk();
+    let agents = json!([{"name": "lane", "agent_status": "working"},
+        {"name": "orch-o-r", "agent_status": "idle"}]);
+    let list = json!({"result": {"agents": agents}}).to_string();
+    std::fs::write(lane.dir.path().join("bin/agents.json"), list).unwrap();
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    // The fake gh knows no default branch, which verify asks for once the repo is known.
+    db.execute_batch(
+        "UPDATE lanes SET status = 'active';
+         INSERT INTO orchestrators (repo, path, max_context, session, lease_expires_at, woken_at)
+           VALUES ('o/r', '/', 1000, 's', '2999', '2026');
+         CREATE TRIGGER known AFTER INSERT ON events
+           WHEN new.payload_json->>'$.check' = 'high_risk_review'
+           BEGIN UPDATE lanes SET repo_slug = 'o/r'; END",
+    )
+    .unwrap();
+    for n in 1..=2 {
+        db.execute("UPDATE lanes SET repo_slug = NULL", []).unwrap();
+        commit_lib(&lane, &format!("a\nb\n{n}\n"));
+        lane.smoke();
+        recheck_raising(
+            &lane,
+            &high_runs(json!([])),
+            &[(&f, "open")],
+            json!([]),
+            "no",
+        );
+        lane.verify();
+    }
+    for _ in 0..200 {
+        if lane.told().concat().contains("round 3: x") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{:?}", lane.told());
 }
 
 #[test]

@@ -497,6 +497,7 @@ pub fn verify(
             match high_risk::after_fix(ledger, db, work, head, actor) {
                 Ok(None) => {}
                 Ok(Some(ruled)) => {
+                    wake_for_lane(ledger, db, work);
                     let answered = ruled["payload"]["complete"] == true;
                     steps.push(step_row(HIGH_RISK, head, &ruled, answered));
                     if !answered {

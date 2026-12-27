@@ -493,19 +493,32 @@ pub(crate) fn open_risk_or_waits(
     lane: &LaneRow,
     asked: bool,
 ) -> Result<Option<(&'static str, String, String)>, CliError> {
-    let w = &lane.item;
-    if w.status == "review" && !asked {
-        let state = HighRisk::on(ledger, w.id, "")?;
-        if let (Some(first), Some(at)) = (state.open.first(), state.at) {
-            let n = state.open.len();
-            let why = format!(
-                "not to merge: the high-risk review left {n} open: {}",
-                first.title
-            );
-            return Ok(Some(("open risk", why, at)));
-        }
+    if lane.item.status == "review"
+        && !asked
+        && let Some((_, why, at)) = open_risk(ledger, lane.item.id)?
+    {
+        return Ok(Some((OPEN_RISK, why, at)));
     }
     waits(ledger, lane, asked)
+}
+
+pub(crate) const OPEN_RISK: &str = "open risk";
+
+/// What the high-risk review left open on lane `work`: its round, the line, when it ended.
+pub(crate) fn open_risk(
+    ledger: &Ledger,
+    work: i64,
+) -> Result<Option<(i64, String, String)>, CliError> {
+    let state = HighRisk::on(ledger, work, "")?;
+    let (round, n) = (state.round, state.open.len());
+    let (Some(first), Some(at)) = (state.open.first(), state.at) else {
+        return Ok(None);
+    };
+    let why = format!(
+        "not to merge: the high-risk review left {n} blocking finding(s) open, round {round}: {}",
+        first.title
+    );
+    Ok(Some((round, why, at)))
 }
 
 pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> Value {
