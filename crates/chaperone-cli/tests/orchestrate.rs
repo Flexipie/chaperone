@@ -2117,6 +2117,48 @@ fn an_issue_with_no_spec_is_a_normal_answer() {
 }
 
 #[test]
+fn a_decision_is_read_back_as_it_was_given() {
+    let s = Setup::new(0);
+    s.set(
+        "spec.md",
+        "## decisions\n\n- Q: Old one? A: yes (agreed: in chat, 2026-01-02)\n- a note\n\n\
+         ## slice 1: Pick it  (o/r#5)\n",
+    );
+    let file = s.path("spec.md");
+    let create = ["spec", "create", "--parent", "o/r#4", "--file"];
+    s.ok("lane", &[&create[..], &[file.to_str().unwrap()]].concat());
+    let given = [
+        ("Which store? A: Redis B: SQLite", "B"),
+        ("Which store?", "B, not A: Redis A: no"),
+        ("A: Redis or B: SQLite?", "B"),
+        (r"Is it A\: or A: here?", r"A\: it is"),
+    ];
+    for (question, answer) in given {
+        let decide = ["spec", "decide", "o/r#4", "--question", question];
+        s.ok("lane", &[&decide[..], &["--answer", answer]].concat());
+    }
+    for get in ["o/r#4", "--key=o/r#5"] {
+        let decisions = s.ok("lane", &["spec", "get", get])["decisions"].take();
+        let old = json!([
+            {"slice": null, "question": "Old one?", "answer": "yes",
+             "agreed": "in chat, 2026-01-02",
+             "text": "Q: Old one? A: yes (agreed: in chat, 2026-01-02)"},
+            {"slice": null, "question": null, "answer": null, "agreed": null, "text": "a note"},
+        ]);
+        assert_eq!(
+            decisions.as_array().unwrap()[..2],
+            old.as_array().unwrap()[..]
+        );
+        for (i, (question, answer)) in given.iter().enumerate() {
+            let read = &decisions[i + 2];
+            assert_eq!([&read["question"], &read["answer"]], [question, answer]);
+            let text = format!("Q: {question} A: {answer} (agreed: ");
+            assert!(read["text"].as_str().unwrap().starts_with(&text), "{read}");
+        }
+    }
+}
+
+#[test]
 fn work_get_carries_the_lanes_slice() {
     let s = Setup::new(0);
     let create = |args: &[&str]| {

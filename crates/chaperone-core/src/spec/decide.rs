@@ -88,7 +88,8 @@ impl Ledger {
                 None => date.to_string(),
             };
             let tag = slice.map(|n| format!("[slice {n}] ")).unwrap_or_default();
-            let line = format!("- {tag}Q: {question} A: {answer} (agreed: {agreed})");
+            let asked = parse::escape_question(&question);
+            let line = format!("- {tag}Q: {asked} A: {answer} (agreed: {agreed})");
             let body = append_decision(&head.body, &line);
             let mut payload = Payload {
                 title: body_title(&body),
