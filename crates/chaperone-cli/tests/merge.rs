@@ -2682,6 +2682,31 @@ fn an_approval_ends_at_a_commit_that_does_more_than_merge_the_base() {
     });
 }
 
+/// (cases conflict-resolved, hidden-change)
+#[test]
+fn an_approval_is_carried_by_where_each_line_of_a_resolution_goes() {
+    let end = "\nk1\nk2\nk3\n";
+    for (resolved, carried) in [
+        (format!("main\na1\na2{end}"), true),
+        (format!("a1\na2\nmain{end}"), true),
+        (format!("main\na1{end}a2\n"), false),
+        (format!("main\na1\na2{}", end.replace("k2\n", "")), false),
+    ] {
+        let mut lane = high();
+        lane.merges_base(("list.txt", &format!("old{end}")), None);
+        std::fs::write(lane.dir.path().join("wt/list.txt"), format!("a1\na2{end}")).unwrap();
+        lane.git(&["commit", "-qam", "lane"]);
+        lane.hand_off();
+        lane.measured();
+        assert!(lane.shell(true, &[], &APPROVE).0);
+        lane.merges_base(("list.txt", &format!("main{end}")), Some(&resolved));
+        lane.hand_off();
+        lane.measured();
+        let by = if carried { "orchestrator" } else { "owner" };
+        assert_eq!(lane.merge_page()["merges"]["by"], by, "{resolved}");
+    }
+}
+
 /// (cases higher-tier, no-tier)
 #[test]
 fn a_carried_approval_ends_at_a_higher_tier() {

@@ -2149,7 +2149,8 @@ pub(crate) fn run_diff(
             let decides_ci = |path: &str| found.as_ref().is_some_and(|f| f.decides_ci(path));
             if !cut
                 && !own.split_terminator('\0').any(decides_ci)
-                && remerge(&wt, &from, &merged, &input.head)?.is_some_and(|diff| diff.is_empty())
+                && remerge(&wt, &from, &merged, &input.head, NO_CONTEXT)?
+                    .is_some_and(|diff| diff.is_empty())
             {
                 let left = json!({"from": from, "jobs": jobs});
                 input.fields.insert("tests_left_to_ci".into(), left);
@@ -2191,8 +2192,9 @@ fn carry_approval(
     actor: &Actor,
 ) -> Result<(), CliError> {
     for from in ledger.approvals_to_carry(work, pr, head)? {
-        let diff = merge_base(wt, base, head)
-            .and_then(|base| merged_again(db, wt, work, &from.head_sha, &base, head));
+        let diff = merge_base(wt, base, head).and_then(|base| {
+            merged_again(db, wt, work, &from.head_sha, (&base, head), WHOLE_FILES)
+        });
         if matches!(diff, Ok(Some(diff)) if adds_nothing(&diff)) {
             ledger.carry_approval(actor, (work, pr), head, &from)??;
             break;
@@ -3141,12 +3143,21 @@ pub(crate) fn since(
 }
 
 fn base_merge(dir: &Path, last: &str, base: &str, head: &str) -> Result<bool, CliError> {
-    Ok(remerge(dir, last, base, head)?.is_some_and(|diff| only_resolves(&diff)))
+    Ok(remerge(dir, last, base, head, NO_CONTEXT)?.is_some_and(|diff| only_resolves(&diff)))
 }
+
+const NO_CONTEXT: &str = "-U0";
+const WHOLE_FILES: &str = "-U1000000000";
 
 /// None for a diff git cannot make (before 2.35) or that is cut. Read from the commits alone,
 /// never the lane's word.
-fn remerge(dir: &Path, last: &str, base: &str, head: &str) -> Result<Option<String>, CliError> {
+fn remerge(
+    dir: &Path,
+    last: &str,
+    base: &str,
+    head: &str,
+    context: &str,
+) -> Result<Option<String>, CliError> {
     if !ancestor(dir, last, head) || ancestor(dir, base, last) {
         return Ok(None);
     }
@@ -3165,7 +3176,7 @@ fn remerge(dir: &Path, last: &str, base: &str, head: &str) -> Result<Option<Stri
         "log",
         "--remerge-diff",
         "--format=",
-        "-U0",
+        context,
         "--inter-hunk-context=0",
         "--no-color",
         "--no-ext-diff",
@@ -3195,39 +3206,62 @@ fn only_resolves(diff: &str) -> bool {
     })
 }
 
-/// Stricter than [`only_resolves`], which lets a resolution add lines: each line taken out was
-/// inside a conflict, and each line added is one that was taken out of the same conflict.
+/// Stricter than [`only_resolves`], on a [`WHOLE_FILES`] diff: a line goes only from inside a
+/// conflict, and one is added only there, where it is one that went from the same conflict.
 fn adds_nothing(diff: &str) -> bool {
     let files = format!("\n{diff}");
     files.split("\ndiff --git ").skip(1).all(|file| {
         let mut hunks = file.split("\n@@ ");
-        if hunks.next().is_some_and(|header| header.contains(" mode ")) {
+        let same_mode = hunks
+            .next()
+            .is_some_and(|header| !header.contains(" mode "));
+        let lines: Vec<_> = hunks.flat_map(|h| h.split('\n').skip(1)).collect();
+        same_mode && !lines.is_empty() && conflicts_only(&lines)
+    })
+}
+
+fn conflicts_only(lines: &[&str]) -> bool {
+    let (mut inside, mut may_add) = (false, false);
+    // Of one conflict: git can show a line added before it shows it cut.
+    let (mut cut, mut added) = (Vec::new(), Vec::new());
+    let settled = |cut: &mut Vec<&str>, added: &mut Vec<&str>| {
+        let own = added.drain(..).all(|l| {
+            let at = cut.iter().position(|c| *c == l);
+            at.map(|i| cut.swap_remove(i)).is_some()
+        });
+        cut.clear();
+        own
+    };
+    for line in lines {
+        let ends = |l: &str| l.starts_with(">>>>>>> ");
+        let fine = match line.split_at_checked(1) {
+            Some(("-", l)) if inside => {
+                inside = !ends(l);
+                if inside && l != "=======" {
+                    cut.push(l);
+                }
+                true
+            }
+            Some(("-", l)) => {
+                (inside, may_add) = (true, true);
+                l.starts_with("<<<<<<< ") && settled(&mut cut, &mut added)
+            }
+            Some(("+", l)) => {
+                added.push(l);
+                may_add
+            }
+            Some((" ", l)) if inside => !ends(l) && l != "=======",
+            Some((" ", _)) => {
+                may_add = false;
+                true
+            }
+            _ => true,
+        };
+        if !fine {
             return false;
         }
-        let mut lines = hunks.flat_map(|h| h.split('\n').skip(1)).peekable();
-        let (mut inside, mut cut) = (false, Vec::new());
-        lines.peek().is_some()
-            && lines.all(|line| match line.split_at_checked(1) {
-                Some(("-", l)) if !inside => {
-                    cut.clear();
-                    inside = l.starts_with("<<<<<<< ");
-                    inside
-                }
-                Some(("-", l)) => {
-                    inside = !l.starts_with(">>>>>>> ");
-                    if inside && l != "=======" {
-                        cut.push(l);
-                    }
-                    true
-                }
-                Some(("+", l)) => {
-                    let own = cut.iter().position(|c| *c == l);
-                    own.map(|i| cut.swap_remove(i)).is_some()
-                }
-                _ => true,
-            })
-            && !inside
-    })
+    }
+    !inside && settled(&mut cut, &mut added)
 }
 
 /// Whether `globs` name each file of a diff made without renames.
@@ -3351,15 +3385,15 @@ fn merged_again(
     wt: &Path,
     work: i64,
     last: &str,
-    base: &str,
-    head: &str,
+    (base, head): (&str, &str),
+    context: &str,
 ) -> Result<Option<String>, CliError> {
     if !ancestor(wt, last, head) || ancestor(wt, base, last) {
         return Ok(None);
     }
     let name = format!("lane-{work}");
     let checkout = lane_checkout(db, wt, &name, head, Instant::now() + CHECKOUT_TIMEOUT)?;
-    remerge(&checkout.dir, last, base, head)
+    remerge(&checkout.dir, last, base, head, context)
 }
 
 /// A merge of the base that is clean, or conflicts only in files `[generated]` names, keeps the
@@ -3375,7 +3409,7 @@ fn insert_patch_id(
     let base = merge_base(wt, base, &head)?;
     if let Some((last, id)) = ledger.reviewed_patch(work)? {
         let merged = || -> Result<bool, CliError> {
-            let Some(diff) = merged_again(db, wt, work, &last, &base, &head)? else {
+            let Some(diff) = merged_again(db, wt, work, &last, (&base, &head), NO_CONTEXT)? else {
                 return Ok(false);
             };
             let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
@@ -4567,7 +4601,11 @@ mod tests {
         let sides = "-<<<<<<< a (l)\n-L\n-=======";
         let both = file("", &["-<<<<<<< a (l)", "-=======", "->>>>>>> b (m)"]);
         let moved = file("", &[sides, "->>>>>>> b (m)\n+L"]);
-        for fine in ["", &both, &moved, &format!("{both}{moved}")] {
+        let early = file(
+            "",
+            &["-<<<<<<< a (l)\n+M\n L\n-=======\n-M\n->>>>>>> b (m)"],
+        );
+        for fine in ["", &both, &moved, &early, &format!("{both}{moved}")] {
             assert!(adds_nothing(fine), "{fine}");
         }
         for changed in [
@@ -4579,6 +4617,12 @@ mod tests {
             file("", &[sides, "->>>>>>> b (m)\n+L\r"]),
             file("", &[sides, "->>>>>>> b (m)\n+======="]),
             file("", &[sides]),
+            file("", &[sides, "->>>>>>> b (m)\n kept\n+L"]),
+            file("", &["-<<<<<<< a (l)\n L\n =======\n->>>>>>> b (m)"]),
+            file(
+                "",
+                &["-<<<<<<< a (l)\n >>>>>>> b (m)\n-kept\n->>>>>>> b (m)"],
+            ),
             file("", &[sides, "->>>>>>> b (m)", "-after"]),
             file(
                 "old mode 100644\nnew mode 100755\n",
