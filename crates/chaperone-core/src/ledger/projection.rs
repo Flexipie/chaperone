@@ -80,7 +80,6 @@ pub(crate) fn project(
     // and the complete review that covers the commit.
     let mut on_head: BTreeMap<String, Payload> = BTreeMap::new();
     let (mut claim, mut complete, mut covering) = (None, BTreeSet::new(), None);
-    // Each commit's standing harness `tests`, for a carried pass.
     let mut tests_on: BTreeMap<String, Payload> = BTreeMap::new();
     // The newest size waiver's raised limit, on any commit of the lane.
     let mut waived_to = None;
@@ -908,7 +907,6 @@ requires = ["quality_gate_before_pr"]
                 };
                 assert_eq!(from.unwrap().is_some(), want, "{check}");
             };
-            // It never got to the suite: a run without it may pass.
             run(json!({"result": "fail", "suites": []}));
             run(json!({"result": "pass", "suites": [], "not_run": mac}));
             passes(true);
