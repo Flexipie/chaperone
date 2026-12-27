@@ -18,8 +18,9 @@ use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FITS, FindingMove,
-    LaneFinding, NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SECOND_REVIEW_WAIVER,
-    SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
+    HIGH_RISK, LaneFinding, NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput,
+    SECOND_REVIEW_WAIVER, SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok, line_break,
+    sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;
@@ -30,7 +31,7 @@ use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, R
 use chaperone_core::merge;
 use chaperone_core::pipeline::{self, Check, Fact, FactBundle, Pipeline};
 use chaperone_core::plan;
-use chaperone_core::review::{self, Facts, Planned, Since};
+use chaperone_core::review::{self, Facts, HighRisk, Planned, Since};
 use chaperone_core::risk::{Tier, orchestrates};
 use chaperone_core::room::Login;
 use chaperone_core::runner::{Agent, codex_login, session_var};
@@ -49,7 +50,9 @@ use crate::cli::{
     WaiveKind,
 };
 use crate::entry::glob;
+use crate::high_risk;
 use crate::merge::risk;
+use crate::orchestrate::wake_for_lane;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::claude_left;
 use crate::said;
@@ -163,9 +166,16 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             let name = name.as_ref().map_or("check", |v| v.get_name());
             let _lock = ledger.lock_check(db, work, name)??;
             let _ = sweep(ledger, db);
+            if let (RunKind::HighRiskReview, None) = (kind, &file) {
+                let ran = high_risk::run(ledger, db, work, &actor);
+                if ran.is_ok() {
+                    wake_for_lane(ledger, db, work);
+                }
+                return ran;
+            }
             let ran = match (kind, file) {
                 (RunKind::Plan, Some(file)) => run_plan(ledger, db, work, &file, &actor),
-                (RunKind::Plan, None) | (_, Some(_)) => Err(refuse(
+                (RunKind::Plan | RunKind::HighRiskReview, None) | (_, Some(_)) => Err(refuse(
                     "--file <plan> goes with plan, and is required there".into(),
                 )),
                 (RunKind::Diff, None) => run_diff(ledger, db, work, &actor),
@@ -477,6 +487,20 @@ pub fn verify(
                     true => "second review",
                     false => "required reviews",
                 });
+        }
+        if check == "review" {
+            match high_risk::after_fix(ledger, db, work, head, actor) {
+                Ok(None) => {}
+                Ok(Some(ruled)) => {
+                    let answered = ruled["payload"]["complete"] == true;
+                    steps.push(step_row(HIGH_RISK, head, &ruled, answered));
+                }
+                Err(CliError::Refused(Refusal::InvalidInput(why))) => {
+                    stopped = json!({"check": HIGH_RISK, "why": why});
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
         }
         let mut unjudged = String::new();
         if p["after_review"] == true {
@@ -1058,7 +1082,9 @@ fn risks_left(
         return Ok(String::new());
     }
     let n = left.len();
-    if review::rechecks_next(ledger, work, &review::plan(pipeline).map_err(refuse)?)? {
+    let plan = review::plan(pipeline).map_err(refuse)?;
+    let high_risk = HighRisk::on(ledger, work, head)?;
+    if review::rechecks_next(ledger, work, &plan)? || high_risk.rechecks_next(&plan) {
         return Ok(format!(
             "{n} risk(s) are still open: one more fix is still rechecked, or {PROVE}; what is open \
              after that waits for a decision"
@@ -1132,7 +1158,7 @@ fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), 
     let blocking: Vec<_> = ledger
         .lane_findings(work)?
         .into_iter()
-        .filter(|f| f.blocks && f.check == "review")
+        .filter(|f| f.blocks && ["review", HIGH_RISK].contains(&&*f.check))
         .collect();
     if blocking.is_empty() {
         return Ok(());
@@ -1673,6 +1699,9 @@ fn pr_body(
     }
     let (mut resolved, mut left) = (String::new(), String::new());
     for f in ledger.lane_findings(item.id)? {
+        if f.check == HIGH_RISK {
+            continue;
+        }
         let risk = f.risk();
         let why = f.reason.unwrap_or_default();
         if let Some(who) = f.waived_by.filter(|_| risk) {
@@ -1798,10 +1827,10 @@ fn finding_line(f: LaneFinding) -> String {
 /// A `check run` under way, its caller holding the lane's run lock: the
 /// lane's worktree and work item, and the input with the commit the lane
 /// is on (as a ready handoff reads it), its tree and this executable.
-struct Run {
-    wt: PathBuf,
-    item: WorkItem,
-    input: RunInput,
+pub(crate) struct Run {
+    pub(crate) wt: PathBuf,
+    pub(crate) item: WorkItem,
+    pub(crate) input: RunInput,
 }
 
 /// The name and commit of `branch` (the default branch when None) of `slug`
@@ -1901,7 +1930,7 @@ pub(crate) fn real_base(
     )))
 }
 
-fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
+pub(crate) fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
     let wt = item.worktree_path.as_deref();
     let head = observed_head(wt, item.branch.as_deref())?.ok_or_else(|| {
@@ -2829,7 +2858,8 @@ fn run_review(
     let (checkout, mut facts) = change(ledger, db, &wt, &item, &input.head)?;
     input.checkout_ms = Some(checkout.ms);
     let recheck = input.fields.contains_key(review::RECHECKED_FROM);
-    facts.since = since(ledger, &checkout.dir, work, &facts, recheck)?;
+    let last = review::reviewed(ledger, work)?;
+    facts.since = since(&checkout.dir, last, &facts, recheck)?;
     facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
     facts.cases += &tidy::doubts(ledger, work, &checkout.dir)?;
     facts.test_bar = bar;
@@ -2967,16 +2997,16 @@ pub(crate) fn skipped(files: &[ChangedFile], notes: Option<&ReviewNotes>) -> Vec
     files.iter().filter(named).map(|f| f.path.clone()).collect()
 }
 
-/// On a `recheck` of a [`base_merge`], only the lane's own files.
-fn since(
-    ledger: &Ledger,
+/// What changed since the reviewed commit `last`. On a `recheck` of a [`base_merge`], only the
+/// lane's own files.
+pub(crate) fn since(
     dir: &Path,
-    work: i64,
+    last: Option<String>,
     facts: &Facts,
     recheck: bool,
 ) -> Result<Option<Since>, CliError> {
     let (base, head) = (&facts.base, &facts.head);
-    let Some(last) = reviewed_before(dir, review::reviewed(ledger, work)?, head) else {
+    let Some(last) = reviewed_before(dir, last, head) else {
         return Ok(None);
     };
     let base_merge = recheck && base_merge(dir, &last, base, head)?;
@@ -3594,7 +3624,7 @@ pub(crate) fn merge_base(wt: &Path, base: &str, head: &str) -> Result<String, Cl
 /// harness's fresh checkout (removed when it drops), where the lane's git
 /// config does not reach, with the lane's goal and the commit's smoke from
 /// the ledger.
-fn change(
+pub(crate) fn change(
     ledger: &Ledger,
     db: &Path,
     wt: &Path,

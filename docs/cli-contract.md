@@ -129,7 +129,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>\|--asked <question id>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
 | `bots list` | `[--live]` | read, unpaged; calls the command in `bots.toml` ([bots.md](bots.md)), and gh for what the ledgers do not know; each `bots` command also takes `--machine <name>` |
 | `bots run`, `bots pause`, `bots resume` | `<id> [--said <words>\|--asked <question id>]` | write; calls that command |
-| `queue run` | | write, calls spawn, herdr and gh (hands off lanes that wait for CI, reruns known flakes, and jobs that never got a machine there and on ready lanes) |
+| `queue run` | | write, calls spawn, herdr and gh (starts `check run high-risk-review` in a process of its own for a ready high-risk lane, hands off lanes that wait for CI, reruns known flakes, and jobs that never got a machine there and on ready lanes) |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
@@ -148,7 +148,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `spec approve` | `<spec>` | write |
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
 | `check record` | `--work <id> --check plan_check\|merge_verdict\|smoke --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (waivers are `check waive`'s and `merge`'s) | write |
-| `check run` | `diff\|tests\|review\|verdict\|plan\|smoke\|fits --work <id> [--file <plan>] [--again]` | write |
+| `check run` | `diff\|tests\|review\|high-risk-review\|verdict\|plan\|smoke\|fits --work <id> [--file <plan>] [--again]` | write |
 | `check waive` | `size --work <id> [--lines <n>] --reason <r>` (a lane on `lean6` or `lean7` only), `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`, `second-review --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check overturn` | `size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check list` | `--work <id>` | read |

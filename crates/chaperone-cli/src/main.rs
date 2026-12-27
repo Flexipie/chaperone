@@ -12,6 +12,7 @@ mod eval;
 mod evidence;
 mod explain;
 mod first_lane;
+mod high_risk;
 mod holds;
 mod hook;
 mod inbox;

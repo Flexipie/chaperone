@@ -204,7 +204,9 @@ impl Gated {
             version: "0.1.0".into(),
             ..RunInput::default()
         };
-        if check == "review" && !input.fields.contains_key("carried_from") {
+        if matches!(check, "review" | "high_risk_review")
+            && !input.fields.contains_key("carried_from")
+        {
             let found = ["blocker", "risk", "nit"].map(|severity| Finding {
                 finding_key: format!("correctness-{severity}"),
                 severity: severity.into(),

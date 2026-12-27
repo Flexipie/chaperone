@@ -251,6 +251,10 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/explain.md"),
     ),
     (
+        "high_risk_review.md",
+        include_str!("../../../../pipelines/prompts/high_risk_review.md"),
+    ),
+    (
         "recheck_lean.lean4.md",
         include_str!("../../../../pipelines/prompts/recheck_lean.lean4.md"),
     ),
@@ -350,8 +354,8 @@ mod tests {
 
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
     const LEAN6_HASH: &str = "a441df2839f07c2b912027ad096cc5d1481dd3cc83e4de3dcb0013606ffcf141";
-    const LEAN7_HASH: &str = "697a6d3b5bfa743416f573058bb5619bcc20cf072f9af56bea74f534b865140a";
-    const LEAN8_HASH: &str = "8724c23d716af85a6a860b61b059c5dc241ddea18d32a5e94713c04e64e8ec5c";
+    const LEAN7_HASH: &str = "f50a1a5e7b1fd4a245725e49e450712d6f972dbc008ee2157f28f15b538330f0";
+    const LEAN8_HASH: &str = "6335da304d31df43170e0133331ead26b8b2cd3965dacad2c1ada90336b5e754";
 
     const MINI: &str = r#"
 schema = 1

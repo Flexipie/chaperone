@@ -6921,3 +6921,339 @@ fn a_lane_the_owner_marked_ready_still_waits_for_its_ci() {
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     assert_eq!(lane.queue_run(), "handed off");
 }
+
+const HIGH_RISK: &str = "# Review of a high-risk change";
+const RECHECK: &str = "# Recheck the fix";
+
+fn high_runs(findings: Value) -> Value {
+    let mut runs = seconded(clean(), json!([]));
+    let answer = says(HIGH_RISK, json!({"findings": findings}));
+    runs.as_array_mut().unwrap().insert(0, answer);
+    runs
+}
+
+/// Lane 1 handed off ready with its PR, by the `queue run` that also looks for a high-risk one.
+fn handed_off(rules: &str, runs: &Value) -> Lane {
+    let lane = tail_lane_on(rules);
+    script(&lane, runs);
+    lane.words();
+    lane.next_head();
+    lane
+}
+
+impl Lane {
+    fn next_head(&self) {
+        self.smoke();
+        std::fs::remove_file(self.wt.join("smoke.sh")).unwrap();
+        let out = self.hands_off();
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        self.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    }
+
+    fn starts(&self) -> usize {
+        let (code, out) = self.run("owner", &["queue", "run"]);
+        assert_eq!(code, 0, "{out}");
+        out["high_risk"].as_array().unwrap().len()
+    }
+
+    fn high_risk_ends(&self, n: usize) {
+        let ended = || self.events("payload_json->>'check' = 'high_risk_review'") as usize;
+        for _ in 0..400 {
+            if ended() == n && lock_lane(&self.db, 1).unwrap().is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{} of {n} ended", ended());
+    }
+
+    fn updated(&self, id: &str) -> String {
+        let db = rusqlite::Connection::open(&self.db).unwrap();
+        let sql = "SELECT updated_at FROM lanes WHERE id = ?1";
+        db.query_row(sql, [id], |r| r.get(0)).unwrap()
+    }
+
+    fn is_ready(&self) -> bool {
+        self.row()["step"] == "ready"
+    }
+
+    fn high(&self, title: &str) -> Value {
+        let mut found = self.findings().into_iter();
+        let ours = |f: &Value| f["title"] == title && f["check"] == "high_risk_review";
+        found.find(ours).unwrap()
+    }
+}
+
+#[test]
+fn a_ready_high_risk_lane_is_reviewed_once_by_itself_and_no_other_is() {
+    let lane = handed_off("", &high_runs(json!([])));
+    assert_eq!((lane.starts(), lane.is_ready()), (0, true), "medium");
+
+    let lane = handed_off(HIGH, &high_runs(json!([])));
+    let page = |says: &str| {
+        let page = merge_page(&lane);
+        assert!(page.contains(says), "{page}");
+    };
+    assert_eq!(lane.starts(), 1);
+    let (code, said) = lane.run("lane", &["check", "run", "high-risk-review", "--work", "1"]);
+    let busy = said.to_string().contains("in progress");
+    assert!(busy || said["did"] == "nothing", "{code}: {said}");
+    lane.high_risk_ends(1);
+    assert_eq!(lane.starts(), 0);
+    let asked = lane.prompts(HIGH_RISK);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("\n+b\n") && asked[0].contains("The work item: t"));
+    assert!(asked[0].contains("None changes a file this one does"));
+    assert!(lane.is_ready());
+    page("the high-risk review read this commit");
+}
+
+#[test]
+fn an_open_risk_of_the_high_risk_review_takes_the_lane_out_of_ready_until_its_reviewer_settles_it()
+{
+    let lane = handed_off(HIGH, &high_runs(json!([blocker_at("skips a gate", 2)])));
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(1);
+    assert!(!lane.is_ready(), "its reviews are spent");
+    assert_eq!(lane.starts(), 0);
+    let f = lane.high("skips a gate");
+    assert_eq!(f["blocks"], true);
+
+    commit_lib(&lane, "a\nb\nfixed\n");
+    lane.smoke();
+    recheck_raising(
+        &lane,
+        &high_runs(json!([])),
+        &[(&f, "open")],
+        json!([]),
+        "no",
+    );
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["findings"][0]["title"], "skips a gate");
+    let asked = lane.prompts(RECHECK);
+    assert_eq!(asked.len(), 1, "no recheck of the main review");
+    let fix = asked[0].split("## What this review asks").next().unwrap();
+    assert!(
+        fix.contains("\n+fixed\n") && !fix.contains("\n+b\n"),
+        "{fix}"
+    );
+    assert!(asked[0].contains("Can the owner be bypassed?"));
+
+    commit_lib(&lane, "a\nb\nfixed well\n");
+    recheck_raising(
+        &lane,
+        &high_runs(json!([])),
+        &[(&f, "fixed")],
+        json!([]),
+        "yes",
+    );
+    lane.next_head();
+    assert_eq!(lane.high("skips a gate")["status"], "fixed");
+    assert_eq!(lane.starts(), 0, "verify's recheck read the commit");
+    assert!(lane.is_ready());
+    let whole = lane.prompts(HIGH_RISK).into_iter();
+    assert_eq!(whole.filter(|p| !p.contains(RECHECK)).count(), 1);
+}
+
+#[test]
+fn a_proof_against_the_high_risk_review_is_ruled_on_by_it_alone() {
+    let lane = handed_off(HIGH, &high_runs(json!([blocker_at("not so", 2)])));
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(1);
+    let f = lane.high("not so");
+    let (event, name) = (
+        f["check_event_id"].to_string(),
+        f["finding_key"].as_str().unwrap(),
+    );
+    let label = [
+        "finding",
+        "label",
+        &event,
+        name,
+        "--outcome",
+        "wrong",
+        "--reason",
+        "lib.rs:1",
+    ];
+    let (code, out) = lane.run("lane", &label);
+    assert_eq!(code, 0, "{out}");
+    let mut runs: Value = high_runs(json!([]));
+    let said = json!({"rulings": [{"key": key(&f), "verdict": "disproved", "why": "lib.rs:1"}],
+        "decision": "yes", "why": "w", "proven": [], "not_proven": []});
+    runs.as_array_mut().unwrap().insert(0, says(RECHECK, said));
+    script(&lane, &runs);
+    let reviews = lane.events("payload_json->>'check' = 'review'");
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    assert_eq!(lane.high("not so")["status"], "refuted");
+    assert_eq!(lane.events("payload_json->>'check' = 'review'"), reviews);
+    assert_eq!(lane.prompts(RECHECK).len(), 1);
+    lane.verify();
+    assert_eq!(lane.prompts(RECHECK).len(), 1, "a proof is ruled on once");
+}
+
+#[test]
+fn a_later_commit_gets_only_its_diff_read_and_a_merge_of_the_base_no_session() {
+    let lane = handed_off(HIGH, &high_runs(json!([])));
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(1);
+    commit_lib(&lane, "a\nb\nmore\n");
+    assert_eq!(
+        lane.starts(),
+        0,
+        "the lane moved past the commit it handed off"
+    );
+    lane.next_head();
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(2);
+    let asked = lane.prompts(HIGH_RISK);
+    assert!(
+        asked[1].contains("\n+more\n") && !asked[1].contains("\n+b\n"),
+        "{}",
+        asked[1]
+    );
+
+    merge_main(&lane, "main.rs");
+    lane.next_head();
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(3);
+    assert_eq!(lane.prompts(HIGH_RISK).len(), 2);
+    assert_eq!((lane.starts(), lane.is_ready()), (0, true));
+}
+
+#[test]
+fn a_high_risk_review_with_no_answer_is_tried_twice() {
+    let lane = handed_off(HIGH, &seconded(clean(), json!([])));
+    for n in 1..=2 {
+        assert_eq!(lane.starts(), 1);
+        lane.high_risk_ends(n);
+    }
+    assert_eq!((lane.starts(), lane.is_ready()), (0, true));
+    let page = merge_page(&lane);
+    assert!(
+        page.contains("the high-risk review has not read this change"),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_high_risk_review_is_shown_the_open_prs_that_share_a_file() {
+    let lane = handed_off(HIGH, &high_runs(json!([])));
+    let long = format!("a\n{}", "long line of the other\n".repeat(4000));
+    for (id, file, text) in [
+        ("2", "lib.rs", &*long),
+        ("3", "own.rs", "x\n"),
+        ("4", "lib.rs", "z\n"),
+    ] {
+        let (wt, branch) = (lane.dir.path().join(id), format!("b{id}"));
+        let at = wt.to_str().unwrap();
+        git(
+            &lane.wt,
+            &["worktree", "add", "-q", "-b", &branch, at, "origin/main"],
+            &[],
+        );
+        git(&wt, &["add", file], &[(file, text.as_bytes())]);
+        git(&wt, &["commit", "-qm", "theirs"], &[]);
+        let ran = |args: &[&str]| {
+            let (code, out) = lane.run("other", args);
+            assert_eq!(code, 0, "{out}");
+            out
+        };
+        ran(&["work", "create", "--title", "o"]);
+        ran(&["work", "claim", id, "--worktree", at, "--branch", &branch]);
+        let (pr, since) = (format!("o/r#{id}"), lane.updated(id));
+        ran(&[
+            "work",
+            "update",
+            id,
+            "--pr",
+            &pr,
+            "--expected-updated-at",
+            &since,
+        ]);
+        if id == "4" {
+            std::fs::remove_dir_all(&wt).unwrap();
+        }
+    }
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(1);
+    let asked = lane.prompts(HIGH_RISK).remove(0);
+    let others = asked
+        .split("## The other open pull requests")
+        .nth(1)
+        .unwrap();
+    assert!(others.contains("### o/r#2") && others.contains("+long line of the other"));
+    assert!(others.contains("Only the first") && others.len() < 80 * 1024);
+    assert!(!others.contains("o/r#3"), "it shares no file");
+    let unread = others.split("### o/r#4").nth(1).unwrap();
+    assert!(unread.contains("could not be read"), "{unread}");
+}
+
+#[test]
+fn a_lane_that_is_over_gets_no_high_risk_review() {
+    let lane = handed_off(HIGH, &high_runs(json!([])));
+    let since = lane.updated("1");
+    let cancel = ["work", "cancel", "1", "--expected-updated-at", &since];
+    let (code, out) = lane.run("lane", &cancel);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(lane.starts(), 0);
+    let (code, err) = lane.run(
+        "queue",
+        &["check", "run", "high-risk-review", "--work", "1"],
+    );
+    assert!(code == 1 && err.to_string().contains("is over"), "{err}");
+    assert_eq!(lane.prompts(HIGH_RISK).len(), 0);
+}
+
+/// The orchestrator's `ready:` line waits for the review, an hour at most.
+#[test]
+fn a_ready_line_waits_for_the_high_risk_review_an_hour_at_most() {
+    let lane = handed_off(HIGH, &seconded(clean(), json!([])));
+    let line = || {
+        let out = lane.brief();
+        assert_eq!(out["lanes"].as_array().unwrap().len(), 1, "{out}");
+        out["judge"].to_string().contains("ready:1:")
+    };
+    assert_eq!(lane.queue_run(), "handed off");
+    lane.high_risk_ends(1);
+    assert!(lane.is_ready() && !line(), "one more try is to come");
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(2);
+    assert!(line(), "it is not tried again");
+
+    let lane = handed_off(HIGH, &seconded(clean(), json!([])));
+    assert_eq!(lane.queue_run(), "handed off");
+    lane.high_risk_ends(1);
+    let sql =
+        "UPDATE lanes SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '-61 minutes')";
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    db.execute(sql, []).unwrap();
+    let out = lane.brief();
+    assert!(out["judge"].to_string().contains("ready:1:"), "{out}");
+}
+
+impl Lane {
+    fn brief(&self) -> Value {
+        let db = rusqlite::Connection::open(&self.db).unwrap();
+        let slug = |to: Option<&str>| {
+            db.execute("UPDATE lanes SET repo_slug = ?1", [to]).unwrap();
+        };
+        slug(Some("o/r"));
+        let mut brief = Command::new(BIN);
+        brief.arg("--db").arg(&self.db).env(
+            "PATH",
+            format!(
+                "{}:{}",
+                self.dir.path().join("bin").display(),
+                common::path()
+            ),
+        );
+        let out = brief
+            .args(["brief", "--repo", "o/r", "--json"])
+            .output()
+            .unwrap();
+        // The fake gh knows no default branch, which a check asks for once the repo is known.
+        slug(None);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
+    }
+}
