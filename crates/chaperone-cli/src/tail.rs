@@ -287,13 +287,20 @@ fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<(Vec<String>, Option<
         return Err("its jobs were not read".into());
     }
     let jobs = jobs.into_iter().flatten();
+    let lost = jobs.clone().any(Value::is_null);
     let jobs = jobs.filter(|c| c["checkSuite"]["workflowRun"].is_object());
+    let no_notes = |c: &Value| {
+        let notes = c["annotations"]["nodes"].as_array();
+        c["conclusion"] == "CANCELLED" && notes.is_none_or(|n| n.contains(&Value::Null))
+    };
+    let lost = lost || jobs.clone().any(no_notes);
     let red = jobs.filter(red).filter_map(|c| c["name"].as_str());
     let unread = runs.filter(|s| s["conclusion"] == "STARTUP_FAILURE");
     let unread = unread.map(|_| "a workflow that could not start");
     let red = red.chain(unread).map(String::from).collect();
     let open = match running {
         true => Some("a workflow run is not finished".into()),
+        false if lost => Some("some of its jobs were not read".into()),
         false => part(checks).map(|part| format!("of its checks, {part}")),
     };
     Ok((red, open))

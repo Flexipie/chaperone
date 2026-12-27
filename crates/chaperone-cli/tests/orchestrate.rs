@@ -3476,6 +3476,33 @@ fn jobs_github_did_not_give_are_read_again() {
     assert_eq!(why(&s), "red after the merge: test (macos)");
 }
 
+fn waits_until_read(part: &str) {
+    let s = Setup::new(1);
+    s.on();
+    let job = ("test (macos)", "CANCELLED", TIMEOUT);
+    s.merged(&"a".repeat(40), "COMPLETED", &[job]);
+    let checks = std::fs::read_to_string(s.path("checks")).unwrap();
+    let mut cut: Value = serde_json::from_str(&checks).unwrap();
+    let commit = &mut cut["data"]["p0"]["pullRequest"]["mergeCommit"];
+    let jobs = &mut commit["statusCheckRollup"]["contexts"]["nodes"];
+    *jobs.pointer_mut(part).unwrap() = Value::Null;
+    s.set("checks", &cut.to_string());
+    let why = |s: &Setup| s.ok("queue", &["queue", "run"])["ci"][0]["why"].take();
+    assert_eq!(why(&s), "some of its jobs were not read");
+    s.set("checks", &checks);
+    assert_eq!(why(&s), "red after the merge: test (macos)");
+}
+
+#[test]
+fn a_cancelled_job_without_its_annotations_is_read_again() {
+    waits_until_read("/0/annotations");
+}
+
+#[test]
+fn a_job_github_left_empty_is_read_again() {
+    waits_until_read("/0");
+}
+
 #[test]
 fn of_two_passes_that_read_a_merge_at_once_one_records_it() {
     let s = Setup::new(1);
