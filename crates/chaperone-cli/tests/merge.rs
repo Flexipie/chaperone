@@ -2038,7 +2038,6 @@ fn full_send_lifts_no_other_refusal() {
     assert!(ok, "{asked}");
     refused("the owner overruled a choice on lane 1");
 
-    // Without the owner's override the lane needs its gates, the second review among them.
     assert!(lane.run("owner", &["work", "ready", "1", "--clear"]).0);
     refused("the lane is not ready");
     assert!(lane.run("owner", &["work", "ready", "1", "--yes"]).0);
