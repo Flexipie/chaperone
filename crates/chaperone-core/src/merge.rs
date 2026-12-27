@@ -61,7 +61,7 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// still hold it; a PR already merged at that head is only recorded.
 /// `by` is who the caller says it acts as: an orchestrator does not merge
 /// above the repo's tier ([`crate::risk`]) without the owner's approval of
-/// that commit, or before CI has passed.
+/// that commit or full send on the lane, or before CI has passed.
 /// `from` names the caller in the done handoff and the prompt; `herdr`
 /// is the CLI the prompt goes through, `held` the caller's own refusal of an
 /// open PR. `Ok(Err(why))` is a refusal,

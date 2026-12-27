@@ -27,7 +27,7 @@ Options:
           Merge over people's unresolved review threads, with why, one line: kept in the ledger. The owner's only
 
       --by <BY>
-          Who you act as (default: owner). --agent orchestrator is always the orchestrator, who may only merge a commit the owner approved above the base profile's `[risk] orchestrator` tier (low without one)
+          Who you act as (default: owner). --agent orchestrator is always the orchestrator, who above the base profile's `[risk] orchestrator` tier (low without one) may only merge a commit the owner approved, or a lane with full send on
           
           [possible values: orchestrator, owner]
 

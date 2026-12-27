@@ -1633,6 +1633,30 @@ fn full_send_ends_with_the_item() {
     assert_consistent(&path);
 }
 
+#[test]
+fn a_queued_issues_work_id_switches_the_issue() {
+    let (_dir, path, ledger) = ledger();
+    let lane = create(&ledger, "o/r#1");
+    let id = lane.to_string();
+    let item_on = || ledger.queue().unwrap().items[0].full_send.is_some();
+    add(&ledger, "o/r#1", &[]).unwrap();
+    send(&ledger, "o/r#1", true).unwrap();
+    send(&ledger, &id, false).unwrap();
+    assert!(!item_on());
+    let on = send(&ledger, &id, true).unwrap();
+    assert!(item_on());
+    claim(&ledger, lane);
+    assert_eq!(sent(&ledger, lane), Some(on));
+
+    let other = create(&ledger, "o/r#2");
+    add(&ledger, "o/r#2", &[]).unwrap();
+    send(&ledger, "o/r#2", true).unwrap();
+    send(&ledger, &other.to_string(), false).unwrap();
+    claim(&ledger, other);
+    assert_eq!(sent(&ledger, other), None, "off by its work id stays off");
+    assert_consistent(&path);
+}
+
 /// (case no-words)
 #[test]
 fn only_the_owner_turns_full_send_on_and_anyone_off() {

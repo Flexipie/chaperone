@@ -825,8 +825,9 @@ fn gone_on(_: &str) -> Result<Infallible, String> {
 #[derive(Args, Debug, Clone)]
 pub struct ByArgs {
     /// Who you act as (default: owner). --agent orchestrator is always the
-    /// orchestrator, who may only merge a commit the owner approved above the
-    /// base profile's `[risk] orchestrator` tier (low without one)
+    /// orchestrator, who above the base profile's `[risk] orchestrator` tier
+    /// (low without one) may only merge a commit the owner approved, or a lane
+    /// with full send on
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     by: Option<String>,
 }
