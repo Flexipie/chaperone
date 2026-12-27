@@ -811,6 +811,7 @@ impl Cmd {
             | Cmd::Slot(_)
             | Cmd::Install
             | Cmd::Uninstall
+            | Cmd::Suite(SuiteCmd::Wanted { .. })
             | Cmd::Timer(TimerCmd::Check) => None,
             Cmd::Suite(_) => Some("suite"),
             Cmd::Timer(TimerCmd::Install) => Some("timer install"),
@@ -821,6 +822,11 @@ impl Cmd {
 
 #[derive(Subcommand, Debug)]
 pub enum SuiteCmd {
+    /// The suites ready lanes wait for a machine that runs this system to run
+    Wanted {
+        #[arg(long)]
+        system: String,
+    },
     /// On stdin what another machine could run now; prints the one it is to run
     Offer,
     /// On stdin the result of one

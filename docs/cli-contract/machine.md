@@ -26,6 +26,9 @@
 `hook`: read; `stop-failure`, `resume` and `prompt` write, as do `session-start` and `stop` that hand over an answer, and any that
 stops a session for its account. No actor. Hidden.
 
+`suite wanted`: read; what `queue run` on another machine asks before it offers, `{items: [{work_id, repo, head, suite, needs}]}`.
+Hidden.
+
 `suite offer`: write, no event; JSON on stdin. Only from another machine's chaperone, as the owner. No actor. Hidden.
 
 `suite record`: write; JSON on stdin. As `suite offer`; the event's actor is `queue`, `run`. No actor. Hidden.
