@@ -30,7 +30,7 @@ impl SpecSection {
 
 /// One line of the `## decisions` section: `- [slice N] Q: ... A: ...
 /// (agreed: where, date)`. A line without that shape still counts, as
-/// `text` alone.
+/// `text` alone. An `A:` in the question is written `A\:`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Decision {
     /// The slice it is about; None = the whole spec.
@@ -165,8 +165,31 @@ fn item_text(line: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+/// The question with a backslash more in each ` A:` and ` A\:`, so the first
+/// ` A:` of the line starts the answer.
+pub(crate) fn escape_question(question: &str) -> String {
+    each_answer_mark(question, |word| word.replacen('A', "A\\", 1))
+}
+
+fn unescape_question(question: &str) -> String {
+    each_answer_mark(question, |word| word.replacen("A\\", "A", 1))
+}
+
+fn each_answer_mark(question: &str, change: impl Fn(&str) -> String) -> String {
+    let is_mark = |word: &str| {
+        word.strip_prefix('A')
+            .is_some_and(|rest| rest.trim_start_matches('\\').starts_with(':'))
+    };
+    let words = question.split(' ').map(|word| match is_mark(word) {
+        true => change(word),
+        false => word.to_string(),
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
 fn parse_decision(text: &str) -> Decision {
-    let mut rest = text.trim();
+    let text = text.trim();
+    let mut rest = text;
     let mut slice = None;
     if let Some((tag, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']'))
         && let Some(n) = tag
@@ -189,16 +212,20 @@ fn parse_decision(text: &str) -> Decision {
         ),
         _ => (rest, None),
     };
-    let (question, answer) = match body.strip_prefix("Q:").and_then(|q| q.split_once(" A:")) {
-        Some((q, a)) => (Some(q.trim().to_string()), Some(a.trim().to_string())),
-        None => (None, None),
+    let (question, answer, text) = match body.strip_prefix("Q:").and_then(|q| q.split_once(" A:")) {
+        Some((q, a)) => {
+            let question = unescape_question(q.trim());
+            let text = text.replacen(q.trim(), &question, 1);
+            (Some(question), Some(a.trim().to_string()), text)
+        }
+        None => (None, None, text.to_string()),
     };
     Decision {
         slice,
         question,
         answer,
         agreed,
-        text: text.trim().to_string(),
+        text,
     }
 }
 
