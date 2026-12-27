@@ -7,7 +7,7 @@
 files the lane changes: the `AGENTS.md` and `CLAUDE.md` of each folder above one, and the `.md` and `.mdc` files of `.agents/rules`,
 `.claude/rules` and `.cursor/rules` whose `paths:` or `globs:` match one (or that have none). Most folders
 first, counting those in an `AGENTS.md` or `CLAUDE.md` file's path or before the first `*` of the pattern that matches (none: 0),
-32 KiB in all. The section names what it cuts or leaves out, the symlinks and `@` imports it does not follow (unless it reads the file they name),
+32 KiB in all. The section names what it cuts or leaves out, the symlinks and `@` imports it does not follow (unless it reads the file they name), a submodule,
 and a pattern it cannot read (`*` and `**` are all it knows), whose file counts as matching. The rules set no limit and skip no
 file. `review eval` and `review pr` give the same.
 

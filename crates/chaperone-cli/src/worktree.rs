@@ -890,29 +890,42 @@ pub fn repo_rules(
         .iter()
         .flat_map(|f| ["AGENTS.md", "CLAUDE.md"].map(|n| f.join(n).display().to_string()));
     let named: BTreeSet<String> = named.collect();
-    let mut args = vec![
-        "--literal-pathspecs",
-        "ls-tree",
-        "-r",
-        "-z",
-        "--long",
-        &commit,
-        "--",
-    ];
-    args.extend(RULE_DIRS);
-    args.extend(named.iter().map(String::as_str));
-    let (tree, cut) = git(bin, dir, &args, deadline, TREE_BYTES).map_err(failed)?;
-    if cut {
-        return Err(Error::Invalid(
-            "the repo's rule files: too many to list".into(),
-        ));
-    }
-    let tree = String::from_utf8_lossy(&tree);
+    let list = |how: &str, paths: &[&str]| {
+        let args = [
+            "--literal-pathspecs",
+            "ls-tree",
+            how,
+            "--long",
+            &commit,
+            "--",
+        ];
+        let args = [&args[..], paths].concat();
+        match git(bin, dir, &args, deadline, TREE_BYTES).map_err(failed)? {
+            (_, true) => Err(Error::Invalid(
+                "the repo's rule files: too many to list".into(),
+            )),
+            (tree, false) => Ok(String::from_utf8_lossy(&tree).into_owned()),
+        }
+    };
+    // Git lists nothing under a parent that is a link or a submodule.
+    let parents = list("-z", &RULE_DIRS.map(|d| d.trim_end_matches("/rules")))?;
+    let paths: Vec<&str> = named.iter().map(String::as_str).collect();
+    let tree = list("-rz", &[&RULE_DIRS[..], &paths].concat())?;
     // `<mode> <type> <id> <size>\t<path>\0`
-    let rows = tree.split('\0').filter_map(|row| row.split_once('\t'));
+    let rows = |tree| str::split(tree, '\0').filter_map(|row| row.split_once('\t'));
     let (mut found, mut notes) = (Vec::new(), Vec::new());
+    for (cols, path) in rows(&parents) {
+        if cols.starts_with("120000") {
+            notes.push(format!("`{path}`: a symlink, not followed"));
+        }
+    }
+    for (cols, path) in rows(&parents).chain(rows(&tree)) {
+        if cols.starts_with("160000") {
+            notes.push(format!("`{path}`: a submodule, not followed"));
+        }
+    }
     let (mut rule_files, mut links) = (Vec::new(), Vec::new());
-    for (cols, path) in rows {
+    for (cols, path) in rows(&tree) {
         let nested = named.contains(path);
         let cols: Vec<_> = cols.split_whitespace().collect();
         let [mode, "blob", id, bytes] = cols[..] else {
@@ -1381,5 +1394,44 @@ mod tests {
         let gone = "1".repeat(40);
         std::fs::write(wt.join(".git/refs/remotes/origin/main"), gone + "\n").unwrap();
         assert!(rules(&["a/b/x.rs"]).is_err());
+    }
+
+    /// Git lists nothing below these, so each is named; a repo with neither
+    /// them nor a rule file gets nothing.
+    #[test]
+    fn rule_folders_git_does_not_enter_are_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path();
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C").arg(wt);
+            cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            assert!(cmd.args(args).output().unwrap().status.success());
+        };
+        let rules = |message: &str| {
+            run(&["commit", "-q", "-m", message]);
+            run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            repo_rules(Path::new("git"), wt, deadline, &["a/x.rs"]).unwrap()
+        };
+        run(&["init", "-q"]);
+        std::fs::create_dir(wt.join(".claude")).unwrap();
+        std::fs::write(wt.join(".claude/settings.json"), "{}").unwrap();
+        run(&["add", "-A"]);
+        assert_eq!(rules("none"), (vec![], vec![]));
+
+        run(&["rm", "-rq", ".claude"]);
+        std::os::unix::fs::symlink("tools/claude", wt.join(".claude")).unwrap();
+        run(&["add", "-A"]);
+        for path in [".agents", ".cursor/rules/shared"] {
+            let submodule = format!("160000,{},{path}", "1".repeat(40));
+            run(&["update-index", "--add", "--cacheinfo", &submodule]);
+        }
+        let notes = [
+            "`.claude`: a symlink, not followed",
+            "`.agents`: a submodule, not followed",
+            "`.cursor/rules/shared`: a submodule, not followed",
+        ];
+        assert_eq!(rules("both"), (vec![], notes.map(String::from).to_vec()));
     }
 }
