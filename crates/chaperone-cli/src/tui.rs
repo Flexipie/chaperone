@@ -1,6 +1,6 @@
 //! `chaperone` with no command: the terminal UI (#490). It shows the rows
-//! `inbox`, `lanes`, `lane`, `queue list` and `plans` print and calls the writes `answer` and
-//! `merge` call, and the queue's (#494).
+//! `inbox`, `lanes`, `lane`, `queue list`, `plans` and `bots list` print and calls the writes
+//! `answer` and `merge` call, the queue's (#494) and the bots' (#735).
 
 mod app;
 mod data;
@@ -31,7 +31,7 @@ use crate::cli::ActorArgs;
 use crate::machines::Machines;
 use crate::output::{CliError, Outcome};
 use app::App;
-pub use data::{ASKS_FOR_WORK, age, orchestrator_agent, owner_asks, tell_orchestrator};
+pub use data::{ASKS_FOR_WORK, age, lasted, orchestrator_agent, owner_asks, tell_orchestrator};
 use data::{Binary, Job, Read, Snapshot, Want};
 
 const SPINNER_TURN: Duration = Duration::from_millis(120);

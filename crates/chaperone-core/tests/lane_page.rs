@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::git::{changed_files, commit_files, git_bin, head};
 use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
 use chaperone_core::pipeline::Phase;
+use chaperone_core::stats::Cohort;
 use chaperone_core::work::{Brief, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words};
 use common::actor;
 use serde_json::{Value, json};
@@ -185,6 +186,48 @@ fn the_step_is_what_the_ledger_recorded() {
     assert_eq!(row.progress.step, "claimed");
     assert_eq!(row.progress.quiet_h, 5);
     drop(dir);
+}
+
+/// A takeover, a reopen and a second claim leave the start at the first claim, for the list, the
+/// page and `stats`; the page has when each happened.
+#[test]
+fn a_lane_keeps_its_first_start() {
+    let (_dir, path, ledger) = common::ledger();
+    let id = lane(&ledger, "o/r", Some(PRE), Some(OLD));
+    let at = |hour: u32| format!("2027-01-01T{hour:02}:00:00.000Z");
+    let take = ClaimInput {
+        takeover: true,
+        ..ClaimInput::default()
+    };
+    let queued = UpdateInput {
+        status: Some("queued".into()),
+        ..UpdateInput::default()
+    };
+    let two = actor("2");
+    let taken = ledger.work_claim(&two, id, &take, Some(&at(1)), false);
+    taken.unwrap().unwrap();
+    let done = UpdateInput {
+        status: Some("cancelled".into()),
+        ..UpdateInput::default()
+    };
+    for (update, hour) in [(&done, 2), (&queued, 3)] {
+        let updated = ledger.work_update(&two, id, update, None, Some(&at(hour)), false);
+        updated.unwrap().unwrap();
+    }
+    let again = ledger.work_claim(&actor("3"), id, &ClaimInput::default(), Some(&at(4)), false);
+    assert_eq!(again.unwrap().unwrap().claimed_at, Some(at(4)));
+
+    let row = ledger.lanes(&at(5), false, None).unwrap().remove(0);
+    assert_eq!(row.started_at.as_deref(), Some(OLD));
+    let story = ledger.lane_story(&id.to_string(), &at(5), &Evidence::beside(&path));
+    let story = story.unwrap().unwrap();
+    assert_eq!(story.started_at.as_deref(), Some(OLD));
+    assert_eq!(
+        (story.taken_over_at, story.reopened_at),
+        (Some(at(1)), Some(at(3)))
+    );
+    let stats = ledger.stats(&Cohort::Work(vec![id]), false);
+    assert_eq!(stats.unwrap().unwrap()["lanes"][0]["claimed_at"], OLD);
 }
 
 /// The owner's approval is of one PR at one commit.

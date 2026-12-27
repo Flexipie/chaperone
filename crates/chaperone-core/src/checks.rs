@@ -53,6 +53,8 @@ pub struct CheckInput {
     /// A smoke claim's run of its command (`check record --run`): `argv`
     /// and `exit`, null when it was killed or timed out.
     pub run: Option<Value>,
+    /// Where `run` ran, as [`RunInput::machine`].
+    pub machine: Option<Value>,
     /// A [`SMALL_CHANGE`] smoke skip's `{from, code_lines, note}`.
     pub small_change: Option<Value>,
 }
@@ -116,6 +118,8 @@ pub struct RunInput {
     pub evidence_ref: Option<String>,
     pub bin: String,
     pub version: String,
+    /// `{name, system}` it ran on; none for a result that ran elsewhere.
+    pub machine: Option<Value>,
     /// When its `check run` started; none writes no `elapsed_ms`.
     pub started: Option<Instant>,
     /// How long its harness checkout took; none when it built none.
@@ -480,6 +484,9 @@ impl Ledger {
         if let Some(run) = &input.run {
             payload.rest.insert("run".into(), run.clone());
         }
+        if let Some(machine) = &input.machine {
+            payload.rest.insert("machine".into(), machine.clone());
+        }
         if let Some(small) = &input.small_change {
             payload.rest.insert(SMALL_CHANGE.into(), small.clone());
         }
@@ -700,8 +707,9 @@ impl Ledger {
     }
 
     /// [`Ledger::check_run`] under `key`, `skipped` when it did not `ran`
-    /// (a session that gave no answer: its fields say why).
-    pub(crate) fn finish_run(
+    /// (a session that gave no answer, a machine that can run none of it: its
+    /// fields say why).
+    pub fn finish_run(
         &self,
         actor: &Actor,
         input: &RunInput,
@@ -725,6 +733,9 @@ impl Ledger {
             "producer".into(),
             json!({"kind": "harness", "bin": input.bin, "version": input.version}),
         );
+        if let Some(machine) = &input.machine {
+            payload.rest.insert("machine".into(), machine.clone());
+        }
         if let Some(started) = input.started {
             let ms = started.elapsed().as_millis() as u64;
             payload.rest.insert("elapsed_ms".into(), json!(ms));

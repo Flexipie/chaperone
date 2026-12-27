@@ -14,6 +14,9 @@ Options:
       --after <KEY>                Wait until this key's work item is merged or done, or, for a GitHub key with no lane anywhere, until GitHub calls it completed or merged (repeat the flag for more)
       --title <TEXT>               The issue's title, for a tracker key this machine's daisy app cannot read
       --source-text-stdin          Read the issue's title and text from stdin, as JSON {"title", "body"}: its lane starts and its reviewers read it on a machine without daisy
+      --reason <TEXT>              Why the work exists, in one to three plain sentences on one line: what happened or who asked, and what goes wrong without it. The merge page and the review start with it
+      --when <TEXT>                When that happened or was asked
+      --link <URL>                 Where it is written down: the message, the error, the lane or the measurement (default: the issue)
       --agent <AGENT>              The CLI that runs the lane, not you: see --actor-agent [possible values: claude, codex, cursor]
       --direct                     Straight to a lane: the repo's orchestrator plans nothing first
       --approve                    Start it only once you approved the orchestrator's plan: an answer to its question that does not begin with yes, ok or approved sends the plan back

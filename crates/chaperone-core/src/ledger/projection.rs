@@ -81,8 +81,7 @@ pub(crate) fn project(
     // and the complete review that covers the commit.
     let mut on_head: BTreeMap<String, Payload> = BTreeMap::new();
     let (mut claim, mut complete, mut covering) = (None, BTreeSet::new(), None);
-    // Whether each commit's newest harness `tests` passed, for a carried pass.
-    let mut tests_on = BTreeMap::new();
+    let mut tests_on: BTreeMap<String, Payload> = BTreeMap::new();
     // The newest size waiver's raised limit, on any commit of the lane.
     let mut waived_to = None;
     while let Some(row) = rows.next()? {
@@ -104,11 +103,9 @@ pub(crate) fn project(
                 .head_sha
                 .as_deref()
                 .filter(|_| harness && check == "tests")
+                && !tests_on.get(sha).is_some_and(|old| stands(old, p))
             {
-                tests_on.insert(
-                    sha.to_string(),
-                    p.rest.get("result") == Some(&json!("pass")),
-                );
+                tests_on.insert(sha.to_string(), p.clone());
             }
             if let Some(head) = head
                 && p.head_sha.as_deref().is_some_and(|s| same_commit(head, s))
@@ -119,7 +116,9 @@ pub(crate) fn project(
                     let original = from.unwrap_or(e.id);
                     covering = complete.contains(&original).then_some(original);
                 } else if harness {
-                    on_head.insert(check, p.clone());
+                    if !on_head.get(&check).is_some_and(|old| stands(old, p)) {
+                        on_head.insert(check, p.clone());
+                    }
                 } else if check == "smoke" && producer == Some(&json!("session")) {
                     claim = Some(p.clone());
                 }
@@ -273,17 +272,18 @@ pub(crate) fn project(
             f.set(&format!("{check}.passed"), passed);
         }
         let from = field("diff", "tests_carried_from").and_then(Value::as_str);
-        f.set(
-            "tests.carried",
-            from.is_some_and(|sha| tests_on.get(sha) == Some(&true)),
-        );
+        let tests_pass = |sha: &str| tests_on.get(sha).is_some_and(passed);
+        f.set("tests.carried", from.is_some_and(tests_pass));
         let left = field("diff", "tests_left_to_ci").and_then(|l| l["from"].as_str());
         let ran_here = on_head.contains_key("tests") && field("tests", "ci").is_none();
         f.set(
             "tests.left_to_ci",
-            !ran_here && left.is_some_and(|sha| tests_on.get(sha) == Some(&true)),
+            !ran_here && left.is_some_and(tests_pass),
         );
-        f.set("smoke.claimed", claim.as_ref().is_some_and(claim_ok));
+        // A smoke this machine can run none of is no reason to go by the lane's word.
+        let none_here = (on_head.get("smoke")).is_some_and(|p| p.outcome.as_deref() != Some("ran"));
+        let claimed = !none_here && claim.as_ref().is_some_and(claim_ok);
+        f.set("smoke.claimed", claimed);
         let smokes = smokes(conn, lane_id, false)?;
         let passed = |sha: &&str| smokes.iter().any(|(s, ok)| s == sha && *ok);
         let own = on_head.contains_key("smoke")
@@ -342,6 +342,20 @@ pub(crate) fn project(
     Ok(f)
 }
 
+fn passed(p: &Payload) -> bool {
+    p.rest.get("result") == Some(&json!("pass"))
+}
+
+/// Whether the harness's failed `old` still stands after its `new` run of that check on that
+/// commit: `new` could not run a suite that `old` ran.
+pub(crate) fn stands(old: &Payload, new: &Payload) -> bool {
+    let list = |p: &Payload, key: &str| p.rest.get(key).and_then(Value::as_array).cloned();
+    let ran = list(old, "suites").unwrap_or_default();
+    let not_run = list(new, "not_run").unwrap_or_default();
+    old.rest.get("result") == Some(&json!("fail"))
+        && not_run.iter().any(|s| ran.contains(&s["name"]))
+}
+
 /// Whether a session's smoke claim ran its command to exit 0 with evidence.
 fn claim_ok(p: &Payload) -> bool {
     let files = p.rest.get("evidence_files").and_then(Value::as_array);
@@ -352,9 +366,9 @@ fn claim_ok(p: &Payload) -> bool {
 }
 
 /// Each commit of lane `lane_id` with a smoke, the newest smoke first, and whether it passed
-/// there: its newest harness smoke passed, or it has none and its newest session claim is
-/// [`claim_ok`]; with `harness`, only its newest harness smoke passed. A carried or skipped
-/// smoke passes no commit.
+/// there: its harness smoke (the newest, or a failed one that [`stands`]) passed, or it has none
+/// and its newest session claim is [`claim_ok`]; with `harness`, only the first. A carried or
+/// skipped smoke passes no commit.
 pub(crate) fn smokes(
     conn: &Connection,
     lane_id: i64,
@@ -365,7 +379,7 @@ pub(crate) fn smokes(
            AND json_extract(payload_json, '$.check') = 'smoke' ORDER BY id"
     ))?;
     let mut rows = stmt.query([lane_id])?;
-    let mut on: BTreeMap<String, (i64, Option<bool>, bool)> = BTreeMap::new();
+    let mut on: BTreeMap<String, (i64, Option<Payload>, bool)> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let e = event_from_row(row)?;
         let p = &e.payload;
@@ -376,7 +390,8 @@ pub(crate) fn smokes(
         smoke.0 = e.id;
         match p.rest.get("producer").and_then(|v| v.get("kind")) {
             Some(k) if *k == json!("harness") => {
-                smoke.1 = Some(p.rest.get("result") == Some(&json!("pass")));
+                let old = smoke.1.take().filter(|old| stands(old, p));
+                smoke.1 = old.or_else(|| Some(p.clone()));
             }
             Some(k) if *k == json!("session") => smoke.2 = claim_ok(p),
             _ => {}
@@ -386,7 +401,7 @@ pub(crate) fn smokes(
     on.sort_by_key(|(_, (id, ..))| std::cmp::Reverse(*id));
     Ok(on
         .into_iter()
-        .map(|(sha, (_, ran, claim))| (sha, ran.unwrap_or(claim && !harness)))
+        .map(|(sha, (_, ran, claim))| (sha, ran.map_or(claim && !harness, |p| passed(&p))))
         .collect())
 }
 
@@ -870,6 +885,59 @@ requires = ["quality_gate_before_pr"]
         assert_eq!(f.get("smoke.passed"), &Fact::Absent);
         lane.on("smoke", HEAD, "harness", json!({"result": "fail"}));
         assert_eq!(at(HEAD).get("smoke.passed"), &Fact::Bool(false));
+    }
+
+    /// A run that could not run a suite is no fix of a run where it failed.
+    #[test]
+    fn a_failed_suite_stands_until_it_runs_again() {
+        let lane = Lane::new("code");
+        let mac = json!([{"name": "mac", "why": "w"}]);
+        let carried = json!({"tests_carried_from": HEAD, "smoke_carried_from": HEAD});
+        lane.on("diff", OTHER, "harness", carried);
+        for check in ["tests", "smoke"] {
+            let run = |rest: Value| lane.on(check, HEAD, "harness", rest);
+            let passes = |want: bool| {
+                let fact = |head, path: &str| lane.facts_at(Some(head)).get(path).clone();
+                assert_eq!(fact(HEAD, &format!("{check}.passed")), Fact::Bool(want));
+                assert_eq!(fact(OTHER, &format!("{check}.carried")), Fact::Bool(want));
+                let newest = crate::verdict::newest(&lane.ledger, 1, check, HEAD).unwrap();
+                assert_eq!(passed(&newest.unwrap().1), want, "{check}");
+                let from = match check {
+                    "tests" => crate::verdict::passing_tests(&lane.ledger, 1),
+                    _ => crate::verdict::passing_smoke(&lane.ledger, 1, true),
+                };
+                assert_eq!(from.unwrap().is_some(), want, "{check}");
+            };
+            run(json!({"result": "fail", "suites": []}));
+            run(json!({"result": "pass", "suites": [], "not_run": mac}));
+            passes(true);
+            run(json!({"result": "fail", "suites": ["mac"]}));
+            run(json!({"result": "fail", "suites": [], "not_run": mac}));
+            run(json!({"result": "pass", "suites": [], "not_run": mac}));
+            passes(false);
+            run(json!({"result": "pass", "suites": ["mac"]}));
+            passes(true);
+        }
+    }
+
+    #[test]
+    fn a_claim_is_no_stand_in_for_a_smoke_no_machine_here_can_run() {
+        let lane = Lane::new("code");
+        let claimed = || lane.facts_at(Some(HEAD)).get("smoke.claimed").clone();
+        let files = json!({"evidence_files": [{"path": "out.txt"}]});
+        lane.on("smoke", HEAD, "session", files);
+        assert_eq!(claimed(), Fact::Bool(true));
+        let rest = json!({"producer": {"kind": "harness"}, "reason": "machine"});
+        let mut p = Payload {
+            check: Some("smoke".into()),
+            outcome: Some("skipped".into()),
+            head_sha: Some(HEAD.into()),
+            ..Payload::default()
+        };
+        p.rest = rest.as_object().unwrap().clone();
+        lane.apply(EventKind::CheckFinished, p, T[1]);
+        assert_eq!(claimed(), Fact::Bool(false));
+        assert_eq!(lane.facts_at(Some(HEAD)).get("smoke.passed"), &Fact::Absent);
     }
 
     /// The review that covers the commit is its newest harness review when

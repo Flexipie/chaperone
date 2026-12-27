@@ -13,6 +13,7 @@ use chaperone_core::work::{MergePage, WorkItem};
 use serde_json::json;
 
 use crate::checks::{self, RUN_TIMEOUT, refuse};
+use crate::machines::ran_on;
 use crate::output::{CliError, ErrorBody, Outcome};
 
 /// Runs in a process of its own, so a ready handoff neither waits for it nor fails with it.
@@ -53,6 +54,7 @@ pub fn run(
         return crate::work::one(json!({"work_id": work, "head_sha": head, "already": true}));
     }
     let mut input = checks::run_input(work, explain::CHECK, head, String::new())?;
+    input.machine = Some(ran_on(db)?);
     let recorded = match ask(ledger, (db, &store), &story.item, &page, &mut input, actor) {
         Ok(recorded) => recorded,
         Err(e) => explain::failed(ledger, actor, input, &ErrorBody::from_cli(&e).message)??,

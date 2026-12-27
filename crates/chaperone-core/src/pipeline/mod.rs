@@ -353,9 +353,9 @@ mod tests {
     use super::*;
 
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
-    const LEAN6_HASH: &str = "a441df2839f07c2b912027ad096cc5d1481dd3cc83e4de3dcb0013606ffcf141";
-    const LEAN7_HASH: &str = "4da4acaf93ee3830ad5aa0eb4474f5e660c353541ca6a55f1c2444a171f35910";
-    const LEAN8_HASH: &str = "2671f47f5eaa7c9cb5f5304616ae1385fe0299f4f1ff9bf7a60c612fa4232a43";
+    const LEAN6_HASH: &str = "ea6f2985030ea83a8903228dba7583f1bfc7876d082df7d17e0621a60582d004";
+    const LEAN7_HASH: &str = "8c37b2849e451402048887c006b695c1b9d2d6a7b07e8b461ef4d780f10e42c7";
+    const LEAN8_HASH: &str = "95282928145ecfa0946beafc83b02e98b8d58e8f213524e251f6cb8b027890ad";
 
     const MINI: &str = r#"
 schema = 1

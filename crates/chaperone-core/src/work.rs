@@ -21,10 +21,11 @@ pub use self::handoff::{
 };
 pub use self::lane_page::{GateRow, Gates, LanePage, LaneStory, Plan, Question};
 pub use self::lanes::LaneRow;
+pub(crate) use self::lanes::first_claim;
 pub(crate) use self::merge_page::unread_reviews;
 pub use self::merge_page::{
-    CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WORDING,
-    deploy_order,
+    CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WHY,
+    WORDING, deploy_order,
 };
 pub use self::step::{
     CI_MINS, CONFLICTS, CiWait, EMPTY_MINS, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAITS_FOR_CI,

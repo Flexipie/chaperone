@@ -15,6 +15,13 @@ It is a program and its arguments, never a shell line. A program with a `/` in i
 from the folder of `bots.toml`, where the command also runs. Without the file that machine has no bots to show. A repo's
 profile cannot name the command: a repo must not choose what runs on your machine.
 
+## In the terminal UI
+
+With the setting on any machine, `chaperone` with no command has the page Bots (key `6`) and Home one line: how many run now,
+and of how many the last run failed. `↵` opens a bot with its last runs, `R` runs it now, `p` pauses or resumes it; both ask
+first. The bots are read once a minute, and only while Home or Bots is shown. A machine that was not read is named with the
+reason, and its bots stay as last read. Without the setting the UI shows nothing of this.
+
 ## What the command is called with
 
 | Arguments added | It |

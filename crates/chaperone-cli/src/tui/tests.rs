@@ -13,10 +13,13 @@ use ratatui::style::{Color, Modifier};
 use serde_json::{Value, json};
 
 use super::app::{Act, App, Dialog, PANES, Pane, Step, Tab};
-use super::data::{Binary, Job, Read, Snapshot, keep_known, says, snapshot, tell_orchestrator};
+use super::data::{
+    Binary, Job, Read, Snapshot, keep_known, lasted, local, says, snapshot, tell_orchestrator,
+};
 use super::view;
 use crate::cli::ActorArgs;
 use crate::issues::ISSUES;
+use crate::lane::started;
 use crate::machines::Machines;
 use crate::merge::SESSION_MARKERS;
 
@@ -259,20 +262,12 @@ fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
     app.host = "a-host-name".into();
     let rows = screen(&mut app, 80, 24);
     for name in [
-        "LANE", "TITLE", "STEP", "LAST", "MODEL", "ACCOUNT", "MACHINE", "TOKENS",
+        "LANE", "TITLE", "STEP", "LAST", "RUN", "MODEL", "MACHINE", "NEW TOK",
     ] {
         assert!(rows[2].contains(name), "{name}: {}", rows[2]);
     }
     let row = rows.iter().find(|r| r.contains("#1")).unwrap();
-    for value in [
-        "東 京",
-        "…",
-        "review 2",
-        "sonnet-5-6",
-        "personal",
-        "a-host…",
-        "1.8M",
-    ] {
+    for value in ["東 京", "…", "review 2", "sonnet-5-6", "a-host…", "1.8M"] {
         assert!(row.contains(value), "{value}: {row}");
     }
     for key in ['1', '2', '3', '4', 'a', 'n', '?', '/'] {
@@ -284,6 +279,104 @@ fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
             press(&mut app, KeyCode::Esc);
         }
     }
+}
+
+#[test]
+fn start_total_and_account_come_back_in_one_order_and_the_title_keeps_its_width() {
+    let mut new = lane(1, "one", "idle");
+    new["started_at"] = json!("2026-01-01T12:00:00.000Z");
+    new["cache_read_tokens"] = json!(1_300_000_000);
+    new["total_tokens"] = json!(1_301_840_000);
+    // An older chaperone's row has `tokens` alone.
+    let mut app = app(vec![], vec![new, lane(2, "two", "idle")]);
+    app.tab = Tab::Lanes;
+    let day = local("2026-01-01T12:00:00.000Z");
+    let ran = lasted("2026-01-01T12:00:00.000Z", None);
+    let optional = ["TOTAL", "STARTED", "ACCOUNT"];
+    for (width, back) in [(80, 0), (90, 1), (100, 2), (120, 3), (160, 3)] {
+        let shown = screen(&mut app, width, 40);
+        let head = shown[2].clone();
+        for name in [
+            "LANE", "TITLE", "STEP", "LAST", "RUN", "MODEL", "MACHINE", "NEW TOK",
+        ] {
+            assert!(head.contains(name), "{width}, {name}: {head}");
+        }
+        let there = optional.map(|name| head.contains(name));
+        assert_eq!(there, [0, 1, 2].map(|n| n < back), "{width}: {head}");
+        // 22 is what 80 columns gave the title of these rows before RUN came.
+        let title = head.find("STEP").unwrap() - head.find("TITLE").unwrap();
+        assert!(title >= 22, "{width}: {title}");
+
+        let row = |key: &str| shown.iter().find(|r| r.contains(key)).unwrap().clone();
+        let (one, two) = (row("#1 "), row("#2 "));
+        assert!(one.contains(&ran) && one.contains("1.8M"), "{width}: {one}");
+        assert_eq!(one.contains("1301.8M"), back > 0, "{width}: {one}");
+        assert_eq!(one.contains(&day), back > 1, "{width}: {one}");
+        let dashes = two.split_whitespace().filter(|w| *w == "-").count();
+        assert_eq!(dashes, 1 + back.min(2), "{width}: {two}");
+        assert!(two.contains("1.8M"), "{width}: {two}");
+
+        let all = shown.join("\n");
+        for part in [
+            format!("{day}, running {ran}"),
+            "1.8M new, 1300.0M read from cache".into(),
+            "personal".into(),
+        ] {
+            assert!(all.contains(&part), "{width}, no {part}: {all}");
+        }
+    }
+}
+
+#[test]
+fn a_run_time_fits_its_column_and_ends_with_the_lane() {
+    let start = "2026-03-01T00:00:00.000Z";
+    for (end, said) in [
+        ("2026-03-01T00:59:59.000Z", "59m"),
+        ("2026-03-01T01:00:00.000Z", "1h00"),
+        ("2026-03-02T23:59:00.000Z", "47h59"),
+        ("2026-03-03T00:00:00.000Z", "2d0h"),
+        ("2026-03-10T23:59:00.000Z", "9d23h"),
+        ("2026-03-11T00:00:00.000Z", "10d"),
+        ("2026-02-28T00:00:00.000Z", "0m"),
+    ] {
+        assert_eq!(lasted(start, Some(end)), said);
+    }
+    assert_eq!((lasted("", None), local("")), ("-".into(), "-".into()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let ledger = Ledger::open_and_migrate(&db).unwrap();
+    let me = Actor {
+        agent: Some("lane".into()),
+        session: Some("s".into()),
+    };
+    let input = CreateInput {
+        title: "t".into(),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    ledger
+        .work_create(&me, &input, Some(start), false)
+        .unwrap()
+        .unwrap();
+    let claim = ClaimInput::default();
+    ledger
+        .work_claim(&me, 1, &claim, Some(start), false)
+        .unwrap()
+        .unwrap();
+    let mut story = ledger
+        .lane_story("1", &ledger.now().unwrap(), &Evidence::beside(&db))
+        .unwrap()
+        .unwrap();
+    let says = |story: &_| started(story, str::to_string);
+    assert!(says(&story).starts_with(&format!("{start}, running ")));
+    story.item.status = "done".into();
+    story.item.updated_at = "2026-03-01T03:00:00.000Z".into();
+    assert_eq!(says(&story), format!("{start}, ran 3h00"));
+    story.page.merged_at = Some("2026-03-01T02:30:00.000Z".into());
+    story.taken_over_at = Some("then".into());
+    assert_eq!(says(&story), format!("{start}, ran 2h30, taken over then"));
 }
 
 #[test]
@@ -1898,8 +1991,9 @@ fn a_long_title_and_reason_wrap_whole_in_the_list_where_there_is_room() {
     let mut queue = queue(vec![queued("o/r#1", Some(LONG)), queued("o/r#2", None)], 0);
     let read = Read::Issues("o/r".into());
     queue.found(read, listed(vec![issue(2, LONG)]));
-    for app in [&mut lanes, &mut queue] {
-        let list = list_of(&screen(app, 120, 45));
+    // At 120 STARTED, RUN and TOTAL have the room of WAITS FOR (#800).
+    for (app, width) in [(&mut lanes, 160), (&mut queue, 120)] {
+        let list = list_of(&screen(app, width, 45));
         let (first, second) = list.split_at(list.find("#2").unwrap());
         assert!(words_in_order(first) && words_in_order(second), "{list}");
         assert!(!list.contains('…'), "{list}");
@@ -2451,6 +2545,7 @@ fn home_reads_accounts_without_asking_and_says_how_to_list_one() {
             .join("")
             .contains("Reading the accounts")
     );
+    no_bots(&mut app);
     assert_eq!(app.wants(), [Read::KeptPlans]);
     let machines = Machines::load(&db).unwrap();
     app.found(Read::KeptPlans, Read::KeptPlans.run(&db, &machines));
@@ -2507,6 +2602,7 @@ fn home_asks_github_once_for_titles_and_no_other_machine() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = two_machines(dir.path());
     app.tab = Tab::Home;
+    no_bots(&mut app);
     app.found(Read::KeptPlans, Ok(vec![]));
     assert_eq!(app.wants(), [Read::Issues("o/r".into())]);
     app.found(
@@ -2541,6 +2637,7 @@ fn home_asks_again_only_for_an_issue_queued_since_the_last_read() {
     let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
     let mut app = queue(vec![queued("o/r#7", None)], 1);
     app.tab = Tab::Home;
+    no_bots(&mut app);
     app.found(Read::KeptPlans, Ok(vec![]));
     app.issues_read.insert("o/r".into(), ago(100));
     assert_eq!(app.wants(), [], "no title, but it was there at the read");
@@ -2731,4 +2828,216 @@ fn a_failed_read_of_a_pr_keeps_what_was_known_and_alone_needs_nobody() {
     let row = json!({"group": "queue", "state": "not read", "repo": "o/r", "why": "HTTP 502"});
     let app = home(vec![row], vec![]);
     assert!(app.pane(Pane::Needs).is_empty());
+}
+
+fn bots(app: &mut App, rows: Vec<Value>, unread: Value, set: bool) {
+    let read = json!({"rows": rows, "unread": unread, "set": set});
+    app.found(Read::Bots(true, app.bots_acts), Ok(vec![read]));
+}
+
+fn no_bots(app: &mut App) {
+    bots(app, vec![], json!({}), false);
+}
+
+fn bot(machine: &str, id: &str, ok: bool) -> Value {
+    json!({"machine": machine, "id": id, "title": null, "running": null, "paused": false,
+        "stopped": false, "next_run_at": null, "tokens_today": null, "token_limit": null,
+        "at": super::data::now(), "runs": [{"at": "2026-01-01T00:00:00Z", "ok": ok,
+        "result": format!("{id} result"), "said": "a\u{1b}[31m finding", "opened": "o/r#40",
+        "became": "merged"}]})
+}
+
+fn with_bots(all: Vec<Value>) -> App {
+    let mut app = App::of("laptop");
+    app.load(Ok(rows(vec![], vec![])));
+    bots(&mut app, all, json!({}), true);
+    app.tab = Tab::Bots;
+    app
+}
+
+#[test]
+fn without_the_setting_nothing_of_the_bots_is_there() {
+    let mut app = home(vec![], vec![]);
+    let before = screen(&mut app, 100, 40);
+    no_bots(&mut app);
+    assert_eq!(screen(&mut app, 100, 40), before);
+    for key in ['6', 'R'] {
+        press(&mut app, KeyCode::Char(key));
+        assert!(app.tab == Tab::Home && app.toast.is_none(), "{key}");
+    }
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.tab, Tab::Merges);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.tab, Tab::Home);
+    let help = |app: &mut App| {
+        press(app, KeyCode::Char('?'));
+        let shown = screen(app, 100, 40).join("").to_lowercase();
+        press(app, KeyCode::Esc);
+        shown.contains("bot")
+    };
+    assert!(!help(&mut app));
+
+    bots(&mut app, vec![], json!({}), true);
+    assert!(screen(&mut app, 100, 40).join("").contains("0 running now"));
+    assert!(help(&mut app));
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.tab, Tab::Bots);
+    assert!(
+        screen(&mut app, 100, 40)
+            .join("")
+            .contains("No bot is listed")
+    );
+}
+
+#[test]
+fn a_failed_read_of_the_bots_here_keeps_them_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    Ledger::open_and_migrate(&db).unwrap();
+    let machines = Machines::load(&db).unwrap();
+    let read = |live| Read::Bots(live, 0).run(&db, &machines);
+    assert_eq!(read(true).unwrap()[0]["set"], false);
+    std::fs::write(dir.path().join("bots.toml"), "command = ['false']\n").unwrap();
+
+    let mut old = bot("local", "sweep", false);
+    old["at"] = json!(super::data::now() - 180);
+    let mut app = App::of("local");
+    app.load(Ok(rows(vec![], vec![])));
+    bots(
+        &mut app,
+        vec![old, bot("server", "far", true)],
+        json!({}),
+        true,
+    );
+    let mut failed = read(true).unwrap();
+    failed[0]["rows"] = json!([bot("server", "far", true)]);
+    app.found(Read::Bots(true, 0), Ok(failed));
+    let line = screen(&mut app, 120, 40).join("\n");
+    let said = "0 running now, 1 failed. Not read: local";
+    assert!(line.contains(said), "{line}");
+    app.tab = Tab::Bots;
+    let shown = screen(&mut app, 120, 40).join("\n");
+    for said in ["bots.toml", "read 3m ago", "sweep result", "far result"] {
+        assert!(shown.contains(said), "{said}: {shown}");
+    }
+}
+
+#[test]
+fn an_action_on_a_bot_asks_first_and_goes_to_its_own_machine() {
+    let mut far = bot("server", "far", true);
+    far["paused"] = json!(true);
+    let mut app = with_bots(vec![bot("laptop", "near", true), far]);
+    let job = |machine: Option<&str>, act, id: &str| {
+        let (machine, id) = (machine.map(String::from), id.into());
+        Some(Job::Bot { machine, act, id })
+    };
+    press(&mut app, KeyCode::Char('p'));
+    assert!(screen(&mut app, 100, 30).join("").contains("Pause near?"));
+    let pause = press(&mut app, KeyCode::Char('y'));
+    assert_eq!(pause, job(None, "pause", "near"));
+    let dir = tempfile::tempdir().unwrap();
+    let refused = pause.unwrap().run(&dir.path().join("l.db"), &owner(), true);
+    assert!(refused.unwrap_err().contains("read-only"));
+    app.done(false, Ok("Paused near".into()));
+    for (key, act, asks) in [
+        ('R', "run", "Run far on server?"),
+        ('p', "resume", "Resume far"),
+    ] {
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char(key));
+        assert!(screen(&mut app, 100, 30).join("").contains(asks), "{asks}");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.dialog.is_none() && app.writing.is_empty());
+        press(&mut app, KeyCode::Char(key));
+        let far = job(Some("server"), act, "far");
+        assert_eq!(press(&mut app, KeyCode::Char('y')), far);
+        app.done(false, Ok("done".into()));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.bot.is_none());
+    }
+
+    press(&mut app, KeyCode::Enter);
+    bots(&mut app, vec![bot("laptop", "near", true)], json!({}), true);
+    assert!(
+        screen(&mut app, 100, 30)
+            .join("")
+            .contains("not listed any more")
+    );
+    for key in ['R', 'p'] {
+        press(&mut app, KeyCode::Char(key));
+        assert!(app.dialog.is_none(), "it acts on no other bot");
+    }
+}
+
+#[test]
+fn bots_are_read_only_while_shown_and_anew_after_an_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let read = |app: &mut App| {
+        let mut wants = app.wants();
+        wants.retain(|w| matches!(w, Read::Bots(..)));
+        wants
+    };
+    for tab in [Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage, Tab::Merges] {
+        app.tab = tab;
+        assert_eq!(read(&mut app), [], "{tab:?}");
+    }
+    app.tab = Tab::Home;
+    assert_eq!(
+        read(&mut app),
+        [Read::Bots(false, 0)],
+        "the last kept first"
+    );
+    let found = |live| json!({"rows": [bot("laptop", "b", true)], "unread": {}, "set": live});
+    app.found(Read::Bots(false, 0), Ok(vec![found(false)]));
+    app.tab = Tab::Bots;
+    assert_eq!(read(&mut app), [Read::Bots(true, 0)]);
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('y'));
+    assert_eq!(read(&mut app), [], "one is under way");
+    app.done(false, Ok("Paused b".into()));
+    assert_eq!(
+        read(&mut app),
+        [Read::Bots(true, 1)],
+        "that one is from before"
+    );
+    let mut paused = found(true);
+    paused["rows"][0]["paused"] = json!(true);
+    app.found(Read::Bots(true, 1), Ok(vec![paused]));
+    app.found(Read::Bots(true, 0), Ok(vec![found(true)]));
+    assert_eq!(app.bots[0]["paused"], true, "the older one lands last");
+    assert_eq!(read(&mut app), [], "not again at once");
+}
+
+#[test]
+fn the_bots_fit_80_columns_and_a_tiny_screen_and_one_that_never_ran() {
+    let mut new = bot("laptop", "new", true);
+    new["runs"] = json!([]);
+    let mut busy = bot("server", "busy", false);
+    busy["title"] = json!("a long title ".repeat(30));
+    busy["running"] = json!({"since": "2026-01-01T00:00:00Z", "on": "o/r#12"});
+    let mut app = with_bots(vec![new, busy]);
+    let shown = screen(&mut app, 80, 24).join("\n");
+    assert!(
+        shown.contains("never ran") && shown.contains("busy result"),
+        "{shown}"
+    );
+    press(&mut app, KeyCode::Down);
+    for open in [false, true] {
+        for (width, height) in [(1, 1), (20, 5), (80, 3), (80, 24), (170, 40)] {
+            let shown = screen(&mut app, width, height).join("");
+            assert!(!shown.contains(char::is_control), "{open} {width}: {shown}");
+        }
+        press(&mut app, KeyCode::Enter);
+    }
+    let shown = screen(&mut app, 100, 40).join("\n");
+    for said in [
+        "running",
+        "on o/r#12",
+        "[31m finding",
+        "opened o/r#40: merged",
+    ] {
+        assert!(shown.contains(said), "{said}: {shown}");
+    }
 }

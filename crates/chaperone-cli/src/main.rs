@@ -12,6 +12,7 @@ mod eval;
 mod evidence;
 mod explain;
 mod first_lane;
+mod fits;
 mod high_risk;
 mod holds;
 mod hook;
@@ -162,7 +163,16 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         Cmd::Bots { machine, cmd } => {
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
-            bots::run(&ledger, &path, &machines, machine.as_deref(), cmd, meta)
+            let there = machines::argv();
+            bots::run(
+                &ledger,
+                &path,
+                &machines,
+                machine.as_deref(),
+                cmd,
+                &there,
+                meta,
+            )
         }
         Cmd::Issues {
             search,
@@ -263,6 +273,8 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 despite_threads.as_deref(),
                 by.as_deref(),
                 &actor,
+                &|said| eprintln!("{said}"),
+                None,
             )
         }
         Cmd::Approve {

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use chaperone_core::ledger::{Evidence, lock_lane};
+use chaperone_core::ledger::{Actor, EventKind, Evidence, Ledger, Mutation, lock_lane};
 use chaperone_core::slot::{self, Entry, Held};
 use common::git_with as git;
 use serde_json::{Value, json};
@@ -260,11 +260,11 @@ fn a_run_measures_the_lane_commit() {
             .is_u64()
     );
     let want = json!({"check": "diff", "outcome": "ran", "head_sha": tip, "tree": tree,
-        "base": "origin/main", "profile": "added+tc1+risk1+req1+dep1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
+        "base": "origin/main", "profile": "added+tc1+risk1+req1+dep1+why1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
         "test_lines": 0, "changes_code": true, "uncounted_files": 1, "asset_files": 0, "files_truncated": false,
         "test_changes": 0, "test_changes_list": [], "test_changes_truncated": false,
         "risk": {"tier": "medium", "why": "\"blob.bin\" is not in [risk] low", "orchestrator": "low"},
-        "required_reviews": [], "deploy_order": []});
+        "required_reviews": [], "deploy_order": [], "machine": {"name": "local", "system": std::env::consts::OS}});
     assert_eq!(p, want);
     assert_eq!(producer["kind"], "harness");
     assert!(producer["bin"].as_str().unwrap().ends_with("/chaperone"));
@@ -1125,6 +1125,32 @@ fn tests_fail_closed() {
             "[tests] changed must be a non-empty argv",
         ),
         (
+            Some(
+                "[[tests.suites]]\nname = \"a\"\nneeds = { system = \"windows\" }\ncommands = [[\"true\"]]",
+            ),
+            "unknown variant `windows`",
+        ),
+        (
+            Some("[[tests.suites]]\nname = \" \"\ncommands = [[\"true\"]]"),
+            "each of [[tests.suites]] needs a name",
+        ),
+        (
+            Some(
+                "[[tests.suites]]\nname = \"a\"\ncommands = [[\"true\"]]\n[[tests.suites]]\nname = \"a\"\ncommands = [[\"true\"]]",
+            ),
+            "two of [[tests.suites]] are named \"a\"",
+        ),
+        (
+            Some("[[tests.suites]]\nname = \"a\"\ncommands = []"),
+            "each of [[tests.suites]] needs a name",
+        ),
+        (
+            Some(
+                "[[tests.suites]]\nname = \"a\"\nneeds = { tools = [\"/bin/sh\"] }\ncommands = [[\"true\"]]",
+            ),
+            "tool \"/bin/sh\" is not a name",
+        ),
+        (
             Some("commands = [[\"/no/such/command\"]]"),
             "could not start",
         ),
@@ -1155,6 +1181,141 @@ fn tests_fail_closed() {
     );
     drop(held);
     assert_eq!(payload(r#"commands = [["true"]]"#)["result"], "pass");
+}
+
+/// A suite the machine lacks something for is named and never read as passed, also when it is all
+/// there is; it runs, on the same commit, once the machine has what it needs.
+#[test]
+fn a_suite_runs_only_on_a_machine_that_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, wt, id) = tests_lane(dir.path());
+    std::fs::write(dir.path().join("machines.toml"), "machine = 'box'").unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let path = format!("{}:{}", bin.display(), common::path());
+    let tests = || {
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(&db)
+            .args(["check", "run", "tests", "--work", &id])
+            .args(["--agent", "a", "--session", "s"])
+            .env("PATH", &path)
+            .env("CHAPERONE_SLOT_DIR", slots(&db))
+            .env_remove("CHAPERONE_SLOT")
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["data"].clone()
+    };
+    let here = std::env::consts::OS;
+    let other = if here == "macos" { "linux" } else { "macos" };
+    let suite = |name: &str, needs: &str, command: &str| {
+        format!(
+            "[[tests.suites]]\nname = \"{name}\"\nneeds = {{ {needs} }}\ncommands = [[\"{command}\"]]\n"
+        )
+    };
+    let elsewhere = suite("elsewhere", &format!("system = \"{other}\""), "false");
+    let lacks = json!([{"name": "elsewhere",
+        "why": format!("needs {other}, this machine is {here}")}]);
+
+    let own = suite("own", &format!("system = \"{here}\""), "echo");
+    base_tests(
+        &wt,
+        Some(&format!("commands = [[\"true\"]]\n{own}{elsewhere}")),
+    );
+    let p = tests()["payload"].clone();
+    assert_eq!((&p["result"], &p["not_run"]), (&json!("pass"), &lacks));
+    let ran: Vec<_> = p["commands"].as_array().unwrap().iter().collect();
+    let ran: Vec<_> = ran.iter().map(|c| &c["argv"][0]).collect();
+    assert_eq!(ran, ["true", "echo"]);
+    assert_eq!(p["machine"], json!({"name": "box", "system": here}));
+
+    let own = suite("own", &format!("system = \"{here}\""), "false");
+    base_tests(&wt, Some(&format!("commands = [[\"true\"]]\n{own}")));
+    let p = tests()["payload"].clone();
+    assert_eq!(
+        (&p["result"], &p["not_run"]),
+        (&json!("fail"), &Value::Null)
+    );
+
+    base_tests(&wt, Some(&elsewhere));
+    let p = tests()["payload"].clone();
+    let got = (&p["outcome"], &p["reason"], &p["result"], &p["not_run"]);
+    let want = (&json!("skipped"), &json!("machine"), &Value::Null, &lacks);
+    assert_eq!(got, want);
+    let head = git(&wt, &["rev-parse", "feat"], &[]);
+    let ledger = chaperone_core::ledger::Ledger::open(&db).unwrap();
+    let facts = ledger.project(id.parse().unwrap(), Some(&head)).unwrap();
+    let passed = facts.get("tests.passed");
+    assert_eq!(passed, &chaperone_core::pipeline::Fact::Absent);
+
+    let tool = suite("tool", "tools = [\"some-tool\"]", "some-tool");
+    base_tests(&wt, Some(&format!("commands = [[\"true\"]]\n{tool}")));
+    let first = tests();
+    let why = &first["payload"]["not_run"][0]["why"];
+    assert_eq!(why, "needs some-tool, not on this machine's PATH");
+    assert_eq!(tests()["replayed"], true);
+    common::program(bin.join("some-tool"), "");
+    let again = tests();
+    let p = &again["payload"];
+    assert_eq!(
+        (&again["replayed"], &p["not_run"]),
+        (&json!(false), &Value::Null)
+    );
+    assert_eq!(p["commands"][1]["argv"][0], "some-tool");
+    assert_eq!(p["suites"], json!(["tool"]));
+}
+
+/// A suite that failed is not passed by a run that could not run it.
+#[test]
+fn a_shorter_path_passes_no_failed_suite() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, wt, id) = tests_lane(dir.path());
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    common::program(bin.join("some-tool"), "exit 1");
+    base_tests(
+        &wt,
+        Some(
+            "commands = [[\"true\"]]\n[[tests.suites]]\nname = \"tool\"\n\
+             needs = { tools = [\"some-tool\"] }\ncommands = [[\"some-tool\"]]",
+        ),
+    );
+    let tests = |path: &str| {
+        let mut cmd = Command::new(BIN);
+        cmd.arg("--db").arg(&db);
+        cmd.args(["check", "run", "tests", "--work", &id]);
+        cmd.args(["--agent", "a", "--session", "s"])
+            .env("PATH", path);
+        cmd.env("CHAPERONE_SLOT_DIR", slots(&db));
+        let out = cmd.env_remove("CHAPERONE_SLOT").output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["data"]["payload"].clone()
+    };
+    let head = git(&wt, &["rev-parse", "feat"], &[]);
+    let passed = || {
+        let ledger = chaperone_core::ledger::Ledger::open(&db).unwrap();
+        let facts = ledger.project(id.parse().unwrap(), Some(&head)).unwrap();
+        facts.get("tests.passed").clone()
+    };
+    let (short, whole) = (
+        common::path(),
+        format!("{}:{}", bin.display(), common::path()),
+    );
+    let p = tests(&whole);
+    assert_eq!(
+        (&p["result"], &p["suites"]),
+        (&json!("fail"), &json!(["tool"]))
+    );
+    let p = tests(short);
+    assert_eq!(
+        (&p["result"], &p["not_run"][0]["name"]),
+        (&json!("pass"), &json!("tool"))
+    );
+    assert_eq!(passed(), chaperone_core::pipeline::Fact::Bool(false));
+    common::program(bin.join("some-tool"), "");
+    assert_eq!(tests(&whole)["result"], "pass");
+    assert_eq!(passed(), chaperone_core::pipeline::Fact::Bool(true));
 }
 
 fn rerun_lane(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, String) {
@@ -1522,7 +1683,12 @@ fn a_smoke_claim_runs_its_command() {
         assert_eq!(code, 0, "{kept}");
         let p = &kept["payload"];
         let path = script.trim_start_matches("./");
-        let argv = json!({"argv": ["bash", "--", path], "exit": exit});
+        let text = std::fs::read_to_string(wt.join(script)).unwrap();
+        let hash = chaperone_core::ledger::Evidence::beside(&db)
+            .put(&text)
+            .unwrap()
+            .hash;
+        let argv = json!({"argv": ["bash", "--", path], "exit": exit, "script": hash});
         assert_eq!(p["run"], argv);
         let file = &p["evidence_files"][0];
         let stored = Evidence::beside(&db).get(file["sha256"].as_str().unwrap());
@@ -2059,6 +2225,67 @@ fn a_relative_path_entry_is_the_checkouts() {
     assert_eq!(v["data"]["payload"]["result"], "pass");
 }
 
+/// Only a failure on a commit with none of the lane's work, that ran to its end and is the newest
+/// there, shows the cause was there before the change.
+#[test]
+fn a_smoke_that_failed_on_the_base_is_in_the_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, db, wt) = (
+        setup(dir.path()),
+        dir.path().join("ledger.db"),
+        dir.path().join("wt"),
+    );
+    git(&wt, &["update-ref", "refs/remotes/origin/main", &base], &[]);
+    git(&wt, &["checkout", "-qb", "feat"], &[]);
+    let id = lane(
+        &db,
+        &["--worktree", wt.to_str().unwrap(), "--branch", "feat"],
+    );
+    let smoke = |script: &[u8]| {
+        std::fs::write(wt.join("smoke.sh"), script).unwrap();
+        let head = git(&wt, &["rev-parse", "HEAD"], &[]);
+        let args = [
+            "check", "record", "--work", &id, "--check", "smoke", "--head", &head,
+        ];
+        let ran = run(
+            &db,
+            &[&args[..], &["--outcome", "ran", "--run", "smoke.sh"]].concat(),
+        );
+        assert_eq!(ran.0, 0, "{}", ran.1);
+    };
+    let before = |n: &str| {
+        git(&wt, &["add", "lib.rs"], &[("lib.rs", n.as_bytes())]);
+        git(&wt, &["commit", "-qm", n], &[]);
+        run(&db, &["check", "run", "diff", "--work", &id]).1["payload"]["smoke_failed_before"]
+            .clone()
+    };
+    smoke(b"exit 1");
+    assert_eq!(before("one"), base.as_str());
+    smoke(b"exit 1");
+    assert_eq!(before("two"), base.as_str());
+    git(&wt, &["checkout", "-q", "--detach", &base], &[]);
+    smoke(b"exit 0");
+    git(&wt, &["checkout", "-q", "feat"], &[]);
+    assert_eq!(before("three"), Value::Null);
+    let ledger = Ledger::open(&db).unwrap();
+    let timed_out = json!({"check": "smoke", "outcome": "ran", "head_sha": base, "result": "fail",
+        "timed_out": true, "producer": {"kind": "harness"}});
+    let event = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(id.parse().unwrap()),
+        spec_id: None,
+        payload: serde_json::from_value(timed_out).unwrap(),
+    };
+    let me = Actor {
+        agent: Some("a".into()),
+        session: Some("s".into()),
+    };
+    ledger
+        .apply(&me, None, &ledger.now().unwrap(), event)
+        .unwrap();
+    assert_eq!(before("four"), Value::Null);
+}
+
 /// A lane on `o/r` whose GitHub, `gh` beside the ledger, has its `main` at `github/main`, with
 /// `fits` in the base's profile. `uses.sh` prints an error unless `lib.rs` has `b`.
 struct Fits {
@@ -2204,6 +2431,27 @@ fn fits_reads_the_base_from_github() {
     let got = (code, &err["code"], events(&f.db));
     assert_eq!(got, (1, &json!("invalid_input"), before), "{err}");
     assert!(err["message"].as_str().unwrap().contains("after a fetch"));
+}
+
+#[test]
+fn a_fits_no_machine_here_can_run_names_its_base() {
+    let f = Fits::new(
+        "[[fits.suites]]\nname = \"far\"\nneeds = { tools = [\"no-such-tool\"] }\n\
+         commands = [[\"no-such-tool\"]]",
+    );
+    let id = f.lane("feat", &[("uses.sh", USES_B)]);
+    let skipped = |base: &str| {
+        let data = f.fits(&id);
+        let p = &data["payload"];
+        let got = (&p["outcome"], &p["result"], &p["base"]);
+        assert_eq!(got, (&json!("skipped"), &Value::Null, &json!(base)));
+        let profile = p["profile"].as_str().unwrap();
+        assert!(profile.contains(&format!("+{base}-")), "{profile}");
+        data["event_id"].clone()
+    };
+    let first = skipped(&git(&f.github, &["rev-parse", "main"], &[]));
+    let moved = f.push(&[("lib.rs", b"a\n")]);
+    assert_ne!(skipped(&moved), first);
 }
 
 #[test]

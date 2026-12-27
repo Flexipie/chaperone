@@ -96,7 +96,7 @@ pub fn run(
         wt,
         item,
         mut input,
-    } = start_run(ledger, work, HIGH_RISK)?;
+    } = start_run(ledger, db, work, HIGH_RISK)?;
     if is_terminal(&item.status) || ledger.work_pr_merged(work)? {
         return Err(refuse(format!("lane {work} is over: nothing to review")));
     }
