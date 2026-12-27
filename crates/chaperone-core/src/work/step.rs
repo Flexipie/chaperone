@@ -18,6 +18,9 @@ pub const QUIET_KEY: &str = "quiet:";
 pub const CI_MINS: i64 = 60;
 pub const WAITS_FOR_CI: &str = "waiting for CI";
 
+/// How the reason starts for which a lane that waits for CI is woken to merge its base.
+pub const CONFLICTS: &str = "it conflicts with its base";
+
 /// A head `verify --hand-off` pushed, which `queue run` hands off once its CI is green.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CiWait {

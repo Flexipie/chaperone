@@ -402,6 +402,13 @@ struct TestChanges {
     snapshots: Vec<String>,
 }
 
+/// Files a command writes, such as snapshots and lock files; its own table, as `[size]` is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Generated {
+    globs: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ci {
@@ -468,6 +475,8 @@ pub struct BaseCode {
     pub tests: Vec<String>,
     pub assets: Vec<String>,
     pub snapshots: Vec<String>,
+    /// A merge of the base that conflicts only in these is not reviewed again (#716).
+    pub generated: Vec<String>,
     /// Jobs that must pass where a merge of the base leaves the tests to CI (#653).
     pub ci_tests: Vec<String>,
     /// Paths beside `.github/` and `.config/` that decide what those jobs prove (#765).
@@ -518,6 +527,13 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         .transpose()
         .map_err(bad)?
         .map_or_else(Vec::new, |t| t.snapshots);
+    let generated = profile
+        .remove("generated")
+        .map(toml::Value::try_into::<Generated>);
+    let generated = generated
+        .transpose()
+        .map_err(bad)?
+        .map_or_else(Vec::new, |g| g.globs);
     let ci = profile.remove("ci").map(toml::Value::try_into::<Ci>);
     let ci = ci.transpose().map_err(bad)?;
     let blank = |list: &[String]| list.iter().any(|entry| entry.trim().is_empty());
@@ -607,6 +623,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         tests,
         assets,
         snapshots,
+        generated,
         ci_tests,
         ci_config,
         risk,

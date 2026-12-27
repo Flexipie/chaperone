@@ -1150,6 +1150,47 @@ fn a_clean_merge_of_lines_beside_the_lanes_carries_the_review() {
     assert_eq!(review()["carried_by"], "after_review");
 }
 
+#[test]
+fn a_conflict_only_in_generated_files_carries_the_review() {
+    let snap = "snap/a.txt";
+    let rule = "[generated]\nglobs = [\"snap/**\"]\n";
+    for (rules, file, resolved, by) in [
+        (rule, snap, "1\nBOTH\n3\n4\n", "patch_id"),
+        (rule, snap, "1\nBOTH\n3\nEDIT\n", "after_review"),
+        (rule, "own.rs", "1\nBOTH\n3\n4\n", "after_review"),
+        ("", snap, "1\nBOTH\n3\n4\n", "after_review"),
+    ] {
+        let lane = claimed_on(clean(), rules);
+        let commit = |text: &str| {
+            std::fs::create_dir_all(lane.wt.join("snap")).unwrap();
+            git(&lane.wt, &["add", file], &[(file, text.as_bytes())]);
+            git(&lane.wt, &["commit", "-qm", "c"], &[]);
+        };
+        let reviewed = || {
+            lane.smoke();
+            let (code, out) = review_of(&lane);
+            assert_eq!(code, 0, "{out}");
+            lane.review()["carried_by"].clone()
+        };
+        lane.plan("1. do it\n");
+        lane.commit();
+        commit("1\nLANE\n3\n4\n");
+        assert_eq!(reviewed(), Value::Null);
+        git(&lane.wt, &["checkout", "-q", "main"], &[]);
+        commit("1\nMAIN\n3\n4\n");
+        let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+        git(&lane.wt, &main, &[]);
+        git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+        let mut merge = Command::new("git");
+        merge.arg("-C").arg(&lane.wt);
+        merge.args(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "main"]);
+        let out = String::from_utf8(merge.output().unwrap().stdout).unwrap();
+        assert!(out.contains("CONFLICT"), "{out}");
+        commit(resolved);
+        assert_eq!(reviewed(), by, "{rules}{file}: {resolved}");
+    }
+}
+
 /// A rebase onto a newer main that keeps the lane's patch-id
 /// carries the review, `carried_by` `patch_id`, and starts no session, nor does an amend after it (no `carried_by`
 /// then); `merge --head` takes the rebased head. A
@@ -5793,6 +5834,29 @@ fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
         // The lane may wait again on the same head, as after a rerun.
         assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
     }
+}
+
+#[test]
+fn a_pr_that_conflicts_waits_for_its_turn() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.github(&[], RUNS, json!({"mergeable": "CONFLICTING"}));
+    let ledger = rusqlite::Connection::open(&lane.db).unwrap();
+    ledger
+        .execute("UPDATE lanes SET repo_slug = 'o/r'", [])
+        .unwrap();
+    let create = ["work", "create", "--title", "t", "--repo", "O/R"];
+    assert_eq!(lane.run("other", &create).0, 0);
+    let claim = ["work", "claim", "2", "--branch", "b", "--worktree", "/gone"];
+    assert_eq!(lane.run("other", &claim).0, 0);
+    assert_eq!(lane.run("owner", &["work", "ready", "2", "--yes"]).0, 0);
+    lane.later(61);
+    assert_eq!(lane.queue_run(), "waits");
+    assert_eq!(lane.queue_run(), "waits");
+    assert_eq!(lane.told(), [""; 0], "neither woken nor nudged");
+    assert_eq!(lane.run("other", &["work", "cancel", "2"]).0, 0);
+    assert_eq!(lane.queue_run(), "woken");
 }
 
 #[test]

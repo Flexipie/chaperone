@@ -84,6 +84,11 @@ failed = "* [*] (*) * {name}"
 [ci]
 tests = ["fmt", "clippy", "test (linux)", "test (macos)", "doc"]
 
+# Text a command writes. A merge of the base that conflicts only in these keeps the lane's review:
+# the tests, which compare the snapshots and build with `--locked`, still run on it (#716).
+[generated]
+globs = ["Cargo.lock", "crates/*/tests/snapshots/**"]
+
 # Test files: `check run diff` counts their lines as `test_lines`, which the size cap
 # leaves out. Tests inside a source file still count as code.
 [size]

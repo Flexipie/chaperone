@@ -1,18 +1,21 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
+use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Ledger, LedgerError, lock_lane};
 use chaperone_core::merge::{prompt_agent, short};
-use chaperone_core::{git, work::WorkItem};
+use chaperone_core::overlap::MergeOrder;
+use chaperone_core::work::{LaneRow, QUIET_MINS, WorkItem};
 use serde_json::{Value, json};
 
 use crate::checks::harness_git;
 use crate::cleanup::beside;
-use crate::inbox::unbroken;
+use crate::holds;
+use crate::inbox::{unbroken, waits};
 use crate::lanes::herdr_agents;
 use crate::output::{CliError, ErrorBody};
 use crate::work::observed_head;
@@ -26,23 +29,97 @@ enum Seen {
     Quiet,
     Told(String, Vec<String>),
     Waits(String),
+    /// It cannot take its turn, for a reason a person should read or for none.
+    Passed(Option<String>),
+}
+
+/// The lanes that can merge, the one that merges next first.
+pub struct Turns {
+    lanes: Vec<LaneRow>,
+    /// Every open lane that nothing holds, also one still building.
+    go_on: HashSet<i64>,
+    orders: Vec<MergeOrder>,
+}
+
+impl Turns {
+    pub fn read(ledger: &Ledger) -> Result<Turns, CliError> {
+        let asked = ledger.questions(None)?.into_iter();
+        let asked = asked.filter(|q| q.answer.is_none()).map(|q| q.work_id);
+        let held = holds::on(ledger)?.into_iter().filter_map(|h| h.work);
+        let held: HashSet<i64> = asked.chain(held).collect();
+        let (mut lanes, mut go_on) = (Vec::new(), HashSet::new());
+        for lane in ledger.lanes(&ledger.now()?, false, None)? {
+            let item = &lane.item;
+            let started = !matches!(item.status.as_str(), "queued" | "done");
+            if !started || lane.merged_at.is_some() || held.contains(&item.id) {
+                continue;
+            }
+            let ready = lane.board.as_ref().filter(|b| b.ready);
+            let stuck = match ready {
+                Some(board) => {
+                    let handed = board.handoff.as_ref();
+                    let head = handed.and_then(|h| h.handoff.commit.as_deref());
+                    let pr = item.pr_ref.as_deref();
+                    lane.refused.is_some()
+                        || ledger.overrule_holds(item.id, pr, head.unwrap_or_default())?
+                }
+                None => waits(ledger, &lane, false)?.is_some(),
+            };
+            if stuck {
+                continue;
+            }
+            go_on.insert(item.id);
+            let (since, told) = ledger.merge_turn(item.id)?;
+            let can_merge = ready.is_some() || lane.progress.ci_wait.is_some() || told;
+            if can_merge && ledger.work_stack_parent(item.id)?.is_none() {
+                lanes.push(((since.is_none(), since, item.id), lane));
+            }
+        }
+        lanes.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(Turns {
+            lanes: lanes.into_iter().map(|(_, lane)| lane).collect(),
+            go_on,
+            orders: ledger.merge_orders()?,
+        })
+    }
+
+    fn waits(&self, work: i64) -> bool {
+        let mut before = self.orders.iter().filter(|o| o.then.0 == work);
+        before.any(|o| self.go_on.contains(&o.first.0))
+    }
+
+    /// Whether another lane of `item`'s repo merges before it.
+    pub fn others_first(&self, item: &WorkItem) -> bool {
+        let repo = |w: &WorkItem| w.repo_slug.as_ref().map(|r| r.to_lowercase());
+        let ours = self.lanes.iter().filter(|l| repo(&l.item) == repo(item));
+        let next = ours.map(|l| l.item.id).find(|id| !self.waits(*id));
+        self.waits(item.id) || next.is_some_and(|id| id != item.id)
+    }
+
+    fn next(&mut self) -> Option<LaneRow> {
+        let at = self.lanes.iter().position(|l| !self.waits(l.item.id))?;
+        Some(self.lanes.remove(at))
+    }
 }
 
 pub fn run(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Value, CliError> {
     let (mut told, mut waits, mut errors) = (vec![], vec![], vec![]);
-    let mut bases = HashMap::new();
-    for lane in ledger.lanes(&ledger.now()?, false, None)? {
+    let (mut bases, mut taken) = (HashMap::new(), HashSet::new());
+    let mut turns = Turns::read(ledger)?;
+    while let Some(lane) = turns.next() {
         let item = &lane.item;
-        let started = !matches!(item.status.as_str(), "queued" | "done");
-        if !started || lane.merged_at.is_some() || ledger.work_stack_parent(item.id)?.is_some() {
-            continue;
+        let seen = look(ledger, db, actor, &lane, &mut bases, &mut taken);
+        if matches!(seen, Ok(Seen::Passed(_)) | Err(_)) {
+            turns.go_on.remove(&item.id);
         }
-        match look(ledger, db, actor, item, &mut bases) {
-            Ok(Seen::Quiet) => {}
+        match seen {
+            Ok(Seen::Quiet | Seen::Passed(None)) => {}
             Ok(Seen::Told(base, files)) => {
                 told.push(json!({"work_id": item.id, "base": base, "files": files}));
             }
-            Ok(Seen::Waits(why)) => waits.push(json!({"work_id": item.id, "why": why})),
+            Ok(Seen::Waits(why) | Seen::Passed(Some(why))) => {
+                waits.push(json!({"work_id": item.id, "why": why}))
+            }
             Err(e) => {
                 let error = ErrorBody::from_cli(&e).message;
                 errors.push(json!({"work_id": item.id, "error": error}));
@@ -56,17 +133,23 @@ fn look(
     ledger: &Ledger,
     db: &Path,
     actor: &Actor,
-    item: &WorkItem,
+    lane: &LaneRow,
     bases: &mut HashMap<PathBuf, Result<String, String>>,
+    taken: &mut HashSet<PathBuf>,
 ) -> Result<Seen, CliError> {
+    let item = &lane.item;
     let head = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
     let (Some(head), Some(wt)) = (head, item.worktree_path.as_deref().map(Path::new)) else {
-        return Ok(Seen::Quiet);
+        return Ok(Seen::Passed(None));
     };
     let until = Instant::now() + GIT_TIMEOUT;
     let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     let (common, _) = harness_git(wt, &common, until)?;
-    let base = bases.entry(common.trim().into());
+    let clone = PathBuf::from(common.trim());
+    if taken.contains(&clone) {
+        return Ok(Seen::Quiet);
+    }
+    let base = bases.entry(clone.clone());
     let base = base.or_insert_with(|| fetched(wt).map_err(|e| ErrorBody::from_cli(&e).message));
     let base = base.clone().map_err(CliError::Internal)?;
     let file = beside(db, &format!(".lane-{}.base", item.id));
@@ -74,14 +157,29 @@ fn look(
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         read => read.map(|last| last == base).map_err(LedgerError::from),
     };
-    if told()? {
-        return Ok(Seen::Quiet);
-    }
     let files = git::conflicts(Path::new("git"), wt, &base, &head, until);
     let files = files.map_err(CliError::Internal)?;
     if files.is_empty() {
+        taken.insert(clone);
         return Ok(Seen::Quiet);
     }
+    let name = item.agent.as_deref().unwrap_or_default();
+    let (agents, _) = herdr_agents().map_err(CliError::Internal)?;
+    let mut agents = agents.as_array().into_iter().flatten();
+    let Some(agent) = agents.find(|a| a["name"] == name) else {
+        return Ok(Seen::Passed(Some(format!("no agent {name} runs"))));
+    };
+    let idle = matches!(agent["agent_status"].as_str(), Some("idle" | "done"));
+    if told()? {
+        if idle && lane.progress.idle_mins >= QUIET_MINS {
+            let why =
+                format!("agent {name} was told, and recorded no step for {QUIET_MINS} minutes");
+            return Ok(Seen::Passed(Some(why)));
+        }
+        taken.insert(clone);
+        return Ok(Seen::Quiet);
+    }
+    taken.insert(clone);
     let Ok(_lock) = lock_lane(db, item.id)? else {
         return Ok(Seen::Waits("a check of it runs".into()));
     };
@@ -89,13 +187,8 @@ fn look(
     if told()? {
         return Ok(Seen::Quiet);
     }
-    let name = item.agent.as_deref().unwrap_or_default();
-    let (agents, _) = herdr_agents().map_err(CliError::Internal)?;
-    let mut agents = agents.as_array().into_iter().flatten();
-    match agents.find(|a| a["name"] == name) {
-        Some(a) if matches!(a["agent_status"].as_str(), Some("idle" | "done")) => {}
-        Some(_) => return Ok(Seen::Waits(format!("agent {name} is busy"))),
-        None => return Ok(Seen::Waits(format!("no agent {name} runs"))),
+    if !idle {
+        return Ok(Seen::Waits(format!("agent {name} is busy")));
     }
     let more = match files.len().saturating_sub(FILES) {
         0 => String::new(),

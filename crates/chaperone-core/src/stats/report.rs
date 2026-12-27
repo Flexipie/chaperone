@@ -187,6 +187,7 @@ impl Ledger {
                 for (name, time) in TIMES.iter().zip(times) {
                     row[name] = json!(time);
                 }
+                row["base_merges"] = json!(lane.base_merges.len());
                 merged.push(row);
             }
         }

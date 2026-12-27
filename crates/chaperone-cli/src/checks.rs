@@ -2956,6 +2956,15 @@ fn only_resolves(diff: &str) -> bool {
     })
 }
 
+/// Whether `globs` name each file of a diff made without renames.
+fn only_in(diff: &str, globs: &[String]) -> bool {
+    let mut files = diff.lines().filter_map(|l| l.strip_prefix("diff --git "));
+    files.all(|both| {
+        let path = both.get(2..both.len() / 2).unwrap_or_default();
+        both == format!("a/{path} b/{path}") && globs.iter().any(|g| glob(g, path))
+    })
+}
+
 /// The files the lane changes at its head (`files`) or changed at `last`,
 /// before it merged `base`: a merge that took the base's version of one
 /// leaves it out of `files`.
@@ -3061,7 +3070,8 @@ pub(crate) fn extra_lenses(
     Ok((needed, not_needed))
 }
 
-/// A clean merge of the base keeps the reviewed `patch_id`. Merged again in the harness's
+/// A merge of the base that is clean, or conflicts only in files `[generated]` names, keeps the
+/// reviewed `patch_id`. Merged again in the harness's
 /// checkout: the lane's clone may have a merge driver that hides a conflict.
 fn insert_patch_id(
     ledger: &Ledger,
@@ -3080,7 +3090,9 @@ fn insert_patch_id(
             let name = format!("lane-{work}");
             let checkout = lane_checkout(db, wt, &name, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
             let diff = remerge(&checkout.dir, &last, &base, &head)?;
-            Ok(diff.is_some_and(|diff| diff.is_empty()))
+            let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
+            let generated = found.map_or_else(Vec::new, |f| f.generated);
+            Ok(diff.is_some_and(|diff| only_resolves(&diff) && only_in(&diff, &generated)))
         };
         if last == head || merged()? {
             input.fields.insert("patch_id".into(), json!(id));

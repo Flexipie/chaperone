@@ -51,8 +51,13 @@ impl Repo {
     }
 
     fn agents(&self, status: &str) {
+        self.agents_of(&[1, 2, 3], status);
+    }
+
+    fn agents_of(&self, lanes: &[i64], status: &str) {
         let agent = |n| json!({"name": format!("lane-{n}"), "agent_status": status});
-        let list = json!({"result": {"agents": [agent(1), agent(2), agent(3)]}});
+        let agents: Vec<_> = lanes.iter().map(agent).collect();
+        let list = json!({"result": {"agents": agents}});
         std::fs::write(self.at("agents.json"), list.to_string()).unwrap();
     }
 
@@ -87,6 +92,17 @@ impl Repo {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
     }
 
+    fn ready(&self, lanes: &[&str]) {
+        for n in lanes {
+            self.ok("owner", &["work", "ready", n, "--yes"]);
+        }
+    }
+
+    fn sql(&self, sql: &str) {
+        let db = rusqlite::Connection::open(self.at("ledger.db")).unwrap();
+        db.execute_batch(sql).unwrap();
+    }
+
     fn sweep(&self) -> Value {
         self.ok("sweep", &["work", "sweep-merged"])["updates"].take()
     }
@@ -114,6 +130,7 @@ impl Repo {
 #[test]
 fn a_lane_that_no_longer_merges_is_told_once_per_base_commit() {
     let r = Repo::new();
+    r.ready(&["2", "3"]);
     assert_eq!(r.sweep(), json!({"told": [], "waits": [], "errors": []}));
 
     r.git("wt-1", &["push", "-q", "origin", "b-1:main"]);
@@ -146,6 +163,7 @@ fn a_lane_that_no_longer_merges_is_told_once_per_base_commit() {
 #[test]
 fn a_lane_that_cannot_be_told_now_is_told_by_a_later_sweep() {
     let r = Repo::new();
+    r.ready(&["2", "3"]);
     r.git("wt-1", &["push", "-q", "origin", "b-1:main"]);
     let waits = |why: &str| {
         let out = r.sweep();
@@ -173,10 +191,76 @@ fn a_lane_that_cannot_be_told_now_is_told_by_a_later_sweep() {
 #[test]
 fn a_base_that_cannot_be_fetched_is_an_error_of_each_lane() {
     let r = Repo::new();
+    r.ready(&["1", "2", "3"]);
     std::fs::rename(r.at("origin"), r.at("gone")).unwrap();
     let out = r.sweep();
     let failed = out["errors"].as_array().unwrap();
     assert_eq!((failed.len(), &out["told"]), (3, &json!([])), "{out}");
     let why = failed[0]["error"].as_str().unwrap();
     assert!(why.starts_with("git fetch: "), "{why}");
+}
+
+const NONE: [i64; 0] = [];
+
+#[test]
+fn only_the_ready_lane_that_waited_longest_is_told() {
+    let r = Repo::new();
+    r.merge("moved\n");
+    assert_eq!(r.told(&r.sweep()), NONE, "both still build");
+    r.ready(&["2", "1"]);
+    assert_eq!(r.told(&r.sweep()), [2]);
+
+    r.ok("owner", &["work", "ready", "2", "--no"]);
+    assert_eq!(r.told(&r.sweep()), NONE, "it merges the base");
+    let ours = ["merge", "-q", "--no-edit", "-X", "ours", "origin/main"];
+    r.git("wt-2", &ours);
+    r.ready(&["2"]);
+    assert_eq!(r.told(&r.sweep()), NONE, "it is still the next");
+
+    r.ok("lane-2", &["work", "cancel", "2"]);
+    assert_eq!(r.told(&r.sweep()), [1], "the base did not move");
+}
+
+#[test]
+fn a_lane_nobody_can_merge_now_is_passed_over() {
+    let next = |hold: &dyn Fn(&Repo)| {
+        let r = Repo::new();
+        r.merge("moved\n");
+        r.ready(&["2", "1"]);
+        hold(&r);
+        let out = r.sweep();
+        assert_eq!(r.told(&out), [1], "{out}");
+        r
+    };
+    let asked = "attention record --work 2 --type asked --by orchestrator --note q? --reason \
+                 question.scope";
+    let asked: Vec<_> = asked.split_whitespace().collect();
+    next(&|r| drop(r.ok("lane-2", &asked)));
+    next(&|r| r.agents_of(&[1, 3], "idle"));
+    next(&|r| std::fs::rename(r.at("wt-2"), r.at("gone")).unwrap());
+    next(&|r| {
+        assert_eq!(r.told(&r.sweep()), [2]);
+        assert_eq!(r.told(&r.sweep()), NONE);
+        let ago = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-31 minutes')";
+        r.sql(&format!(
+            "UPDATE events SET at = {ago} WHERE lane_id = 2;
+             UPDATE lanes SET created_at = {ago}, last_heartbeat_at = {ago} WHERE id = 2"
+        ));
+    });
+}
+
+#[test]
+fn an_order_goes_before_the_longest_wait() {
+    let r = Repo::new();
+    r.merge("moved\n");
+    r.ready(&["2"]);
+    r.sql(
+        "INSERT INTO events (lane_id, kind, idempotency_key, payload_json, at)
+         VALUES (1, 'orchestrator.decided', 'decided:ready:1:x', '{\"merge_before\": [2]}', '')",
+    );
+    assert_eq!(r.told(&r.sweep()), NONE, "the first still builds");
+    r.ready(&["1"]);
+    assert_eq!(r.told(&r.sweep()), [1]);
+    r.agents_of(&[2, 3], "idle");
+    assert_eq!(r.told(&r.sweep()), [2], "the first has no agent");
 }
