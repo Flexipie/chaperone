@@ -406,6 +406,8 @@ struct TestChanges {
 #[serde(deny_unknown_fields)]
 struct Ci {
     tests: Vec<String>,
+    #[serde(default)]
+    config: Vec<String>,
 }
 
 /// Low and high risk file globs; its own table, as `[size]` is.
@@ -468,6 +470,8 @@ pub struct BaseCode {
     pub snapshots: Vec<String>,
     /// Jobs that must pass where a merge of the base leaves the tests to CI (#653).
     pub ci_tests: Vec<String>,
+    /// Paths beside `.github/` and `.config/` that decide what those jobs prove (#765).
+    pub ci_config: Vec<String>,
     pub risk: RiskRules,
     pub companions: Vec<Companion>,
     pub required: Vec<Required>,
@@ -515,14 +519,21 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         .map_err(bad)?
         .map_or_else(Vec::new, |t| t.snapshots);
     let ci = profile.remove("ci").map(toml::Value::try_into::<Ci>);
-    let ci = ci.transpose().map_err(bad)?.map(|c| c.tests);
-    if (ci.as_ref()).is_some_and(|jobs| jobs.is_empty() || jobs.iter().any(|j| j.trim().is_empty()))
-    {
+    let ci = ci.transpose().map_err(bad)?;
+    let blank = |list: &[String]| list.iter().any(|entry| entry.trim().is_empty());
+    if (ci.as_ref()).is_some_and(|ci| ci.tests.is_empty() || blank(&ci.tests)) {
         return Err(Error::Invalid(format!(
             "profile {}: [ci] tests must name each CI job that runs the tests",
             found.at()
         )));
     }
+    if ci.as_ref().is_some_and(|ci| blank(&ci.config)) {
+        return Err(Error::Invalid(format!(
+            "profile {}: [ci] config has a blank entry: each is a path glob",
+            found.at()
+        )));
+    }
+    let (ci_tests, ci_config) = ci.map_or_else(Default::default, |ci| (ci.tests, ci.config));
     let risk = profile
         .remove("risk")
         .map(toml::Value::try_into::<RiskRules>);
@@ -596,7 +607,8 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         tests,
         assets,
         snapshots,
-        ci_tests: ci.unwrap_or_default(),
+        ci_tests,
+        ci_config,
         risk,
         companions,
         required,
