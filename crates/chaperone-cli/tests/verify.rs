@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 
 use chaperone_core::ledger::lock_lane;
 use chaperone_core::review;
+use common::boxes;
 use common::git_with as git;
 use serde_json::{Value, json};
 
@@ -1148,6 +1149,47 @@ fn a_clean_merge_of_lines_beside_the_lanes_carries_the_review() {
     std::fs::write(attributes, "near.rs merge=mine\n").unwrap();
     main(near("THEIRS", "AGAIN", "MAIN"));
     assert_eq!(review()["carried_by"], "after_review");
+}
+
+#[test]
+fn a_conflict_only_in_generated_files_carries_the_review() {
+    let snap = "snap/a.txt";
+    let rule = "[generated]\nglobs = [\"snap/**\"]\n";
+    for (rules, file, resolved, by) in [
+        (rule, snap, "1\nBOTH\n3\n4\n", "patch_id"),
+        (rule, snap, "1\nBOTH\n3\nEDIT\n", "after_review"),
+        (rule, "own.rs", "1\nBOTH\n3\n4\n", "after_review"),
+        ("", snap, "1\nBOTH\n3\n4\n", "after_review"),
+    ] {
+        let lane = claimed_on(clean(), rules);
+        let commit = |text: &str| {
+            std::fs::create_dir_all(lane.wt.join("snap")).unwrap();
+            git(&lane.wt, &["add", file], &[(file, text.as_bytes())]);
+            git(&lane.wt, &["commit", "-qm", "c"], &[]);
+        };
+        let reviewed = || {
+            lane.smoke();
+            let (code, out) = review_of(&lane);
+            assert_eq!(code, 0, "{out}");
+            lane.review()["carried_by"].clone()
+        };
+        lane.plan("1. do it\n");
+        lane.commit();
+        commit("1\nLANE\n3\n4\n");
+        assert_eq!(reviewed(), Value::Null);
+        git(&lane.wt, &["checkout", "-q", "main"], &[]);
+        commit("1\nMAIN\n3\n4\n");
+        let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+        git(&lane.wt, &main, &[]);
+        git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+        let mut merge = Command::new("git");
+        merge.arg("-C").arg(&lane.wt);
+        merge.args(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "main"]);
+        let out = String::from_utf8(merge.output().unwrap().stdout).unwrap();
+        assert!(out.contains("CONFLICT"), "{out}");
+        commit(resolved);
+        assert_eq!(reviewed(), by, "{rules}{file}: {resolved}");
+    }
 }
 
 /// A rebase onto a newer main that keeps the lane's patch-id
@@ -3304,6 +3346,8 @@ fn waive(l: &Lane, f: &Value, kind: &str) {
     let args = [
         "finding", "waive", &event, key, "--kind", kind, "--reason", "r", "--by", "owner",
     ];
+    let claims = ["fixed", "disproved"].contains(&kind);
+    let args = [&args[..], if claims { &["--ref", "lib.rs:1"] } else { &[] }].concat();
     assert_eq!(l.run("owner", &args).0, 0);
 }
 
@@ -4630,14 +4674,6 @@ fn a_standing_no_stays_through_a_required_rerun() {
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no", "{out}");
 }
 
-/// With no working `bwrap` (macOS, some CI runners) none is started.
-fn boxes() -> bool {
-    let bwrap = Command::new("bwrap")
-        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
-        .output();
-    bwrap.is_ok_and(|out| out.status.success())
-}
-
 fn extra_tools(lane: &Lane) -> String {
     let home = lane.dir.path().join("home");
     let agy = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
@@ -5342,6 +5378,105 @@ fn on_a_recheck_an_extra_reviewer_sees_the_fix_and_blocks_only_on_its_lines() {
     }
 }
 
+/// What a recheck's second reviewer finds again, by what became of the first finding.
+#[test]
+fn a_finding_raised_again_is_new_unless_the_first_is_waived_or_open() {
+    if !boxes() {
+        return;
+    }
+    let (real, again) = (extra_key("agy", "real"), extra_key("agy", "again"));
+    let new = extra_key("agy", "new");
+    for (case, ruled, beside, stored, stops) in [
+        ("waived-as-fixed-again", "", "", vec!["again"], true),
+        ("waived-question-again", "", "", vec!["again"], true),
+        ("waived-nit-again", "", "", vec!["again"], true),
+        ("repeat-of-refuted", "", "refuted", vec!["again"], true),
+        ("waived-again", "", "", vec![], false),
+        ("new-beside-waived", "", "verified", vec!["new"], true),
+        ("open-again", "open", "", vec![], true),
+        ("refuted-again", "disproved", "", vec!["again"], true),
+        ("fixed-in-this-run", "fixed", "", vec!["again"], true),
+        ("fixed-came-back", "fixed", "", vec!["again"], true),
+    ] {
+        let question = case == "waived-question-again";
+        let mut main = risk("r");
+        if question {
+            let asks = json!({"severity": "question", "title": "real", "body": "b",
+                "path": "lib.rs", "line": 1, "kind": "behaviour"});
+            main.as_array_mut().unwrap().push(asks);
+        }
+        let no = lean("no", main, json!([]));
+        let verdict = if question { "refuted" } else { "verified" };
+        let first = checking(no.clone(), &[(&*real, verdict, None)]);
+        let (lane, home) = extra_lane(&first, "");
+        let nit = case == "waived-nit-again";
+        finds(&lane, "agy", &[(if nit { "nit" } else { "risk" }, "real")]);
+        verify_agy(&lane, &home);
+        let asked = &lane.prompts(CHECKS)[0];
+        assert!(!asked.contains("earlier review findings"), "no-earlier");
+        let (r, f) = (titled(&lane, "r"), titled(&lane, "real"));
+        assert_eq!(f["blocks"], !nit && !question, "no-earlier");
+
+        let mut rulings = vec![(&r, "fixed"), (&f, ruled)];
+        if ruled.is_empty() {
+            let fixed = case == "waived-as-fixed-again";
+            waive(&lane, &f, if fixed { "fixed" } else { "accepted" });
+            rulings.pop();
+        }
+        if ruled == "disproved" {
+            assert_eq!(prove(&lane, &f, "lib.rs:1 stops it").0, 0);
+        }
+        if case == "fixed-came-back" {
+            commit_lib(&lane, "one\n");
+            lane.smoke();
+            recheck_raising(&lane, &no, &[(&r, "open"), (&f, "fixed")], json!([]), "no");
+            finds(&lane, "agy", &[]);
+            verify_agy(&lane, &home);
+            assert_eq!(titled(&lane, "real")["status"], "fixed");
+            rulings.pop();
+        }
+        commit_lib(&lane, "two\n");
+        lane.smoke();
+        let first = key(&f);
+        let mut said = vec![(&*again, "verified", Some(&*first))];
+        let mut found = vec![(if nit { "question" } else { "risk" }, "again")];
+        if beside == "refuted" {
+            said = vec![
+                (&*again, "verified", Some(&*new)),
+                (&*new, "refuted", Some(&*first)),
+            ];
+        } else if !beside.is_empty() {
+            said.push((&*new, beside, None));
+        }
+        if !beside.is_empty() {
+            found.push(("risk", "new"));
+        }
+        recheck_raising(&lane, &checking(no, &said), &rulings, json!([]), "yes");
+        finds(&lane, "agy", &found);
+        let out = verify_agy(&lane, &home);
+
+        let review = lane.review();
+        let titles = review["findings"].as_array().unwrap().iter();
+        let titles: Vec<_> = titles.map(|f| f["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, stored, "{case}: {review}");
+        assert_eq!(out["stopped"]["check"] == "review", stops, "{case}: {out}");
+        let row = &review["extra"][0]["findings"][0];
+        let (status, same) = match case {
+            "waived-again" | "new-beside-waived" => ("dropped", json!(first)),
+            "open-again" => ("confirmed", json!(first)),
+            _ => ("confirmed", Value::Null),
+        };
+        assert_eq!(
+            (&row["status"], &row["same_as"]),
+            (&json!(status), &same),
+            "{case}"
+        );
+        let asked = lane.prompts(CHECKS);
+        let shown = asked[asked.len() - 1].contains(&format!("\"key\":\"{first}\""));
+        assert!(shown, "{case}: {}", asked[asked.len() - 1]);
+    }
+}
+
 fn tail_lane() -> Lane {
     let lane = unsmoked_tail_lane();
     lane.smoke();
@@ -5847,6 +5982,81 @@ fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
         // The lane may wait again on the same head, as after a rerun.
         assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
     }
+}
+
+#[test]
+fn a_pr_that_conflicts_waits_for_its_turn() {
+    let two_lanes = || {
+        let lane = tail_lane();
+        lane.words();
+        lane.hands_off();
+        lane.github(&[], RUNS, json!({"mergeable": "CONFLICTING"}));
+        let db = rusqlite::Connection::open(&lane.db).unwrap();
+        db.execute("UPDATE lanes SET repo_slug = 'o/r'", [])
+            .unwrap();
+        let create = ["work", "create", "--title", "t", "--repo", "O/R"];
+        assert_eq!(lane.run("other", &create).0, 0);
+        let claim = ["work", "claim", "2", "--branch", "b", "--worktree", "/gone"];
+        assert_eq!(lane.run("other", &claim).0, 0);
+        (lane, db)
+    };
+    let ready = |lane: &Lane| {
+        let ready = ["work", "ready", "2", "--yes"];
+        assert_eq!(lane.run("owner", &ready).0, 0);
+    };
+    let (lane, _) = two_lanes();
+    ready(&lane);
+    lane.later(61);
+    assert_eq!(lane.queue_run(), "waits");
+    assert_eq!(lane.queue_run(), "waits");
+    assert_eq!(lane.told(), [""; 0], "neither woken nor nudged");
+    assert_eq!(lane.run("other", &["work", "cancel", "2"]).0, 0);
+    assert_eq!(lane.queue_run(), "woken");
+
+    let (lane, _) = two_lanes();
+    lane.agent("");
+    assert_eq!(lane.queue_run(), "waits", "nobody to tell");
+    ready(&lane);
+    lane.agent("idle");
+    assert_eq!(lane.queue_run(), "woken", "its turn had come");
+
+    let (lane, _) = two_lanes();
+    lane.agent("");
+    let red: &[(&str, &str)] = &[("test", "FAILURE")];
+    lane.github(red, RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "waits", "nobody to tell");
+    ready(&lane);
+    lane.github(red, RUNS, json!({"mergeable": "CONFLICTING"}));
+    lane.agent("idle");
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told().pop().unwrap();
+    let red = told.contains("CI is red: test");
+    assert!(red && !told.contains("conflicts"), "{told}");
+
+    let (lane, _) = two_lanes();
+    lane.agent("");
+    lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
+    lane.later(61);
+    assert_eq!(lane.queue_run(), "waits", "nobody to tell");
+    ready(&lane);
+    let green: &[(&str, &str)] = &[("test", "SUCCESS")];
+    lane.github(green, RUNS, json!({"mergeable": "CONFLICTING"}));
+    lane.agent("idle");
+    assert_eq!(lane.queue_run(), "woken", "not handed off ready");
+    let told = lane.told().pop().unwrap();
+    assert!(told.contains("another lane merges first"), "{told}");
+
+    let (lane, db) = two_lanes();
+    ready(&lane);
+    db.execute_batch(
+        "INSERT INTO lanes (title, source, repo_slug, kind, pr_flow, status, head_event_id,
+           created_at, updated_at, lane_key, lane_pos, branch)
+         SELECT 't', source, repo_slug, kind, pr_flow, 'claimed', 0, created_at, updated_at,
+           's', 1, 'below' FROM lanes WHERE id = 1;
+         UPDATE lanes SET lane_key = 's', lane_pos = 2 WHERE id = 1",
+    )
+    .unwrap();
+    assert_eq!(lane.queue_run(), "woken", "a stacked lane has no turn");
 }
 
 #[test]
