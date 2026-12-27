@@ -109,13 +109,18 @@ pub(crate) fn lets(
     }
 }
 
-/// Refuses a waiver made under `on` once that is off, inside the write.
-pub(crate) fn still_on(conn: &Connection, work: i64, on: Option<&FullSend>) -> Checked<()> {
-    if on.is_none() || of_lane(conn, work)?.as_ref() == on {
+/// Refuses `actor`'s waiver, inside the write, when the switch is not as it was read: `on`.
+pub(crate) fn unchanged(
+    conn: &Connection,
+    actor: &Actor,
+    work: i64,
+    on: Option<&FullSend>,
+) -> Checked<()> {
+    if lets(conn, actor, work)?.as_ref() == on {
         return Ok(Ok(()));
     }
     Ok(Err(Refusal::InvalidInput(format!(
-        "full send on lane {work} was turned off meanwhile: nothing was waived"
+        "full send on lane {work} was turned on or off meanwhile: nothing was waived, run it again"
     ))))
 }
 

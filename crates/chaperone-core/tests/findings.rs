@@ -637,12 +637,24 @@ fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
         finding.unwrap_err().to_string(),
         size(on.as_ref()).unwrap_err(),
     ] {
-        assert!(why.contains("turned off meanwhile"), "{why}");
+        assert!(why.contains("on or off meanwhile"), "{why}");
     }
     let again = switch(true);
     let first = size(again.as_ref()).unwrap().event_id;
     let choice = ledger.choice(first).unwrap().unwrap();
-    assert!(ledger.waiver_stands(&choice).unwrap());
+    let own = ledger.limit_waive(&actor("1"), lane, "abc1234", SIZE_WAIVER, None, "whole");
+    own.unwrap().unwrap();
+    assert!(
+        ledger.waiver_stands(&choice).unwrap(),
+        "a reason lifts nothing"
+    );
+    let unread = FindingMove {
+        full_send: None,
+        ..input
+    };
+    let unread = ledger.finding_update(&orchestrator, &unread, false);
+    let why = unread.unwrap().unwrap_err().to_string();
+    assert!(why.contains("on or off meanwhile"), "{why}");
     let newer = ledger.limit_waive(
         &named("owner"),
         lane,

@@ -578,11 +578,13 @@ impl Ledger {
     }
 
     /// Whether the choice is a waiver, and still what its finding or size rests on: a newer one,
-    /// the owner's too, is not this choice's to take back.
+    /// the owner's too, is not this choice's to take back. A lane's own size reason lifts nothing.
     pub fn waiver_stands(&self, choice: &Choice) -> Result<bool, LedgerError> {
         let sql = "SELECT 1 FROM findings WHERE event_id = ?1 AND status = 'waived'
              UNION ALL SELECT 1 WHERE ?1 = (SELECT max(id) FROM events WHERE lane_id = ?2
-               AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'size_waiver')";
+               AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'size_waiver'
+               AND coalesce(json_extract(payload_json, '$.lines'),
+                 json_extract(payload_json, '$.reason')) IS NOT NULL)";
         exists(self.conn(), sql, params![choice.id, choice.work_id])
     }
 

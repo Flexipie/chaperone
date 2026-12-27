@@ -1044,8 +1044,12 @@ impl Ledger {
                         id: work,
                     }));
                 }
-                let still = full_send::still_on(conn, work, on)?;
-                Ok(still.map(|()| check_event(EventKind::CheckFinished, work, payload)))
+                if on.is_some()
+                    && let Err(refused) = full_send::unchanged(conn, actor, work, on)?
+                {
+                    return Ok(Err(refused));
+                }
+                Ok(Ok(check_event(EventKind::CheckFinished, work, payload)))
             },
             |_, _, _| Ok(()),
         )?;
@@ -1800,8 +1804,12 @@ impl Ledger {
                         reference: format!("{}/{}", input.check_event_id, input.finding_key),
                     }));
                 };
-                let still = full_send::still_on(conn, id, sent)?;
-                Ok(still.map(|()| check_event(EventKind::FindingUpdated, id, payload)))
+                if input.status == "waived"
+                    && let Err(refused) = full_send::unchanged(conn, actor, id, sent)?
+                {
+                    return Ok(Err(refused));
+                }
+                Ok(Ok(check_event(EventKind::FindingUpdated, id, payload)))
             },
             |_, _, _| Ok(()),
         )?;
