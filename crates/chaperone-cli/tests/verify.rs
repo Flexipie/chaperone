@@ -3163,6 +3163,59 @@ fn a_commit_that_cannot_pass_gets_no_review_session() {
 }
 
 #[test]
+fn tests_no_machine_here_can_run_stop_verify_and_the_handoff() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    let here = std::env::consts::OS;
+    let other = if here == "macos" { "linux" } else { "macos" };
+    let suite = format!(
+        "[tests]\n[[tests.suites]]\nname = \"far\"\nneeds = {{ system = \"{other}\" }}\ncommands = [[\"true\"]]\n"
+    );
+    base_profile(&lane, &suite);
+    lane.plan("1. do it\n");
+    git(&lane.wt, &["add", "."], &[("lib.rs", b"changed\n")]);
+    lane.commit();
+    lane.smoke();
+    let out = lane.verify();
+    let why = format!(
+        "this machine can run none of the tests: far needs {other}, this machine is {here}"
+    );
+    assert_eq!(out["stopped"], json!({"check": "tests", "why": why}));
+    let row = step(&out, "tests");
+    assert_eq!(
+        (&row["passed"], &row["not_run"][0]["name"]),
+        (&json!(false), &json!("far"))
+    );
+    let (code, refused) = lane.handoff();
+    assert_eq!(code, 1, "{refused}");
+    assert!(
+        refused.to_string().contains("tests_or_no_code"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn verify_stops_on_a_failed_suite_this_run_could_not_run() {
+    let rules = "[smoke]\ncommands = [[\"true\"]]\n[[smoke.suites]]\nname = \"tool\"\n\
+                 needs = { tools = [\"some-tool\"] }\ncommands = [[\"some-tool\"]]\n";
+    let lane = claimed_on(clean(), rules);
+    lane.plan("1. do it\n");
+    lane.commit();
+    let tool = lane.dir.path().join("bin/some-tool");
+    common::program(&tool, "exit 1");
+    let (_, out) = lane.run("lane", &["check", "run", "smoke", "--work", "1"]);
+    assert_eq!(out["payload"]["result"], "fail", "{out}");
+    std::fs::remove_file(tool).unwrap();
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap_or_default();
+    assert!(
+        why.starts_with(r#"smoke failed: ["some-tool"] exited 1"#),
+        "{out}"
+    );
+    let stands = "that stands, as this run could not run tool needs some-tool";
+    assert!(why.contains(stands), "{why}");
+}
+
+#[test]
 fn verify_runs_the_tests_on_the_ready_head() {
     let lane = claimed_on(lean("yes", json!([]), json!([])), "");
     let profile = "[tests]\ncommands = [[\"sh\", \"-c\", \"test ! -f fail\"]]\n";
@@ -5700,6 +5753,7 @@ fn a_clean_merge_of_the_base_is_ready_once_ci_passed_its_tests() {
             &json!({"pr": "o/r#7", "jobs": ["test"]})
         )
     );
+    assert_eq!(tests["machine"], Value::Null);
     left(lane.verify());
     assert_eq!(ran(), 2);
     lane.github(green, RUNS, json!({"state": "MERGED"}));

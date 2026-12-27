@@ -66,6 +66,10 @@ When a package.json of the repo has the `convex` package and the change touches 
 `chaperone check run plan --work $2 --file "$G/plan.md"`, again only after a real change to the plan, before any code. A lane
 that changes no code (all but `.md` files and `docs/`, plus the base profile's `[diff] code`) skips step 3, and 5 unless the profile has `[smoke]`.
 
+For a bug, write the smoke script of step 5 now and record it before the first code commit; it must fail because of the bug:
+`chaperone check record --work $2 --check smoke --head "$(git rev-parse HEAD)" --outcome ran --run smoke-$2.sh`. The merge
+page calls the cause checked only when the same script, unchanged, failed there and is the smoke that passes at the end.
+
 ## 4. Implement
 
 The smallest complete change, in commits with short plain messages. A bug whose cause is not plain: invoke

@@ -162,7 +162,16 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         Cmd::Bots { machine, cmd } => {
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
-            bots::run(&ledger, &path, &machines, machine.as_deref(), cmd, meta)
+            let there = machines::argv();
+            bots::run(
+                &ledger,
+                &path,
+                &machines,
+                machine.as_deref(),
+                cmd,
+                &there,
+                meta,
+            )
         }
         Cmd::Issues {
             search,

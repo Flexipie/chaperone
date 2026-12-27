@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use chaperone_core::ledger::EventKind;
 
@@ -43,9 +44,16 @@ fn event_kinds_match_events_md() {
 
 #[test]
 fn the_interface_docs_stay_within_their_size() {
-    for (name, most) in [("cli-contract.md", 25_000), ("events.md", 35_000)] {
-        let path = format!("{}/../../docs/{name}", env!("CARGO_MANIFEST_DIR"));
-        let size = std::fs::read_to_string(path).unwrap().chars().count();
+    let docs = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs"));
+    let groups = std::fs::read_dir(docs.join("cli-contract")).unwrap();
+    let mut contract: Vec<_> = groups.map(|f| f.unwrap().path()).collect();
+    contract.push(docs.join("cli-contract.md"));
+    for (name, files, most) in [
+        ("cli-contract.md and docs/cli-contract/", contract, 25_000),
+        ("events.md", vec![docs.join("events.md")], 35_000),
+    ] {
+        let texts = files.iter().map(|f| std::fs::read_to_string(f).unwrap());
+        let size: usize = texts.map(|t| t.chars().count()).sum();
         assert!(
             size <= most,
             "docs/{name} has {size} characters, over its {most}: put the detail in the command's \

@@ -135,7 +135,8 @@ a silent CLI break.
 ## Docs and decisions
 
 Document a public interface in the same PR that adds it: event kinds in
-`docs/events.md`, the pipeline in `pipelines/`, CLI flags in `--help`.
+`docs/events.md`, the pipeline in `pipelines/`, CLI flags in `--help`, and what a command's help does not say in its
+paragraph in `docs/cli-contract/`.
 
 An architectural choice that picks among real alternatives gets a file in
 `docs/decisions/`, with the alternatives and the evidence. Research notes in

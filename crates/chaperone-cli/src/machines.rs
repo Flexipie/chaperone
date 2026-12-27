@@ -79,6 +79,12 @@ pub const QUEUE: View = ("queue", &["queue", "list"]);
 pub const BOTS: View = ("bots", &["bots", "list"]);
 pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
 
+/// The `machine` of a check that runs here.
+pub fn ran_on(db: &Path) -> Result<Value, CliError> {
+    let name = Machines::load(db)?.machine;
+    Ok(json!({"name": name, "system": std::env::consts::OS}))
+}
+
 /// Every other machine's rows, being read.
 pub struct Asked(Vec<(String, JoinHandle<Read>)>);
 
@@ -361,8 +367,15 @@ impl Remote {
 
     /// The text goes on stdin: any user of that machine can read a process's arguments.
     pub fn queue_add(&self, args: &[String], text: Option<&SourceText>) -> Result<Value, CliError> {
+        let old = |e| {
+            self.too_old(
+                e,
+                "'--reason'",
+                "why the work exists, and nothing was queued",
+            )
+        };
         let Some(text) = text else {
-            return self.write(args);
+            return self.write(args).map_err(old);
         };
         let mut args = args.to_vec();
         let at = args.iter().position(|a| a == "add").map_or(0, |at| at + 1);
@@ -371,7 +384,7 @@ impl Remote {
         let added = self.call_fed(&args, None, Some(input.as_bytes()), WRITE_TIMEOUT, "");
         added.map_err(|e| {
             let what = "the issue's title and text, and nothing was queued";
-            self.too_old(e, STDIN_FLAG, what)
+            old(self.too_old(e, STDIN_FLAG, what))
         })
     }
 

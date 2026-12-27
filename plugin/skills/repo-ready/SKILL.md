@@ -70,8 +70,8 @@ Find each one, judge it, cite the evidence (`file:line`, or the command and its 
 - **agent rules: test bar and house rules**: the bar, and the corrections reviewers repeat
   (see Review history).
 - **chaperone profile**: `git show origin/<base>:.chaperone/profile.toml` (checks read the base
-  branch's, never the worktree's): `[smoke]`, `[tests] commands`, `[cases] catalogue`,
-  `[diff] code`. The ref resolves and has no file: `missing`. It does not resolve: `unknown`.
+  branch's, never the worktree's): `[smoke]`, `[tests] commands` (and `[[tests.suites]]` for tests that
+  need Linux, macOS or a tool), `[cases] catalogue`, `[diff] code`. The ref resolves and has no file: `missing`. It does not resolve: `unknown`.
 - **local hooks**: `.pre-commit-config.yaml`, `lefthook.yml`, `.husky/`,
   `git config core.hooksPath`, non-sample files in `.git/hooks`. What they run, and time.
 - **dependency audit**: `.github/dependabot.yml`, `renovate.json`, or an audit step in CI or

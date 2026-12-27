@@ -43,12 +43,14 @@ use chaperone_core::verdict;
 use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
 use clap::ValueEnum;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::cli::{
     AttentionCmd, CheckCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind, UsageCmd,
     WaiveKind,
 };
 use crate::entry::glob;
+use crate::machines::ran_on;
 use crate::merge::risk;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::claude_left;
@@ -137,6 +139,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 decision,
                 findings,
                 run: None,
+                machine: None,
                 small_change,
             };
             record(
@@ -274,12 +277,13 @@ fn record(
     let argv = || vec!["bash".into(), "--".into(), read[0].0.path.clone()];
     if run.is_some() {
         input.run = Some(json!({"argv": argv(), "exit": 0}));
+        input.machine = Some(ran_on(db)?);
     }
     let files: Vec<_> = read.iter().map(|(file, _)| file.clone()).collect();
     ledger.check_record_with(actor, &input, &files, true)??;
     if run.is_some() {
         let (ran, exit) = run_script(&item, argv(), &read[0])?;
-        input.run = Some(json!({"argv": argv(), "exit": exit}));
+        input.run = Some(json!({"argv": argv(), "exit": exit, "script": read[0].0.sha256}));
         read[0] = ran;
     }
     let store = Evidence::beside(db);
@@ -376,6 +380,7 @@ pub fn verify(
             decision: None,
             findings: None,
             run: None,
+            machine: None,
             small_change: None,
         };
         let step = Instant::now();
@@ -519,6 +524,14 @@ pub fn verify(
             }
             "verdict" if p["decision"] != "yes" => format!("the verdict is not yes{unjudged}"),
             "tests" | "smoke" if p["result"] != "pass" => failed(check, p),
+            "tests" | "smoke" => match verdict::newest(ledger, work, check, head)? {
+                Some((_, old)) if old.rest.get("result") != Some(&json!("pass")) => format!(
+                    "{}; that stands, as this run could not run {}",
+                    failed(check, &json!(old)),
+                    suites_said(&p["not_run"])
+                ),
+                _ => String::new(),
+            },
             "cases" if p["sent_back"] == true => sent_back(p, head),
             _ => String::new(),
         };
@@ -702,7 +715,7 @@ fn run_tidy(
         wt,
         item,
         mut input,
-    } = start_run(ledger, work, tidy::CHECK)?;
+    } = start_run(ledger, db, work, tidy::CHECK)?;
     let past = tidy::past(ledger, work)?;
     let here = past.newest.clone().filter(|n| {
         let on = [n.payload.head_sha.as_deref(), tidy::made(&n.payload)];
@@ -792,6 +805,7 @@ fn keep_skip(
         decision: None,
         findings: None,
         run: None,
+        machine: None,
         small_change: on.next().map(|(_, small)| small),
     };
     ledger.check_record(actor, &input)??;
@@ -1116,7 +1130,7 @@ fn run_cases(
     send_backs: i64,
     would_meet: &[String],
 ) -> Result<Option<Outcome>, CliError> {
-    let Run { input, .. } = start_run(ledger, work, cases::CHECK)?;
+    let Run { input, .. } = start_run(ledger, db, work, cases::CHECK)?;
     let shown = cases::shown(ledger, &Evidence::beside(db), work, &input.head)?;
     let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet)??;
     recorded.map(one).transpose()
@@ -1154,7 +1168,22 @@ fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), 
 /// Verify's why for a `tests` or `smoke` step that did not pass: the command that
 /// failed and the read of the run's output, so a
 /// lane runs that one command, not the suite again.
+pub(crate) fn none_here(check: &str, not_run: &Value) -> String {
+    let suites = suites_said(not_run);
+    format!("this machine can run none of the {check}: {suites}")
+}
+
+fn suites_said(not_run: &Value) -> String {
+    let suites = not_run.as_array().into_iter().flatten();
+    let suites = suites.map(|s| [&s["name"], &s["why"]].map(|v| v.as_str().unwrap_or("?")));
+    let suites: Vec<_> = suites.map(|s| s.join(" ")).collect();
+    suites.join(", ")
+}
+
 fn failed(check: &str, p: &Value) -> String {
+    if p["outcome"] == "skipped" {
+        return none_here(check, &p["not_run"]);
+    }
     let last = p["commands"].as_array().and_then(|c| c.last());
     let what = match last.map(|c| (&c["argv"], &c["exit"])) {
         Some((argv, Value::Number(n))) if n.as_i64() != Some(0) => format!("{argv} exited {n}"),
@@ -1186,6 +1215,7 @@ fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
     for k in [
         "carried_from",
         "carried_by",
+        "not_run",
         "to_owner",
         "extra",
         extra::CHECK,
@@ -1211,7 +1241,7 @@ pub fn pr_open(
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
     let _lock = ledger::lock_lane(db, work)??;
-    let Run { wt, item, input } = start_run(ledger, work, "diff")?;
+    let Run { wt, item, input } = start_run(ledger, db, work, "diff")?;
     let (head, branch) = (input.head, item.branch.clone().unwrap_or_default());
     // `start_run` reads HEAD when the branch is gone.
     let tip = format!("refs/heads/{branch}");
@@ -1562,6 +1592,10 @@ fn pr_body(
     if let Some(result) = smoke["harness"]["result"].as_str() {
         smokes.push(format!("harness run {result}"));
     }
+    let runs = [&smoke["harness"], &smoke["from"]["harness"]].map(|run| &run["not_run"]);
+    if let Some(not_run) = runs.into_iter().find(|n| n.is_array()) {
+        smokes.push(format!("not run: {}", suites_said(not_run)));
+    }
     let claim = &smoke["lane_claim"];
     if let Some(outcome) = claim["outcome"].as_str() {
         let files = claim["evidence_files"].as_array().map_or(0, Vec::len);
@@ -1901,7 +1935,7 @@ pub(crate) fn real_base(
     )))
 }
 
-fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
+fn start_run(ledger: &Ledger, db: &Path, work: i64, check: &str) -> Result<Run, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
     let wt = item.worktree_path.as_deref();
     let head = observed_head(wt, item.branch.as_deref())?.ok_or_else(|| {
@@ -1922,7 +1956,8 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
     .map(|(out, _)| String::from_utf8_lossy(&out).trim().to_string())
     .map_err(|_| refuse(format!("could not read {tree} in {}", wt.display())))?;
     real_base(item.repo_slug.as_deref(), &wt, None)?;
-    let input = run_input(work, check, head, tree)?;
+    let mut input = run_input(work, check, head, tree)?;
+    input.machine = Some(ran_on(db)?);
     Ok(Run { wt, item, input })
 }
 
@@ -1965,16 +2000,17 @@ pub(crate) fn run_diff(
         wt,
         item,
         mut input,
-    } = start_run(ledger, work, "diff")?;
+    } = start_run(ledger, db, work, "diff")?;
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // The profile says what code is, so a changed one measures again; so
     // does a record from before one of these measures, and one of a stack's
     // layer before its PR was based on the layer below.
-    let measure = |f: &crate::worktree::BaseCode| format!("{}+added+tc1+risk1+req1+dep1", f.hash);
+    let measure =
+        |f: &crate::worktree::BaseCode| format!("{}+added+tc1+risk1+req1+dep1+why1", f.hash);
     let mut profile = found
         .as_ref()
-        .map_or_else(|| "added+tc1+risk1+req1+dep1".into(), measure);
+        .map_or_else(|| "added+tc1+risk1+req1+dep1+why1".into(), measure);
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }
@@ -2084,6 +2120,13 @@ pub(crate) fn run_diff(
         input
             .fields
             .insert("smoke_carried_from".into(), json!(from));
+    }
+    let failed = verdict::failed_smokes(ledger, work)?;
+    if !failed.is_empty() {
+        let merged = merge_base(&wt, &base, &input.head)?;
+        let before = failed.iter().find(|sha| ancestor(&wt, sha, &merged));
+        let before = before.map(|sha| ("smoke_failed_before".into(), json!(sha)));
+        input.fields.extend(before);
     }
     one(ledger.check_run(actor, &input)??)
 }
@@ -2507,10 +2550,11 @@ fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<Strin
 
 /// `check run tests` (or `smoke` or `fits`, `check` naming the profile's table and
 /// the event's check): the `[tests]` commands of the base branch's profile
-/// (or its `changed` argv alone, given the merge base, the head and the
-/// changed paths), in order, in a fresh checkout of the lane's commit that
+/// (or its `changed` argv in their place, given the merge base, the head and
+/// the changed paths), then those of its suites, in order, in a fresh checkout of the lane's commit that
 /// the harness makes and removes, then the checkout must still be at that
-/// commit with no change or new untracked file. A pass on the same commit
+/// commit with no change or new untracked file. A suite this machine cannot
+/// run is named in `not_run`; with nothing else to run, it is `skipped`. A pass on the same commit
 /// and profile replays without running anything. A run that times out
 /// failed: the tests did not pass on that tree. No profile or table, a
 /// checkout that cannot be made or a command that cannot start writes
@@ -2529,7 +2573,7 @@ fn run_tests(
         wt,
         item,
         mut input,
-    } = start_run(ledger, work, check)?;
+    } = start_run(ledger, db, work, check)?;
     let base = commands_in(Path::new("git"), &wt, check, Instant::now() + RUN_TIMEOUT)?;
     input.profile = Some(base.hash.clone());
     let onto = (check == FITS)
@@ -2549,9 +2593,26 @@ fn run_tests(
         }
         None => None,
     };
+    let (suites, not_run) = base.tests.suites_here();
+    if !not_run.is_empty() {
+        // A machine that can run more since then runs them, not a replay.
+        let without = Sha256::digest(json!(not_run).to_string());
+        let profile = input.profile.unwrap_or_default();
+        input.profile = Some(format!("{profile}-{without:x}"));
+        input.fields.insert("not_run".into(), json!(not_run));
+    }
     let key = ledger.run_key(&input)?;
     if let Some(stored) = ledger.run_replay(&key)? {
         return one(stored);
+    }
+    let base_at = json!({"ref": base.base, "commit": base.commit});
+    input.fields.insert("profile_base".into(), base_at);
+    if let Some(onto) = &onto {
+        input.fields.insert("base".into(), json!(onto));
+    }
+    if base.tests.commands.is_empty() && suites.is_empty() {
+        input.fields.insert("reason".into(), json!("machine"));
+        return one(ledger.finish_run(actor, &input, false, &key)??);
     }
     let slot = (check != "smoke")
         .then(|| test_slot(actor, work, item.repo_slug.clone(), check))
@@ -2582,7 +2643,7 @@ fn run_tests(
     if check == "smoke" {
         env.extend(slot::repo_env(&item));
     }
-    let commands = match &selected {
+    let mut commands = match &selected {
         Some((argv, from, files)) => {
             let list = checkout.dir.join(".git").join("chaperone-changed");
             let paths: String = files.iter().map(|f| f.path.clone() + "\n").collect();
@@ -2592,10 +2653,11 @@ fn run_tests(
                 ("CHAPERONE_HEAD".into(), (&input.head).into()),
                 ("CHAPERONE_CHANGED".into(), list.into_os_string()),
             ]);
-            std::slice::from_ref(*argv)
+            vec![(*argv).clone()]
         }
-        None => &tests.commands[..],
+        None => tests.commands.clone(),
     };
+    commands.extend(suites);
     let edited = |names: &BTreeSet<String>| edited(ledger, &wt, &item, &input.head, names);
     let rerun = base.rerun.as_ref().map(|r| (r, &edited as &Edited));
     let (head, conflicts) = match &onto {
@@ -2603,7 +2665,7 @@ fn run_tests(
         None => (input.head.clone(), Vec::new()),
     };
     let ran = if conflicts.is_empty() {
-        run_commands(commands, &checkout.dir, env, deadline, rerun)?
+        run_commands(&commands, &checkout.dir, env, deadline, rerun)?
     } else {
         let text = format!("files in conflict:\n{}\n", conflicts.join("\n"));
         Ran {
@@ -2636,22 +2698,27 @@ fn run_tests(
         .put(&text)
         .map_err(LedgerError::from)?;
     input.evidence_ref = Some(stored.hash);
+    let suites = base.tests.suites.iter().filter(|suite| {
+        let here = !not_run.iter().any(|s| s["name"] == suite.name);
+        let started = |argv| ran.commands.iter().any(|c| c["argv"] == json!(argv));
+        here && suite.commands.iter().any(started)
+    });
+    let suites: Vec<_> = suites.map(|suite| &suite.name).collect();
+    if !suites.is_empty() {
+        input.fields.insert("suites".into(), json!(suites));
+    }
     let result = match (passed, conflicts.is_empty()) {
         (true, _) => "pass",
         (false, true) => "fail",
         (false, false) => "conflict",
     };
-    input.fields = Map::from_iter([
+    input.fields.extend([
         ("result".into(), json!(result)),
         ("commands".into(), json!(ran.commands)),
         ("timed_out".into(), json!(ran.timed_out)),
         (
             "output_truncated".into(),
             json!(ran.cut || stored.truncated),
-        ),
-        (
-            "profile_base".into(),
-            json!({"ref": base.base, "commit": base.commit}),
         ),
     ]);
     input.fields.extend(after);
@@ -2671,11 +2738,8 @@ fn run_tests(
     if let Some((_, from, _)) = selected {
         input.fields.insert("changed_base".into(), json!(from));
     }
-    if let Some(onto) = onto {
-        input.fields.insert("base".into(), json!(onto));
-        if !ran.passed {
-            input.fields.insert("why".into(), json!(ran.why));
-        }
+    if onto.is_some() && !ran.passed {
+        input.fields.insert("why".into(), json!(ran.why));
     }
     one(ledger.check_run(actor, &input)??)
 }
@@ -2799,7 +2863,7 @@ fn run_review(
         wt,
         item,
         mut input,
-    } = start_run(ledger, work, "review")?;
+    } = start_run(ledger, db, work, "review")?;
     let pipeline = lane_pipeline(&item)?;
     let mut plan = review::plan(pipeline).map_err(refuse)?;
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
@@ -3207,7 +3271,7 @@ fn insert_patch_id(
 /// A commit without a harness `diff` and a complete `review` writes nothing;
 /// its tests are left to the repo's CI.
 fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
-    let Run { wt, item, input } = start_run(ledger, work, verdict::EVENT_CHECK)?;
+    let Run { wt, item, input } = start_run(ledger, db, work, verdict::EVENT_CHECK)?;
     let pipeline = lane_pipeline(&item)?;
     let (head, store) = (input.head.clone(), Evidence::beside(db));
     let (_, files) = changed(ledger, &wt, &item, &head)?;
@@ -3247,7 +3311,7 @@ fn run_plan(
     file: &Path,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let Run { wt, item, input } = start_run(ledger, work, plan::EVENT_CHECK)?;
+    let Run { wt, item, input } = start_run(ledger, db, work, plan::EVENT_CHECK)?;
     let pipeline = lane_pipeline(&item)?;
     let head = input.head.clone();
     let (_, files) = changed(ledger, &wt, &item, &head)?;
