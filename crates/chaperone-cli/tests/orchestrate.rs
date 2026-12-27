@@ -1118,7 +1118,8 @@ fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
     let line = brief["judge"][0]["line"].as_str().unwrap();
     assert!(line.contains("plan so far: spec o/r#1"), "{line}");
     let open = brief["owner"][0].as_str().unwrap();
-    assert!(open.contains("o/r#1  CSV too?"), "{open}");
+    let why = "o/r#1  why the work exists, not known: nobody recorded it";
+    assert!(open.contains(why) && open.contains("  CSV too?"), "{open}");
 
     let approve = ask("--reason=question.one_way", "Start with this plan?");
     let approve: Value = serde_json::from_slice(&approve.stdout).unwrap();
@@ -1898,6 +1899,11 @@ fn a_lane_that_asks_or_is_blocked_wakes_the_session_itself() {
     let told = s.lines("prompts").concat();
     assert!(told.contains(&format!("- question:{id}")), "{told}");
     assert!(!told.contains(&format!("- question:{owners}")), "{told}");
+    let (why, asked) = (
+        told.find("why the work exists, not known"),
+        told.find("Cut it?"),
+    );
+    assert!(why.is_some() && why < asked, "{told}");
 
     s.passes(1, || s.blocked("2"));
     assert_eq!(s.wakes(), 2);

@@ -169,7 +169,9 @@ fn an_answer_is_given_once_and_prompted() {
     assert_eq!(
         s.inbox(),
         format!(
-            "question {id}  o/r#1  Cut the export?  recommended: cut it  options: cut | keep  \
+            "question {id}  o/r#1  why the work exists, not known: nobody recorded it, and the \
+             issue could not be read: gh issue view: no test reaches the network: this one \
+             brought no gh of its own  Cut the export?  recommended: cut it  options: cut | keep  \
              blocks: the export\n"
         )
     );

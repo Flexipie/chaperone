@@ -173,11 +173,11 @@ fn read(
         .collect();
     for q in &questions {
         match q.to.as_str() {
-            "owner" => owner.push(line(&question_row(q)?, "")),
+            "owner" => owner.push(line(&question_row(ledger, q)?, "")),
             _ => thing(
                 format!("question:{}", q.id),
                 &q.asked_at,
-                &line(&question_row(q)?, ""),
+                &line(&question_row(ledger, q)?, ""),
             )?,
         }
     }

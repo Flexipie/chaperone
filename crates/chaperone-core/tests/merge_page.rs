@@ -2,7 +2,7 @@ mod common;
 
 use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
 use chaperone_core::queue::{QueueAdd, SourceText};
-use chaperone_core::why::Cause;
+use chaperone_core::why::{self, Cause};
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, Mark, MergePage, Point};
 use common::actor;
 use serde_json::{Value, json};
@@ -637,4 +637,61 @@ fn a_linear_issue_has_the_link_it_was_queued_with_else_its_key() {
         let goal = chaperone_core::review::goal(&ledger, &item.unwrap().unwrap()).unwrap();
         assert!(goal.contains(&format!("source: {source})")), "{goal}");
     }
+}
+
+#[test]
+fn a_question_has_the_cause_in_one_line_with_its_mark() {
+    let line = |lane: &Lane| {
+        let item = lane.ledger.work_get(lane.id, NOW).unwrap().unwrap();
+        why::line(&lane.ledger, &item).unwrap()
+    };
+    let head = "a".repeat(40);
+    let cause = |why: String| {
+        let cause = Cause {
+            why,
+            ..Cause::default()
+        };
+        line(&Lane::of(&head, None, Some(cause)))
+    };
+    let fits = "é".repeat(200);
+    assert_eq!(cause(fits.clone()), format!("stored: \"{fits}\""));
+    let cut = format!("stored: \"{} ...\"", "é".repeat(196));
+    assert_eq!(cause("é".repeat(201)), cut);
+    assert_eq!(cause("é".repeat(500)), cut);
+
+    let issue = |text: Value| line(&Lane::of(&head, Some(text), None));
+    let said = issue(json!({"title": "t", "body": "Drafts get\nlost.\n\nMore."}));
+    assert_eq!(said, "from the issue: \"Drafts get lost.\"");
+    let unread = issue(json!({"error": "gh is down"}));
+    let why = "not known: nobody recorded it, and the issue could not be read: gh is down";
+    assert_eq!(unread, why);
+    let nothing = line(&Lane::new(&head));
+    assert!(nothing.starts_with("not known: nobody recorded it"));
+}
+
+#[test]
+fn a_queued_item_has_its_cause_from_the_text_it_was_queued_with() {
+    let (_dir, _, ledger) = common::ledger();
+    let add = QueueAdd {
+        key: "CORE-9".into(),
+        repo: Some("o/r".into()),
+        source_text: Some(SourceText {
+            title: "t".into(),
+            body: Some("Drafts get lost.".into()),
+            url: None,
+        }),
+        ..QueueAdd::default()
+    };
+    ledger.queue_add(&actor("1"), &add, false).unwrap().unwrap();
+    let input = CreateInput {
+        title: "t".into(),
+        source: Some("linear".into()),
+        source_id: Some("CORE-9".into()),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let item = ledger.work_create(&actor("1"), &input, None, false);
+    let said = why::line(&ledger, &item.unwrap().unwrap()).unwrap();
+    assert_eq!(said, "from the issue: \"Drafts get lost.\"");
 }

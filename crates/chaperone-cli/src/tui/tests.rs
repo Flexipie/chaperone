@@ -3053,3 +3053,23 @@ fn the_bots_fit_80_columns_and_a_tiny_screen_and_one_that_never_ran() {
         assert!(shown.contains(said), "{said}: {shown}");
     }
 }
+
+#[test]
+fn a_question_starts_with_why_the_work_exists() {
+    let mut asked = question(1, "keep it?");
+    let line = |row: &Value| crate::inbox::line(row, "");
+    let older = line(&asked);
+    assert!(older.starts_with("question 10  o/r#1  keep it?"), "{older}");
+    asked["cause"] = json!("stored: \"Ann lost a draft.\"");
+    let shown = line(&asked);
+    let why = "question 10  o/r#1  why the work exists, stored: \"Ann lost a draft.\"  keep it?";
+    assert!(shown.starts_with(why), "{shown}");
+
+    let lines = screen(&mut app(vec![asked], vec![]), 100, 30);
+    let at = |label: &str, text: &str| {
+        let mut lines = lines.iter();
+        lines.position(|l| l.contains(label) && l.contains(text))
+    };
+    let why = at("Why ", "stored: \"Ann lost a draft.\"");
+    assert!(why.is_some() && why < at("Asks ", "keep it?"), "{lines:#?}");
+}

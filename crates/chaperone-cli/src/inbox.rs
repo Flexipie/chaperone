@@ -14,6 +14,7 @@ use chaperone_core::overlap;
 use chaperone_core::questions::Question;
 use chaperone_core::review::{self, HighRisk};
 use chaperone_core::room;
+use chaperone_core::why;
 use chaperone_core::work::{LaneRow, WorkItem, is_terminal, pr_ref_ok};
 use serde_json::{Value, json};
 
@@ -290,7 +291,7 @@ pub fn rows(
         let item = ledger.work_get(q.work_id, &now)?;
         let queued = item.is_ok_and(|w| w.status == "queued");
         if q.answer.is_none() || !queued {
-            rows.push(question_row(&q)?);
+            rows.push(question_row(ledger, &q)?);
         }
     }
     let queued = queue
@@ -521,12 +522,14 @@ fn item_row(w: &WorkItem, state: &str, why: &str) -> Value {
     })
 }
 
-pub(crate) fn question_row(q: &Question) -> Result<Value, CliError> {
+pub(crate) fn question_row(ledger: &Ledger, q: &Question) -> Result<Value, CliError> {
     let state = match q.answer {
         Some(_) => "answered, not yet read",
         None => "open",
     };
     let mut row = value(q)?;
+    let item = ledger.work_get(q.work_id, &ledger.now()?)??;
+    row["cause"] = json!(why::line(ledger, &item)?);
     row["group"] = json!("question");
     row["state"] = json!(state);
     Ok(row)
@@ -556,6 +559,8 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
     };
     let show = |k: &str| row[k].as_str().unwrap_or_default();
     let (id, state, question) = (&row["id"], show("state"), show("question"));
+    let cause = row["cause"].as_str();
+    let cause = cause.map_or(String::new(), |c| format!("why the work exists, {c}  "));
     let mut line = if row["group"] == "queue" || row["group"] == "repo" {
         format!("{state}  {at}{name}  {}", show("why"))
     } else if row["group"] == "choice" {
@@ -580,9 +585,9 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
             show("title")
         )
     } else if let Some(answer) = row["answer"]["text"].as_str() {
-        format!("{state}  {at}{id}  {name}  {answer}  (asked: {question})")
+        format!("{state}  {at}{id}  {name}  {cause}{answer}  (asked: {question})")
     } else {
-        let mut line = format!("question {at}{id}  {name}  {question}");
+        let mut line = format!("question {at}{id}  {name}  {cause}{question}");
         if show("to") != "owner" {
             line += &format!("  for the {}", show("to"));
         }

@@ -159,6 +159,9 @@ impl Setup {
     }
 }
 
+const WHY: &str = "why the work exists, not known: nobody recorded it, and the issue could not be \
+    read: gh issue view: ";
+
 /// Both ledgers give the question the same id. The text reaches the server's
 /// shell as one word, and a second answer is the server's own refusal.
 #[test]
@@ -169,8 +172,8 @@ fn an_answer_goes_to_the_ledger_that_asked() {
     assert_eq!(
         s.inbox(),
         format!(
-            "question {id}  o/laptop#1  Here?  recommended: x  blocks: all\n\
-             question server:{id}  o/server#1  There?  recommended: x  blocks: all\n\
+            "question {id}  o/laptop#1  {WHY}  Here?  recommended: x  blocks: all\n\
+             question server:{id}  o/server#1  {WHY}  There?  recommended: x  blocks: all\n\
              not looked after  o/laptop  at off, timer never ran\n\
              not looked after  server:o/server  at off, timer never ran\n"
         )
