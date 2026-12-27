@@ -56,6 +56,7 @@ const HARNESS_CHECKS: &[&str] = &[
     "tests",
     "review",
     "merge_verdict",
+    "plan",
     "plan_check",
     "cases",
     "tidy",
@@ -488,7 +489,7 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         | OrchestratorOverruled => {
             check!(orchestrators::guard(tx, event));
         }
-        SessionHeld => {}
+        SessionHeld | BotAsked => {}
         _ => {
             if event.spec_id.is_some() {
                 refuse!(invalid("only spec events and lane.created name a spec"));

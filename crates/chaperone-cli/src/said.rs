@@ -39,6 +39,9 @@ static SPOKEN: OnceLock<Said> = OnceLock::new();
 pub const OWNERS: &[&str] = &[
     "answer",
     "approve",
+    "bots pause",
+    "bots resume",
+    "bots run",
     "check overturn",
     "check waive",
     "finding answer",
@@ -165,7 +168,9 @@ pub fn refusal(what: &str) -> CliError {
 pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     if !asked.yes() {
         let name = cmd.write_name();
-        if matches!(cmd, Cmd::Queue { .. }) && name.is_some_and(|n| n != "queue run") {
+        if matches!(cmd, Cmd::Queue { .. } | Cmd::Bots { .. })
+            && name.is_some_and(|n| n != "queue run")
+        {
             asked.who.or_owner()?;
         }
         let name = name.filter(|n| OWNERS.contains(n));
@@ -256,9 +261,10 @@ fn sent_here(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Said, CliError> 
 
 fn here(db: &Path, cmd: &Cmd) -> Result<(), CliError> {
     let machine = match cmd {
-        Cmd::Queue { machine, .. } | Cmd::Merge { machine, .. } | Cmd::Approve { machine, .. } => {
-            machine.as_deref()
-        }
+        Cmd::Queue { machine, .. }
+        | Cmd::Bots { machine, .. }
+        | Cmd::Merge { machine, .. }
+        | Cmd::Approve { machine, .. } => machine.as_deref(),
         Cmd::Answer { id, .. } | Cmd::Overrule { id, .. } => id.0.as_deref(),
         _ => None,
     };
