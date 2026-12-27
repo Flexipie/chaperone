@@ -5,7 +5,7 @@ use rusqlite::{Connection, params};
 use serde_json::json;
 
 use crate::checks::{Recorded, recorded};
-use crate::ledger::{Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload};
+use crate::ledger::{Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal};
 use crate::merge::short;
 use crate::queue::LANE_REPO;
 use crate::work::WorkItem;
@@ -94,11 +94,27 @@ impl Ledger {
             true => &holder,
             false => actor,
         };
-        let mut key = format!("{MAIN_CI}:{}:{}", merge.work, merge.commit);
-        if !over {
-            key += &format!(":{}", merge.told.len());
-        }
-        let plan = |_: &Connection, _: &str| Ok(Ok(event));
+        let whole = format!("{MAIN_CI}:{}:{}", merge.work, merge.commit);
+        let key = match over {
+            true => whole.clone(),
+            false => format!("{whole}:{}", merge.told.len()),
+        };
+        // Two passes of `queue run` may overlap.
+        let plan = |conn: &Connection, _: &str| {
+            let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE idempotency_key = ?1)
+                OR ?2 != (SELECT count(*) FROM events o, json_each(o.payload_json, '$.main_ci.red')
+                           WHERE o.idempotency_key > ?1 || ':' AND o.idempotency_key < ?1 || ';')";
+            let told = merge.told.len() as i64;
+            Ok(
+                match conn.query_row(sql, params![whole, told], |r| r.get(0))? {
+                    true => Err(Refusal::InvalidInput(format!(
+                        "another pass recorded CI on {} since it was read",
+                        short(&merge.commit)
+                    ))),
+                    false => Ok(event),
+                },
+            )
+        };
         let (applied, _) =
             self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
         Ok(recorded(applied, Some(merge.work)))

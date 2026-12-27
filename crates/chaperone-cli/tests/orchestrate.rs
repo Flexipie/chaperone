@@ -3369,3 +3369,31 @@ fn jobs_github_did_not_give_are_read_again() {
     s.set("checks", &checks);
     assert_eq!(why(&s), "red after the merge: test (macos)");
 }
+
+#[test]
+fn of_two_passes_that_read_a_merge_at_once_one_records_it() {
+    let s = Setup::new(1);
+    s.on();
+    s.merged(&"a".repeat(40), "WAITING", &[]);
+    let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+    let read = || ledger.merged_ci_unread("o/r").unwrap().remove(0);
+    let item = ledger.work_get(1, &ledger.now().unwrap());
+    let item = item.unwrap().unwrap();
+    let who = Actor {
+        agent: Some("queue".into()),
+        session: Some("run".into()),
+    };
+    let red = ["test (macos)".to_string()];
+    for over in [false, true] {
+        let (first, second) = (read(), read());
+        let record = |merge, red: &[String], over| {
+            let done = ledger.merged_ci(&who, &item, merge, (red, over));
+            done.unwrap().is_ok()
+        };
+        assert!(record(&first, if over { &[] } else { &red }, over));
+        assert!(!record(&second, &red, !over), "{over}");
+    }
+    let judged = s.judge();
+    let red = judged.iter().filter(|id| id.starts_with("red:"));
+    assert_eq!(red.count(), 1);
+}
