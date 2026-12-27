@@ -290,7 +290,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `round` | `review`, `local_review` | The lane's number for it; on a `review`, only a fresh one |
 | `reviewed_since`, `base_merge` | `review` | The commit whose diff to this one was shown; true when only a base merge came since |
 | `diff_bytes`, `over_cap` | `review` | Size of the diff shown; `{code_lines, cap}` when past the cap |
-| `patch_id` | `review` | Id of the lane's own diff; the same id carries the review |
+| `patch_id` | `review` | Id of the lane's own diff; the same id carries the review. A merge of the base that is clean, or conflicts only in files the base profile's `[generated] globs` name, keeps it |
 | `rechecked_from`, `no_stands` | `review` | The fresh review whose findings it rules on; true when its no outlives settling them |
 | `proof` | `review` | The `finding.updated` of the newest `wrong` label on a risk its recheck was shown |
 | `verdict_from` | `review` | Only late or required lenses ran, or the stand-in a high-risk change still owed (`lenses` empty): the review whose `verdict` it keeps |

@@ -44,6 +44,7 @@ const COUNTS: [Number; 8] = [
     ("refused", Some(1.0)),
     ("slow_commands", Some(1.0)),
 ];
+const BASE_MERGES: [Number; 2] = [("mean", Some(0.5)), ("most", Some(2.0))];
 const TIME: [Number; 2] = [("median", Some(5.0)), ("worst", Some(5.0))];
 type RowIds = &'static [&'static str];
 const LISTS_WITH_NUMBERS: [(&str, RowIds, &[Number]); 3] = [
@@ -162,6 +163,8 @@ fn over_machines(mut each: Vec<(&str, Value)>) -> Value {
         day["times"][t] = time(day["lanes"].as_array().map_or(&[], Vec::as_slice), t);
     }
 
+    day["base_merges"] = base_merges(day["lanes"].as_array().map_or(&[], Vec::as_slice));
+
     let counted = each.iter().filter(|(_, of)| of["refused"].is_array());
     let counted = counted.map(|(machine, of)| json!([machine, of["commands_note"]]));
     day["counted"] = counted.collect();
@@ -243,6 +246,18 @@ fn time(merged: &[Value], name: &str) -> Value {
     })
 }
 
+fn base_merges(merged: &[Value]) -> Value {
+    let known: Vec<u64> = (merged.iter())
+        .filter_map(|l| l["base_merges"].as_u64())
+        .collect();
+    let mean = known.iter().sum::<u64>() as f64 / known.len() as f64;
+    json!({
+        "known": known.len(),
+        "mean": (!known.is_empty()).then(|| (mean * 100.0).round() / 100.0),
+        "most": known.iter().max(),
+    })
+}
+
 fn compare_all(report: &mut Value, earlier: &mut [Value]) {
     let counted = report["counted"].take();
     for day in &mut *earlier {
@@ -256,6 +271,9 @@ fn compare_all(report: &mut Value, earlier: &mut [Value]) {
     }
     compare(&mut report["counts"], &COUNTS, earlier, |d| {
         d["counts"].clone()
+    });
+    compare(&mut report["base_merges"], &BASE_MERGES, earlier, |d| {
+        d["base_merges"].clone()
     });
     for t in TIMES {
         compare(&mut report["times"][t], &TIME, earlier, |d| {
@@ -348,6 +366,14 @@ fn page(r: &Value) -> String {
             t["known"],
         );
     }
+    let merges = &r["base_merges"];
+    let _ = writeln!(
+        out,
+        "  merges of the base    a lane {:<32} most {:<33} ({} of {merged} known)",
+        number(merges, "mean"),
+        number(merges, "most"),
+        merges["known"],
+    );
     section(
         &mut out,
         "Silent lanes, 30 minutes or more",

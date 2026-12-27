@@ -11,13 +11,15 @@ use chaperone_core::ledger::{Actor, Ledger, LedgerError, lock_lane};
 use chaperone_core::merge::{prompt_agent, short};
 use chaperone_core::pipeline::{Fact, sha_prefix_eq};
 use chaperone_core::verdict;
-use chaperone_core::work::{CI_MINS, CiWait, HandoffInput, LaneRow, WorkItem, may_wait_for_ci};
+use chaperone_core::work::{
+    CI_MINS, CONFLICTS, CiWait, HandoffInput, LaneRow, WorkItem, may_wait_for_ci,
+};
 use serde_json::{Map, Value, json};
 
 use crate::checks::{ask_words, harness_git, pr_of, pr_open, refuse, rewrite_body, run_input};
 use crate::lanes::{check_state, herdr_agents, no_machine, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
-use crate::update::MERGE_ONLY;
+use crate::update::{MERGE_ONLY, Turns};
 use crate::work::{hand_off, observed_head};
 use crate::worktree::{Flakes, failed_name, flakes};
 
@@ -173,12 +175,13 @@ pub fn run(ledger: &Ledger, db: &Path) -> Value {
         lanes.retain(|l| l.progress.ci_wait.is_some() || l.progress.step == "ready");
         let prs = lanes.iter().filter_map(|l| l.item.pr_ref.clone());
         let read = pulls(&prs.collect::<Vec<_>>(), FIELDS, 0);
+        let turns = Turns::read(ledger)?;
         let mut done = Vec::new();
         for lane in &lanes {
             let w = &lane.item;
             let went = match lane.progress.ci_wait.is_none() {
                 true => ready_lane(ledger, db, lane, &read).transpose(),
-                false => Some(one_lane(ledger, db, w, &read)),
+                false => Some(one_lane(ledger, db, w, &read, &turns)),
             };
             let Some(went) = went else { continue };
             let (did, why) = went.unwrap_or_else(|e| ("failed", ErrorBody::from_cli(&e).message));
@@ -229,6 +232,7 @@ fn one_lane(
     db: &Path,
     item: &WorkItem,
     read: &BTreeMap<String, Result<Value, String>>,
+    turns: &Turns,
 ) -> Result<(&'static str, String), CliError> {
     let id = item.id;
     let Ok(_lock) = lock_lane(db, id)? else {
@@ -249,12 +253,29 @@ fn one_lane(
         return Ok(("ended", why));
     }
     let pr = item.pr_ref.as_deref().unwrap_or_default();
-    let ci = match read.get(pr) {
+    let conflicts = |read: &Value| read["state"] == "OPEN" && read["mergeable"] == "CONFLICTING";
+    let mut read_pr = read.get(pr).cloned();
+    let not_its_turn = format!("{CONFLICTS}, and another lane merges first");
+    let mut hidden_conflict = false;
+    let untold = wait.untold.as_ref().map(|(why, _)| why);
+    if let Some(Ok(read)) = &mut read_pr
+        && conflicts(read)
+        && !untold.is_some_and(|why| why.starts_with(CONFLICTS))
+        && turns.others_first(ledger, item)?
+    {
+        if untold.is_none() {
+            return Ok(("waits", not_its_turn));
+        }
+        read["mergeable"] = json!("MERGEABLE");
+        hidden_conflict = true;
+    }
+    let ci = match &read_pr {
         Some(Ok(read)) => judge(read, &wait.head, wait.mins, &[]),
         Some(Err(why)) => Ci::Waits(why.clone()),
         None => Ci::Waits("its PR was not read".into()),
     };
     let ci = match ci {
+        Ci::Green(_) if hidden_conflict => Ci::Waits(not_its_turn),
         Ci::Green(_) if ledger.overrule_holds(id, Some(pr), &wait.head)? => {
             Ci::Red(HELD.into(), Failed::default())
         }
@@ -412,9 +433,10 @@ fn judge(pr: &Value, head: &str, mins: i64, tests: &[String]) -> Ci {
         return Ci::Waits(format!("GitHub has the PR at {}", short(on)));
     }
     if pr["mergeable"] == "CONFLICTING" {
-        let why = "it conflicts with its base: hand off `active`, `git fetch origin` and merge the \
-                   base branch";
-        let why = format!("{why}, {MERGE_ONLY}, then verify again");
+        let why = format!(
+            "{CONFLICTS}: hand off `active`, `git fetch origin` and merge the base branch, \
+             {MERGE_ONLY}, then verify again"
+        );
         return Ci::Red(why, Failed::default());
     }
     let running = runs.iter().any(|s| check_state(s) == "pending");
