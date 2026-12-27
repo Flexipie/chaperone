@@ -101,13 +101,14 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
     smaller or unblocks more. Nothing enforces it: merge none of yours before the one you put first. After `--after` the lane comes back to you when its turn comes.
 - **`stuck:...`**: what gets the lane going, once: `chaperone decide <id> --why "<why>" --tell
   "<what to do>"`. Only the owner can: decide without `--tell`.
-  - `open risk` is what the high-risk review found and still blocks (`chaperone finding list --work <id>`), with its round. Rounds 1 and 2:
-    `--tell` the lane each finding and what fixes it. From round 3 its fixes miss the cause, so never send the same findings back: have an
-    agent of your own find the cause in the code, read-only, and `--tell` the lane that cause and the fix.
-    Before a `--tell`, in any round, `chaperone check waive recheck --work <id> --reason "<why one more settles it>"`: refused as needing no
-    grant, the fix is rechecked anyway; refused as the owner's, ask them.
-    When you find no cause, or the fix is the owner's to choose, ask them too. First decide without `--tell`, then `chaperone ask --work <id>
-    --to owner`, with your recommendation: an open question takes the line away.
+  - `open risk` is what the high-risk review found and still blocks (`chaperone finding list --work <id>`), with its round.
+    First, in any round, see that a fix is still rechecked: `chaperone check waive recheck --work <id> --reason "<why one more settles it>"`.
+    Refused as needing no grant: it is. Refused as the owner's: ask for their yes here ("The owner's yes, here") and leave the line open until
+    they answer; on a yes run it with `--said` and go on, on a no `decide` with their words.
+    Rounds 1 and 2: `--tell` the lane each finding and what fixes it. From round 3 its fixes miss the cause, so never send the same findings
+    back: have an agent of your own find the cause in the code, read-only, and `--tell` the lane that cause and the fix. When you find no cause,
+    or the fix is the owner's to choose, decide without `--tell`, and only then `chaperone ask --work <id> --to owner`, with your
+    recommendation: an open question takes the line away.
 - **`merged:<work id>:<PR>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
 - **`overruled:<choice>`**: the owner overruled your choice. Correct the plan's section where it says otherwise (`spec update`): reviewers read it. With
   `:unheard` its lane was over: tell them what it takes to follow their words (a new issue, a revert). Then decide.
