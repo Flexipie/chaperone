@@ -119,8 +119,14 @@ pub fn run(ledger: &Ledger, db: &Path, cmd: WorkCmd, meta: &mut Meta) -> Result<
                 .filter(|wt| !dry_run && wt.is_absolute() && wt.is_dir())
                 .map(|wt| lane_settings::write(db, wt, item.repo_slug.as_deref()));
             let mut out = value(item)?;
-            if let Some(Err(why)) = settings {
-                out["settings_warning"] = json!(why);
+            match settings {
+                Some(Err(why)) => out["settings_warning"] = json!(why),
+                Some(Ok(Some(session))) => {
+                    out["session_flags"] = json!(session.flags);
+                    out["session_env"] = session.env;
+                    out["settings_warning"] = json!(session.note);
+                }
+                Some(Ok(None)) | None => {}
             }
             Ok(Outcome::One(out))
         }

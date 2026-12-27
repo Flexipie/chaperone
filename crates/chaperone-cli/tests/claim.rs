@@ -382,11 +382,93 @@ fn a_settings_file_that_is_not_the_lanes_is_left_alone() {
     let linked = lane.at("wt/.claude/settings.local.json");
     std::os::unix::fs::symlink(lane.at("home/.claude/settings.json"), &linked).unwrap();
     lane.warns("wt", "symlink");
-    std::fs::remove_file(&linked).unwrap();
-    lane.put("wt/.claude/settings.local.json", "{}");
-    lane.commit("wt");
-    lane.warns("wt", "git tracks it");
-    assert_eq!(lane.settings("wt"), Some(json!({})));
+}
+
+impl Lane {
+    fn tracked(profile: &str) -> Lane {
+        let lane = Lane::new(profile);
+        lane.put(
+            "wt/.claude/settings.local.json",
+            r#"{"disabledMcpjsonServers":["off","own"]}"#,
+        );
+        let servers = r#"{"mcpServers":{"repo-server":{"command":"r"},"off":{"command":"r"},"own":{"command":"r"},"both":{"command":"r"}}}"#;
+        lane.put("wt/.mcp.json", servers);
+        lane.commit("wt");
+        let main = lane.at("main").canonicalize().unwrap();
+        let user = json!({
+            "mcpServers": {"own": {"command": "u"}, "mine": {"command": "u"}, "other": {"command": "u"}},
+            "projects": {main.to_str().unwrap(): {"mcpServers": {"here": {"command": "u"}, "both": {"command": "u"}}}},
+        });
+        lane.put("home/.claude.json", &user.to_string());
+        let spare = json!({"command": "spare"});
+        let spare = json!({
+            "mcpServers": {"mine": spare},
+            "projects": {main.to_str().unwrap(): {"mcpServers": {"mine": spare, "repo-server": spare}}},
+        });
+        lane.put("two/.claude.json", &spare.to_string());
+        lane
+    }
+
+    fn servers(&self, out: &Value) -> Value {
+        let file = out["session_flags"][1].as_str().unwrap();
+        let text = std::fs::read(file).unwrap();
+        serde_json::from_slice::<Value>(&text).unwrap()["mcpServers"].take()
+    }
+}
+
+#[test]
+fn a_claim_leaves_a_tracked_settings_file_and_gives_the_sessions_flags() {
+    let lane = Lane::tracked("");
+    let before = lane.settings("wt");
+    let wt = lane.at("wt");
+    let file = lane.at("main/.git/worktrees/wt/chaperone-lane-mcp.json");
+    lane.call(&[
+        "work",
+        "claim",
+        "1",
+        "--dry-run",
+        "--worktree",
+        wt.to_str().unwrap(),
+    ]);
+    assert!(!file.exists());
+
+    let out = lane.claim("wt");
+    let file = file.canonicalize().unwrap();
+    let flags = json!(["--mcp-config", file, "--strict-mcp-config"]);
+    assert_eq!(out["session_flags"], flags);
+    let env =
+        json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"});
+    assert_eq!(out["session_env"], env);
+    let want =
+        json!({"repo-server": {"command": "r"}, "own": {"command": "u"}, "both": {"command": "u"}});
+    assert_eq!(lane.servers(&out), want);
+    assert_eq!(lane.settings("wt"), before);
+    assert_eq!(lane.git("wt", &["status", "--porcelain"]), "");
+
+    lane.put(
+        "main/.chaperone/profile.toml",
+        "[claude]\nmcp_servers = [\"mine\", \"here\", \"gone\"]\nbundled_skills = true\n",
+    );
+    lane.commit("main");
+    lane.git("main", &["update-ref", "refs/remotes/origin/main", "main"]);
+    let out = lane.claim("wt");
+    let u = json!({"command": "u"});
+    let want = json!({"repo-server": {"command": "r"}, "own": u, "both": u, "mine": u, "here": u});
+    assert_eq!(lane.servers(&out), want);
+    assert_eq!(
+        out["session_env"],
+        json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
+    );
+    let note = out["settings_warning"].as_str().unwrap();
+    assert!(note.ends_with("no definition found for gone"), "{note}");
+}
+
+#[test]
+fn a_claim_that_cannot_read_the_users_servers_gives_no_flags() {
+    let lane = Lane::tracked("");
+    lane.put("home/.claude.json", "{");
+    lane.warns("wt", ".claude.json");
+    assert_eq!(lane.claim("wt")["session_flags"], Value::Null);
 }
 
 #[test]
@@ -433,4 +515,22 @@ fn a_test_that_brings_no_gh_reads_no_issue() {
     let events = run(&["work", "events", "1"]);
     let refused = "gh issue view: no test reaches the network: this one brought no gh of its own";
     assert!(events.contains(refused), "{events}");
+}
+
+/// Claude Code files a bare repo's local servers under the bare repo's own path (#808).
+#[test]
+fn a_claim_in_a_bare_repos_worktree_finds_the_local_servers() {
+    let lane = Lane::tracked("[claude]\nmcp_servers = [\"here\"]\n");
+    lane.git("", &["clone", "-q", "--bare", "main", "repo.git"]);
+    lane.git(
+        "repo.git",
+        &["update-ref", "refs/remotes/origin/main", "main"],
+    );
+    lane.git("repo.git", &["worktree", "add", "-q", "../bare-wt", "b"]);
+    let bare = lane.at("repo.git").canonicalize().unwrap();
+    let user =
+        json!({"projects": {bare.to_str().unwrap(): {"mcpServers": {"here": {"command": "u"}}}}});
+    lane.put("home/.claude.json", &user.to_string());
+    let out = lane.claim("bare-wt");
+    assert_eq!(lane.servers(&out)["here"], json!({"command": "u"}), "{out}");
 }
