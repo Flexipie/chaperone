@@ -25,7 +25,7 @@ use crate::machines::{INBOX, LANES, Machines, QUEUE, View, unread};
 use crate::merge::typed_from;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue::{Others, issue_text};
-use crate::{bots, checks, inbox, issues, lanes, merge, orchestrate, plans, queue, work};
+use crate::{bots, checks, inbox, issues, lanes, merge, orchestrate, plans, queue, said, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
@@ -719,6 +719,9 @@ impl Job {
                 Ok(format!("Took {key} out of the queue{on}"))
             }
             Job::FullSend { machine, name, on } => {
+                if on && said::by_agent(owner) {
+                    return Err(said(said::refusal("queue full-send on")));
+                }
                 let to = queue("queue full-send", machine)?;
                 let state = if on { "on" } else { "off" };
                 let done = match to.machines.remote(to.name()).map_err(said)? {

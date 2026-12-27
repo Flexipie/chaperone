@@ -65,6 +65,8 @@ enum Entry {
     Keys,
 }
 
+const NEWS_LINES: usize = 4;
+
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let replaced = app.replaced.then(|| Err(REPLACED.into()));
@@ -132,9 +134,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Ok(text) => ("✓", GOOD, text),
             Err(text) => ("!", BAD, text),
         };
-        let text = cut(&clean(text), area.width.saturating_sub(6).into());
-        let spans = vec![format!(" {symbol} ").fg(color), Span::raw(text), " ".into()];
-        ui.line(row(last.saturating_sub(1)), spans);
+        let lines = lines(text, area.width.saturating_sub(6).into(), NEWS_LINES);
+        let first = last.saturating_sub(lines.len() as u16);
+        for (n, text) in (0..).zip(lines) {
+            let symbol = if n == 0 { symbol } else { " " };
+            let spans = vec![format!(" {symbol} ").fg(color), Span::raw(text), " ".into()];
+            let place = row(first + n);
+            if first + n + 1 < last {
+                Clear.render(place, ui.buf);
+            }
+            ui.line(place, spans);
+        }
     }
     if app.dialog.is_none() {
         ui.keys(app, row(last), false);

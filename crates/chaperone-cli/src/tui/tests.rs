@@ -3148,6 +3148,23 @@ fn a_lane_or_item_with_full_send_on_is_marked_everywhere_it_is_listed() {
 /// (cases lane-gone, moved-mid-run)
 #[test]
 fn full_send_goes_to_the_lane_an_item_became_and_to_none_that_ended() {
+    let name = "tui::tests::full_send_goes_to_the_lane_an_item_became_and_to_none_that_ended";
+    let Ok(session) = std::env::var("CHAPERONE_TEST_FULL_SEND") else {
+        for session in ["owner", "agent"] {
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", name]);
+            again.env("CHAPERONE_TEST_FULL_SEND", session);
+            for marker in SESSION_MARKERS {
+                match session {
+                    "agent" => again.env(marker, "1"),
+                    _ => again.env_remove(marker),
+                };
+            }
+            let out = again.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        return;
+    };
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("ledger.db");
     let ledger = Ledger::open_and_migrate(&db).unwrap();
@@ -3173,6 +3190,12 @@ fn full_send_goes_to_the_lane_an_item_became_and_to_none_that_ended() {
     let claimed = ledger.work_claim(&me, 1, &ClaimInput::default(), None, false);
     claimed.unwrap().unwrap();
     let run = |name, on| full_send(None, name, on).unwrap().run(&db, &owner(), false);
+    if session == "agent" {
+        let why = run("o/r#1", true).unwrap_err();
+        assert!(why.contains("`queue full-send on` is the owner's"), "{why}");
+        assert!(ledger.full_send(1).unwrap().is_none());
+        return;
+    }
     let said = run("o/r#1", true).unwrap();
     assert!(said.starts_with("Full send is on for o/r#1"), "{said}");
     assert!(ledger.full_send(1).unwrap().is_some());
@@ -3184,4 +3207,17 @@ fn full_send_goes_to_the_lane_an_item_became_and_to_none_that_ended() {
     let why = run("1", true).unwrap_err();
     assert!(why.contains("queued issue or open lane"), "{why}");
     assert!(ledger.full_send(1).unwrap().is_none());
+}
+
+#[test]
+fn what_a_write_says_is_whole_on_80_columns() {
+    let mut app = queue(vec![queued("o/r#1", None)], 0);
+    let said = "Full send is on for Flexipie/chaperone#793 on server: it covers the decisions only: \
+        Flexipie/chaperone leaves every merge to the owner ([risk] orchestrator = \"none\"), so its \
+        orchestrator still merges nothing";
+    app.toast = Some((Ok(said.into()), std::time::Instant::now()));
+    let shown = screen(&mut app, 80, 24).join(" ").replace('─', " ");
+    let shown: Vec<&str> = shown.split_whitespace().collect();
+    assert!(shown.join(" ").contains(said), "{shown:?}");
+    screen(&mut app, 20, 3);
 }
