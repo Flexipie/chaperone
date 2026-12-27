@@ -10,7 +10,7 @@ context: `instructions` (the files loaded at the start, and again after a compac
 (a nested `CLAUDE.md` with what it imports, or a rule file, when a `Read` or a `Bash` command such as
 `cat` opens a file it is for). Both
 hold the file's text, as a tool's answer does, so chaperone compares the lines of a rule file with what the
-session was shown: read is half of them or more. A command's words are not used: a `cd`, a heredoc or a
+session was shown: read is nine in ten of them. A command's words are not used: a `cd`, a heredoc or a
 failed read makes them say the wrong file.
 
 ## How
@@ -26,10 +26,10 @@ token, read from cache again on each turn of the lane, as if it was told on its 
 | Per lane | median | highest |
 | --- | --- | --- |
 | Matching files not read by then | 10 | 34 |
-| The text, bytes | 861 | 3,004 |
-| The text and the files to read, tokens | 9,300 | 16,546 |
+| The text, bytes | 873 | 3,004 |
+| The text and the files to read, tokens | 9,516 | 16,546 |
 | New tokens before | 1.19M | 3.83M |
-| New tokens added | 0.7% | 1.5% |
+| New tokens added | 0.8% | 1.5% |
 | Tokens read from cache before | 20.8M | 44.4M |
 | Tokens read from cache added, at most | 3.8% | 7.4% |
 

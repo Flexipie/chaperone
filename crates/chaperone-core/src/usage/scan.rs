@@ -102,9 +102,9 @@ fn started_in(session: &Path, worktree: &str) -> io::Result<bool> {
     Ok(first(session, b"\"cwd\"", cwd)?.unwrap_or(false))
 }
 
-/// For each of `texts`, whether the Claude session whose transcript is at `path` was shown it: at
-/// least half of its lines, less a `---` header (Claude Code drops it), in what tools answered or
-/// Claude Code loaded. None for a session that did not start in `worktree`.
+/// For each of `texts`, whether the Claude session whose transcript is at `path` was shown it: nine
+/// in ten of its lines, less a `---` header (Claude Code drops it), in what tools answered or Claude
+/// Code loaded. None for a session that did not start in `worktree`.
 pub fn shown(path: &Path, worktree: &str, texts: &[&str]) -> io::Result<Option<Vec<bool>>> {
     if !started_in(path, worktree)? {
         return Ok(None);
@@ -124,8 +124,8 @@ pub fn shown(path: &Path, worktree: &str, texts: &[&str]) -> io::Result<Option<V
         }
         true
     })?;
-    let half = |w: &HashSet<&str>| w.intersection(&missing).count() * 2 <= w.len();
-    Ok(Some(wanted.iter().map(half).collect()))
+    let most = |w: &HashSet<&str>| w.intersection(&missing).count() * 10 <= w.len();
+    Ok(Some(wanted.iter().map(most).collect()))
 }
 
 fn body_lines(text: &str) -> impl Iterator<Item = &str> {

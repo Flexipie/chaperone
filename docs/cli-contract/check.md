@@ -15,7 +15,7 @@ file. `review eval` and `review pr` give the same.
 names that exist, or would be new in a folder that does) and that the lane has not read, each with why it applies: once per commit
 or plan, not when the result is `replayed`. Those to read are the first 32 KiB, in the review's order; the rest is named apart.
 `verify` that got past its diff step ends with the ones never read, in `rules`, which blocks nothing. No `rules` key there: none is
-left to read. Read means that the transcript of the Claude session that runs the command shows at least half of the file's lines, in
+left to read. Read means that the transcript of the Claude session that runs the command shows nine in ten of the file's lines, in
 what a tool answered or Claude Code loaded; a subagent's reading and an earlier session's do not count. Where no transcript shows it
 (codex, cursor, a session not started in the worktree) all that match are named, as not known. The symlinks and imports the matcher
 does not follow are named to the review only.

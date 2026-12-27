@@ -510,7 +510,8 @@ fn a_session_was_shown_what_tools_answered_and_claude_code_loaded() {
         answer(json!([{"type": "text", "text": "listed one\n"}])),
         json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
             "input": {"command": "cat > a.md <<E\nwritten one\nE"}}]}}),
-        answer(json!("part one\n")),
+        answer(json!("# Rules\n1\n2\n3\n4\n")),
+        answer(json!("5\n6\n7\n8\n")),
         aside,
     ];
     let chat = tmp.path().join("s1.jsonl");
@@ -521,8 +522,9 @@ fn a_session_was_shown_what_tools_answered_and_claude_code_loaded() {
         ("---\npaths:\n  - a\n  - b\n---\nnested one\n", true),
         ("read one\r\n\r\nread two\r\n", true),
         ("listed one\n", true),
-        ("part one\npart two\n", true),
-        ("part one\npart two\npart three\n", false),
+        ("# Rules\n1\n2\n3\n4\n5\n6\n7\n8\nnew\n", true),
+        ("# Rules\n1\n2\n3\n4\n5\n6\n7\nnew\nnewer\n", false),
+        ("# Rules\nNever unwrap.\n", false),
         ("written one\n", false),
         ("aside one\naside two\n", false),
     ] {
