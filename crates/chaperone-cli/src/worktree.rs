@@ -864,8 +864,8 @@ fn base_file(
 pub const RULE_DIRS: [&str; 3] = [".agents/rules", ".claude/rules", ".cursor/rules"];
 const TREE_BYTES: usize = 1024 * 1024;
 
-/// The base branch's rule files for the `changed` paths, the closest to the change first (those
-/// whose pattern matches, then the deepest folder's), and what a reader must know is not in them.
+/// The base branch's rule files for the `changed` paths, the closest to the change first (by the
+/// folders its own or its pattern names), and what a reader must know is not in them.
 pub fn repo_rules(
     bin: &Path,
     dir: &Path,
@@ -908,9 +908,12 @@ pub fn repo_rules(
         ));
     }
     let tree = String::from_utf8_lossy(&tree);
-    let (mut found, mut notes) = (Vec::new(), Vec::new());
     // `<mode> <type> <id> <size>\t<path>\0`
-    for (cols, path) in tree.split('\0').filter_map(|row| row.split_once('\t')) {
+    let rows = tree.split('\0').filter_map(|row| row.split_once('\t'));
+    let is_file = |(cols, _): &(&str, &str)| cols.starts_with("100");
+    let files: BTreeSet<&str> = rows.clone().filter(is_file).map(|(_, path)| path).collect();
+    let (mut found, mut notes) = (Vec::new(), Vec::new());
+    for (cols, path) in rows {
         let nested = named.contains(path);
         if !nested && !path.ends_with(".md") && !path.ends_with(".mdc") {
             continue;
@@ -919,21 +922,25 @@ pub fn repo_rules(
         let [mode, "blob", id, bytes] = cols[..] else {
             continue;
         };
-        if mode == "120000" {
-            notes.push(format!("`{path}`: a symlink, not followed"));
-            continue;
-        }
         let args = ["cat-file", "blob", id];
         let (text, _) = git(bin, dir, &args, deadline, RULES_BYTES + 1).map_err(failed)?;
         let text = String::from_utf8_lossy(&text).into_owned();
+        if mode == "120000" {
+            if !files.contains(&*target(path, &text)) {
+                notes.push(format!("`{path}`: a symlink, not followed"));
+            }
+            continue;
+        }
         let closeness = match (nested, patterns(&text)) {
             (true, _) => path.matches('/').count(),
             (false, Some(globs)) if globs.is_empty() => 0,
             (false, Some(globs)) => {
-                if !changed.iter().any(|c| globs.iter().any(|g| matches(g, c))) {
-                    continue;
+                let hit = |g: &&String| changed.iter().any(|c| matches(g, c));
+                let folders = |g: &String| g.split('*').next().map(|g| g.matches('/').count());
+                match globs.iter().filter(hit).filter_map(folders).max() {
+                    Some(folders) => folders,
+                    None => continue,
                 }
-                usize::MAX
             }
             (false, None) => {
                 notes.push(format!(
@@ -943,18 +950,38 @@ pub fn repo_rules(
                 0
             }
         };
-        if path.ends_with("CLAUDE.md") {
-            let imports = text
-                .split_whitespace()
-                .filter(|w| w.strip_prefix('@').is_some_and(|w| w.contains(['.', '/'])));
-            notes.extend(imports.map(|w| format!("`{path}` imports `{w}`, not followed")));
-        }
         let bytes = bytes.parse().unwrap_or(text.len());
         let path = path.to_string();
         found.push((closeness, RuleFile { path, text, bytes }));
     }
     found.sort_by_key(|(closeness, _)| std::cmp::Reverse(*closeness));
-    Ok((found.into_iter().map(|(_, file)| file).collect(), notes))
+    let found: Vec<RuleFile> = found.into_iter().map(|(_, file)| file).collect();
+    for RuleFile { path, text, .. } in found.iter().filter(|f| f.path.ends_with("CLAUDE.md")) {
+        let imports = text.split_whitespace().filter_map(|w| w.strip_prefix('@'));
+        for import in imports.filter(|i| i.contains(['.', '/'])) {
+            let named = target(path, import);
+            if !found.iter().any(|f| f.path == named) {
+                notes.push(format!("`{path}` imports `@{import}`, not followed"));
+            }
+        }
+    }
+    Ok((found, notes))
+}
+
+/// The path that `to`, written in the file or link `from`, names.
+fn target(from: &str, to: &str) -> String {
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for part in to.split('/') {
+        match part {
+            "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 /// A pattern with no `/` names a file in any folder.
@@ -994,7 +1021,7 @@ fn patterns(text: &str) -> Option<Vec<String>> {
     let items = items.iter().map(|i| i.trim().trim_matches(['"', '\'']));
     let items = items.map(|i| i.strip_prefix("./").unwrap_or(i));
     let items: Vec<_> = items.filter(|i| !i.is_empty()).map(String::from).collect();
-    let known = |c: char| c.is_alphanumeric() || "*/._-".contains(c);
+    let known = |c: char| c.is_alphanumeric() || "*/._-()$@+~ ".contains(c);
     let plain = |i: &String| i.chars().all(known) && !i.starts_with('/') && !i.ends_with('/');
     items.iter().all(plain).then_some(items)
 }
@@ -1248,7 +1275,7 @@ mod tests {
             repo_rules(Path::new("git"), wt, deadline, changed)
         };
         for (path, text) in [
-            ("CLAUDE.md", "See @docs/style.md and me@home.\n"),
+            ("CLAUDE.md", "@AGENTS.md\nSee @docs/style.md and me@home.\n"),
             ("AGENTS.md", "root\n"),
             ("a/AGENTS.md", "a\n"),
             ("a/b/CLAUDE.md", "b\n"),
@@ -1263,6 +1290,10 @@ mod tests {
                 "---\npaths: [\"c/**\", 'x/*']\n---\nx\n",
             ),
             (".claude/rules/all.md", "always\n"),
+            (
+                ".claude/rules/exact.md",
+                "---\npaths:\n  - g/(h)/$i.rs\n---\nx\n",
+            ),
             (
                 ".claude/rules/braces.md",
                 "---\npaths: c/*.{ts,tsx}\n---\nx\n",
@@ -1282,24 +1313,28 @@ mod tests {
             std::fs::create_dir_all(wt.join(path).parent().unwrap()).unwrap();
             std::fs::write(wt.join(path), text).unwrap();
         }
-        std::os::unix::fs::symlink("AGENTS.md", wt.join("a/CLAUDE.md")).unwrap();
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, wt.join(at)).unwrap();
+        link("AGENTS.md", "a/CLAUDE.md");
+        link("../../.claude/rules/all.md", ".cursor/rules/all.md");
+        link("../../docs/style.md", ".cursor/rules/style.md");
         run(&["add", "-A"]);
         run(&["commit", "-q", "-m", "rules"]);
         assert_eq!(rules(&["a/b/x.rs"]).unwrap(), (vec![], vec![]));
         run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
 
-        let (found, notes) = rules(&["a/b/x.rs"]).unwrap();
+        let (found, notes) = rules(&["a/b/x.rs", "g/(h)/$i.rs"]).unwrap();
         let found: Vec<_> = found.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(
             found,
             [
-                ".claude/rules/list.md",
-                ".cursor/rules/name.mdc",
+                ".claude/rules/exact.md",
                 "a/b/CLAUDE.md",
+                ".claude/rules/list.md",
                 "a/AGENTS.md",
                 ".claude/rules/all.md",
                 ".claude/rules/braces.md",
                 ".claude/rules/open.md",
+                ".cursor/rules/name.mdc",
                 ".cursor/rules/on.mdc",
                 "AGENTS.md",
                 "CLAUDE.md",
@@ -1311,8 +1346,8 @@ mod tests {
             [
                 format!("`.claude/rules/braces.md`: {unread}"),
                 format!("`.claude/rules/open.md`: {unread}"),
+                "`.cursor/rules/style.md`: a symlink, not followed".into(),
                 "`CLAUDE.md` imports `@docs/style.md`, not followed".into(),
-                "`a/CLAUDE.md`: a symlink, not followed".into(),
             ]
         );
 
