@@ -302,6 +302,8 @@ fn a_text_about_a_merge_is_no_merge() {
             "gh pr comment 5 --body-file - <<-E\n\tgh pr merge 5\n\tE",
             "grep -rn 'x\\|gh pr merge' crates | head",
             "echo gh pr merge",
+            "python3 - <<'E'\ns = '''`gh pr merge` is not executed in a filesystem'''\nE",
+            "echo $(date) # gh pr merge 5",
             "# gh pr merge 5\ngit status # ; gh pr merge 5",
             "git commit -m 'x\nchaperone work ready 1 --yes'",
             "cat > s.sh <<'E'\necho 'then; gh pr merge 5'\nE\nbash s.sh",
@@ -366,6 +368,15 @@ fn a_merge_is_denied_wherever_the_shell_would_run_it() {
             "echo 'gh pr merge 5' | sh",
             "bash <(echo 'gh pr merge 5')",
             "source <(echo 'gh pr merge 5')",
+            "echo $(date)#1; gh pr merge 5",
+            "cat > m.txt <<'E'\ngh pr merge 5\nE\nbash m.txt",
+            "chaperone --format json slot run -- bash -c 'gh pr merge 5'",
+            "cat > s.sh <<'E'\ngh pr merge 5\nE\nbash -c 'bash<s.sh'",
+            "bash -c 'gh${IFS}pr${IFS}merge${IFS}5'",
+            "bash -c '{gh,pr,merge,5}'",
+            "bash -c $'gh\\x20pr\\x20merge\\x205'",
+            "echo ${X:-$'\\'}'}; gh pr merge 5 # '",
+            "python3 -c 'import os; os.system(\"gh pr merge 5\")'",
             "make \"bash x\"; bash -c \"bash <<< 'X=merge; gh pr \\$X 5'\"",
             "echo 'gh pr merge 5' > a.sh; cp a.sh b.sh; timeout 9 ./b.sh",
             "cat > s.sh <<'E'\ngh pr merge 5\nE\nchmod +x s.sh && ./s.sh",
@@ -469,6 +480,22 @@ fn a_command_that_nests_without_end_is_still_read() {
         );
         assert!(out.contains("\"deny\""), "{open}: {out}");
     }
+}
+
+#[test]
+fn a_command_past_the_work_limit_is_denied_when_it_names_gh() {
+    let env = format!("env {}", "-u A ".repeat(400));
+    for run in [
+        "gh pr merge 5",
+        "gh api repos/o/r/merges -f head=x",
+        "chaperone work ready 1 --yes",
+    ] {
+        assert_denied(
+            true,
+            &[&format!("{env}{run}"), &format!("{env}true; {run}")],
+        );
+    }
+    assert_denied(false, &[&format!("{env}true")]);
 }
 
 #[test]
