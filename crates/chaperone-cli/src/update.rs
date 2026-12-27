@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::checks::harness_git;
 use crate::cleanup::beside;
 use crate::holds;
+use crate::hook;
 use crate::inbox::{unbroken, waits};
 use crate::lanes::herdr_agents;
 use crate::output::{CliError, ErrorBody};
@@ -286,7 +287,7 @@ fn tell(
 }
 
 /// Tells lane `item`, once for the two commits, that its PR at `head` does not fit `base`.
-/// `Err` says why it does not know yet.
+/// What the merge says of that; `Err` says why the lane does not know yet.
 pub fn tell_unfit(
     ledger: &Ledger,
     db: &Path,
@@ -295,7 +296,7 @@ pub fn tell_unfit(
     (head, base): (&str, &str),
     problem: &str,
     conflict: bool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let said = |e: CliError| ErrorBody::from_cli(&e).message;
     let (file, what, then) = if conflict {
         (told_base(db, item.id), base.to_string(), String::new())
@@ -308,8 +309,17 @@ pub fn tell_unfit(
         let file = beside(db, &format!(".lane-{}.unfit", item.id));
         (file, format!("{head} {base}"), then)
     };
+    let prompt = prompt(base, head, problem, &then);
+    // It merges on the owner's words: this refusal is what tells it, as its agent is busy with it.
+    if hook::spawned().is_some() && std::env::var("DAISY_AGENT").ok() == item.agent {
+        return Ok(format!(
+            "This is your own lane. {}",
+            prompt.trim_end_matches('.')
+        ));
+    }
+    let known = "The lane was told, and nobody else has to act";
     if told(&file, &what).map_err(|e| said(e.into()))? {
-        return Ok(());
+        return Ok(known.into());
     }
     let idle = idle(item.agent.as_deref().unwrap_or_default()).map_err(said)??;
     let key = if conflict {
@@ -317,9 +327,8 @@ pub fn tell_unfit(
     } else {
         format!("unfit:{head}:{base}")
     };
-    let prompt = prompt(base, head, problem, &then);
     match tell(ledger, db, actor, item, idle, (&file, &what), &prompt, key).map_err(said)? {
-        Told::Now | Told::Before => Ok(()),
+        Told::Now | Told::Before => Ok(known.into()),
         Told::Waits(why) => Err(why),
     }
 }

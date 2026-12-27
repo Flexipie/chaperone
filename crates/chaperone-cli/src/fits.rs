@@ -12,7 +12,10 @@ use chaperone_core::merge::short;
 use chaperone_core::work::WorkItem;
 use serde_json::Value;
 
-use crate::checks::{DIFF_BYTES, RUN_TIMEOUT, forge_tip, harness_git, is_code, merge_base};
+use crate::checks::{
+    DIFF_BYTES, RUN_TIMEOUT, forge_tip, harness_git, is_code, merge_base, real_base,
+};
+use crate::merge::SESSION_MARKERS;
 use crate::output::{CliError, ErrorBody};
 use crate::update;
 use crate::worktree::{code_globs, declares};
@@ -64,9 +67,11 @@ impl Pr<'_> {
         let Some(wt) = self.item.worktree_path.as_deref().map(Path::new) else {
             return Ok(Fits::Unproven("the lane has no worktree".into()));
         };
-        let base = self.base(wt);
+        let base = self
+            .base(wt)
+            .map_err(|e| format!("the PR's base cannot be read: {e}"))?;
         if let Some(pair) = proven {
-            let tip = base?.tip;
+            let tip = base.tip;
             if pair.head == self.head && !moved(wt, &pair.base, &tip)? {
                 return Ok(Fits::Yes);
             }
@@ -77,7 +82,7 @@ impl Pr<'_> {
                 short(&tip)
             ));
         }
-        if let Ok(false) = base.and_then(|base| self.needs_proof(wt, &base)) {
+        if let Ok(false) = self.needs_proof(wt, &base) {
             return Ok(Fits::Yes);
         }
         let until = Instant::now() + RUN_TIMEOUT;
@@ -94,7 +99,12 @@ impl Pr<'_> {
         self.prove(ledger, db, actor)
     }
 
+    /// The clone then has it too, and the default branch, whose profile holds the rules.
     fn base(&self, wt: &Path) -> Result<Base, String> {
+        git::unpin();
+        let real = real_base(Some(self.repo), wt, None);
+        git::unpin();
+        real.map_err(message)?;
         let v = gh(
             &format!("repos/{}/pulls/{}", self.repo, self.n),
             "{base: .base.ref, test_merge: .merge_commit_sha}",
@@ -119,14 +129,21 @@ impl Pr<'_> {
         if !changes_code(wt, &from, self.head)? {
             return Ok(false);
         }
-        let tested = base.test_merge.as_deref().map(|m| self.tested(m));
+        let tested = base.test_merge.as_deref().map(|m| self.tested(wt, m));
         let tested = tested.and_then(Result::ok).flatten();
         moved(wt, tested.as_ref().unwrap_or(&from), &base.tip)
     }
 
-    /// The base the PR's `pull_request` runs tested, all of them passed. A retarget makes a new
-    /// test merge and no new run, so one made after a run is not what that run tested.
-    fn tested(&self, test_merge: &str) -> Result<Option<String>, String> {
+    /// The base the PR's `pull_request` runs tested, all of them passed, and with them each job
+    /// that `[ci] tests` names: another run may be a title's lint. A retarget makes a new test
+    /// merge and no new run, so one made after a run is not what that run tested.
+    fn tested(&self, wt: &Path, test_merge: &str) -> Result<Option<String>, String> {
+        let until = Instant::now() + RUN_TIMEOUT;
+        let rule = code_globs(Path::new("git"), wt, until).map_err(|e| message(e.into()))?;
+        let mut left = rule.map_or_else(Vec::new, |r| r.ci_tests);
+        if left.is_empty() {
+            return Ok(None);
+        }
         let made = gh(
             &format!("repos/{}/commits/{test_merge}", self.repo),
             "{at: .commit.committer.date, parents: [.parents[].sha]}",
@@ -136,24 +153,43 @@ impl Pr<'_> {
                 "repos/{}/actions/runs?event=pull_request&head_sha={}&per_page=100",
                 self.repo, self.head
             ),
-            "{total: .total_count, runs: [.workflow_runs[] | {conclusion, at: .created_at, \
+            "{total: .total_count, runs: [.workflow_runs[] | {id, conclusion, at: .created_at, \
              prs: [.pull_requests[].number]}]}",
         )?;
         let (Some(at), Some(all)) = (made["at"].as_str(), runs["runs"].as_array()) else {
             return Ok(None);
         };
-        let is = |run: &Value, said: &[&str]| said.iter().any(|s| run["conclusion"] == *s);
         let of_it = |run: &Value| {
-            is(run, &["success", "neutral", "skipped"])
+            ["success", "neutral", "skipped"]
+                .iter()
+                .any(|s| run["conclusion"] == *s)
                 && run["at"].as_str().is_some_and(|ran| at < ran)
                 && run["prs"].as_array().is_some_and(|prs| match &prs[..] {
                     [pr] => pr.as_u64() == self.n.parse().ok(),
                     _ => false,
                 })
         };
-        let whole = runs["total"] == all.len() && all.iter().any(|run| is(run, &["success"]));
+        let whole = runs["total"] == all.len();
         let parents = &made["parents"];
         if !whole || !all.iter().all(of_it) || parents[1] != self.head {
+            return Ok(None);
+        }
+        for run in all {
+            let path = format!(
+                "repos/{}/actions/runs/{}/jobs?per_page=100",
+                self.repo, run["id"]
+            );
+            let passed = gh(
+                &path,
+                "[.jobs[] | select(.conclusion == \"success\") | .name]",
+            )?;
+            left.retain(|job| {
+                !passed
+                    .as_array()
+                    .is_some_and(|p| p.iter().any(|j| j == job))
+            });
+        }
+        if !left.is_empty() {
             return Ok(None);
         }
         Ok(parents[0].as_str().map(String::from))
@@ -169,6 +205,14 @@ impl Pr<'_> {
         let named = [("--agent", &actor.agent), ("--session", &actor.session)];
         for (flag, name) in named {
             cmd.args(name.iter().flat_map(|name| [flag, name]));
+        }
+        // The flags say who merges; the session's own marks would have a paused orchestrator's
+        // brake refuse what the owner said yes to.
+        for var in SESSION_MARKERS
+            .iter()
+            .chain(&["DAISY_AGENT", "DAISY_SESSION"])
+        {
+            cmd.env_remove(var);
         }
         let out = cmd.stdin(Stdio::null()).output();
         let out = out.map_err(|e| format!("check run fits did not start: {e}"))?;
@@ -227,7 +271,7 @@ impl Pr<'_> {
             &format!("{what}: {errors}"),
             conflict,
         ) {
-            Ok(()) => "The lane was told, and nobody else has to act".into(),
+            Ok(told) => told,
             Err(why) => format!("The lane was not told ({why}): run merge again to tell it"),
         };
         Err(format!(

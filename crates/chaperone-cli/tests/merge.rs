@@ -1089,7 +1089,9 @@ impl Risky {
         let out = cmd.env("PATH", path).envs(envs.iter().copied()).output();
         let out = out.unwrap();
         let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
-        let v: Value = serde_json::from_str(&said[said.find('{').expect(&said)..]).expect(&said);
+        let json = &said[said.find('{').expect(&said)..];
+        let mut values = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+        let v = values.next().unwrap().expect(&said);
         let ok = v["ok"] == true;
         (ok, v[if ok { "data" } else { "error" }].clone())
     }
@@ -2002,6 +2004,7 @@ fn beside_a_base(build: &str) -> Risky {
     let ours = format!(
         "case \"$*\" in\n*isMergeQueueEnabled*) [ -e {queue:?} ] && exec cat {queue:?};;\n\
          *enqueuePullRequest*) echo MQE_1; exit;;\n\
+         */actions/runs/7/jobs*) echo '[\"test\"]'; exit;;\n\
          *event=pull_request*) exec cat {runs:?};;\n*/commits/*) exec cat {made:?};;\nesac\n",
         queue = at("queue.json"),
         runs = at("tested.json"),
@@ -2018,6 +2021,16 @@ fn beside_a_base(build: &str) -> Risky {
     let build = build.replace("$DIR", lane.dir.path().to_str().unwrap());
     let commands = json!([["sh", "-c", build]]);
     lane.base(&format!("[fits]\ncommands = {commands}\n"));
+    lane
+}
+
+/// [`beside_a_base`], whose profile says that CI's `job` runs the tests.
+fn ci_names(build: &str, job: &str) -> Risky {
+    let lane = beside_a_base(build);
+    let commands = json!([["sh", "-c", build]]);
+    lane.base(&format!(
+        "[fits]\ncommands = {commands}\n[ci]\ntests = [\"{job}\"]\n"
+    ));
     lane
 }
 
@@ -2055,7 +2068,7 @@ impl Risky {
     fn tested(&self, base: &str, made: &str, ran: &str) {
         let at = |t: &str| format!("2026-12-27T01:{t}Z");
         let commit = json!({"at": at(made), "parents": [base, self.head]});
-        let run = json!({"conclusion": "success", "at": at(ran), "prs": [1]});
+        let run = json!({"id": 7, "conclusion": "success", "at": at(ran), "prs": [1]});
         let runs = json!({"total": 1, "runs": [run]});
         for (file, v) in [("made.json", commit), ("tested.json", runs)] {
             std::fs::write(self.dir.path().join(file), v.to_string()).unwrap();
@@ -2159,6 +2172,7 @@ fn a_base_that_did_not_move_with_code_needs_no_proof() {
 /// retarget makes a new test merge that no run tested.
 #[test]
 fn the_base_that_ci_tested_needs_no_proof() {
+    let beside_a_base = |build: &str| ci_names(build, "test");
     let lane = beside_a_base("true");
     lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
     assert_eq!(lane.merged(0), json!([]));
@@ -2170,6 +2184,11 @@ fn the_base_that_ci_tested_needs_no_proof() {
     let lane = beside_a_base("true");
     lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
     lane.other_pr("more.rs");
+    assert_eq!(lane.merged(1), json!([]));
+
+    // Only another job passed.
+    let lane = ci_names("true", "build");
+    lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
     assert_eq!(lane.merged(1), json!([]));
 }
 
@@ -2215,10 +2234,7 @@ fn a_pair_nothing_can_prove() {
     let lane = beside_a_base("true");
     lane.other_pr("other.rs");
     lane.git(&["remote", "set-url", "origin", "/nonexistent"]);
-    lane.unmerged(
-        lane.run("owner", &MERGE),
-        "not proven to build with the base",
-    );
+    lane.unmerged(lane.run("owner", &MERGE), "the PR's base cannot be read");
 
     let lane = beside_a_base("true");
     lane.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
@@ -2249,4 +2265,110 @@ fn a_lane_is_told_only_what_its_pr_did() {
     let (ok, swept) = lane.run("sweep", &["work", "sweep-merged"]);
     assert!(ok, "{swept}");
     assert_eq!(lane.prompts().len(), 1, "{swept}");
+}
+
+/// The owner typed "merge it" in the chat of the session that `marks` name.
+fn typed_in(lane: &Risky, marks: [(&str, &str); 3]) -> (bool, Value) {
+    let dir = lane.dir.path();
+    let typed = json!({"type": "user", "uuid": "m0", "timestamp": "2099-01-01T00:01:00.000Z",
+        "promptSource": "typed", "origin": {"kind": "human"}, "message": {"content": "merge it"}});
+    std::fs::create_dir_all(dir.join("projects/p")).unwrap();
+    std::fs::write(dir.join("projects/p/chat.jsonl"), typed.to_string()).unwrap();
+    let start = "2099-01-01T00:00:00.000000Z start";
+    std::fs::write(dir.join("herdr-server.log"), start).unwrap();
+    let (socket, slots) = (dir.join("herdr.sock"), dir.join("slots"));
+    let chat = [
+        ("CLAUDE_CONFIG_DIR", dir.to_str().unwrap()),
+        ("CLAUDE_CODE_SESSION_ID", "chat"),
+        ("HERDR_SOCKET_PATH", socket.to_str().unwrap()),
+        ("CHAPERONE_SLOT_DIR", slots.to_str().unwrap()),
+        ("CHAPERONE_SLOT", ""),
+    ];
+    let words = [&MERGE[..], &["--said", "merge it"]].concat();
+    lane.shell(false, &[&marks[..], &chat].concat(), &words)
+}
+
+/// The owner's words pass a pause of the orchestrator they are typed to, and so does the proof.
+#[test]
+fn a_paused_orchestrators_session_proves_what_the_owner_merges() {
+    let lane = beside_a_base("true");
+    lane.other_pr("other.rs");
+    let ledger = Ledger::open(&lane.dir.path().join("ledger.db")).unwrap();
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let watch = chaperone_core::queue::Level::Watch;
+    let on = ledger.level_set(&owner, "o/r", watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&owner, "o/r", None, "w");
+    let started = json!(started.unwrap().unwrap());
+    let session = started["payload"]["session"].as_str().unwrap();
+    let pause = ["queue", "pause", "--orchestrator", "o/r"];
+    assert!(lane.run("owner", &pause).0);
+    let marks = [
+        ("CHAPERONE_ORCHESTRATOR", "o/r"),
+        ("DAISY_AGENT", "orchestrator"),
+        ("DAISY_SESSION", session),
+    ];
+    let (ok, out) = typed_in(&lane, marks);
+    assert!(ok, "{out}");
+    assert_eq!(lane.proofs(), 1);
+}
+
+/// Its agent is busy with the merge, so the refusal itself says what to do.
+#[test]
+fn a_lane_that_merges_its_own_pr_reads_what_to_fix() {
+    let lane = beside_a_base(BUILD);
+    let base = lane.other_pr("api2");
+    lane.agent("working");
+    let marks = [
+        ("CHAPERONE_WORK", "1"),
+        ("DAISY_AGENT", "lane"),
+        ("DAISY_SESSION", "lane"),
+    ];
+    let ran = typed_in(&lane, marks);
+    assert!(!ran.1.to_string().contains("run merge again"), "{}", ran.1);
+    lane.unmerged(ran, &format!("`git merge {base}`"));
+    assert!(lane.prompts().is_empty());
+}
+
+/// A `[fits]` the clone has not fetched is not one that the base lacks.
+#[test]
+fn the_profile_is_the_one_github_has() {
+    let old = |lane: &Risky| {
+        lane.git(&["update-ref", "refs/remotes/origin/main", "main~1"]);
+    };
+    let lane = beside_a_base("exit 1");
+    old(&lane);
+    lane.unmerged(lane.run("owner", &MERGE), "does not build with it");
+
+    let lane = beside_a_base("exit 1");
+    old(&lane);
+    lane.git(&["remote", "set-url", "origin", "/nonexistent"]);
+    lane.unmerged(lane.run("owner", &MERGE), "the PR's base cannot be read");
+}
+
+/// The risk rules that a base brings while an orchestrator's merge is under way hold for it.
+#[test]
+fn a_base_that_moves_under_an_orchestrators_merge_is_judged_by_its_own_rules() {
+    let fits = "[fits]\ncommands = [[\"true\"]]\n[risk]\norchestrator = \"medium\"\n";
+    let lane = beside_a_base("true");
+    lane.base(fits);
+    assert!(lane.run("lane", &["check", "run", "diff", "--work", "1"]).0);
+    let was = lane.git(&["rev-parse", "main"]);
+    lane.base(&format!("{fits}high = [\"lib.rs\"]\n"));
+    let now = lane.git(&["rev-parse", "main"]);
+    for name in ["refs/heads/main", "refs/remotes/origin/main"] {
+        lane.git(&["update-ref", name, &was]);
+    }
+    let gh = lane.dir.path().join("bin/gh");
+    let body = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let wt = lane.dir.path().join("wt");
+    let moves = format!(
+        "case \"$*\" in *isMergeQueueEnabled*) git -C {wt:?} update-ref refs/heads/main {now};; esac\n"
+    );
+    common::program(&gh, moves + &body);
+    lane.unmerged(lane.run("orchestrator", &MERGE), "is high risk");
+    assert_eq!(lane.proofs(), 1);
 }
