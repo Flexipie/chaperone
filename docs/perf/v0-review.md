@@ -14,7 +14,8 @@ follow-up issues, listed at the end.
 - Machine: Apple M2 Max, local APFS, warm page cache (the R14 reference class). rustc 1.95.0, the release profile in
   `Cargo.toml` (thin LTO, one codegen unit, stripped). Bundled SQLite from `libsqlite3-sys` 0.39.1.
 - Before: `main` at `d6037ca`. After: this branch (`11f4916`, the `spec get --key` fix). Both binaries ran in one
-  invocation of [`measure.py`](measure.py) against copies of one seeded snapshot, so they read the same data.
+  invocation of `measure.py` against copies of one seeded snapshot, so they read the same data. The script is gone, as
+  later binaries refuse its calls; git history has it: `git show c31b2324:docs/perf/measure.py`.
 - Startup and per-command latency: R14's method, 8 unmeasured spawns then 100 samples, wall time around the spawn
   from Python. Every sample must exit 0, so a refusal is never timed as a success. `/usr/bin/true` on the same harness
   is the floor (about 2 ms of the numbers below is spawn cost, not Chaperone).
@@ -35,11 +36,8 @@ follow-up issues, listed at the end.
 
 Reproduce:
 
-The first binary builds the shared ledger, so both must carry application_id "CHAP" ([ADR 0005](../decisions/0005-chaperone-name.md)): a binary from before the rename writes "SEAM", which `chaperone` refuses. Build the before-binary from a commit after the rename.
-
 ```sh
 cargo build --release --locked
-python3 -I docs/perf/measure.py <before-binary> target/release/chaperone --items 3000
 cargo test --release --locked -p chaperone-core --test budgets -- --ignored --nocapture
 cargo test --release --locked -p chaperone-core --test concurrency fifty_writers -- --nocapture
 ```
