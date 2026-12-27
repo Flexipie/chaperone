@@ -522,7 +522,10 @@ fn a_finished_lane_keeps_its_place_only_while_it_does_what_it_was_told() {
 
     prompted(&m, "Orchestrator: add a line to the PR");
     agent(&m, Some("idle"));
-    assert_eq!(settled(&m), json!([]), "it may not have started on it");
+    let mut soon = m.command(&["queue", "run"]);
+    soon.env("CHAPERONE_START_WAIT", "3600");
+    let ran = data(&["queue", "run"], soon.output().unwrap());
+    assert_eq!(ran["settled"], json!([]), "it may not have started on it");
     a_while_after(&m, "Orchestrator: and another");
     for status in [Some("working"), Some("blocked"), Some("napping"), None] {
         agent(&m, status);

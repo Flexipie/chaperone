@@ -76,6 +76,7 @@ pub type View<'a> = (&'a str, &'a [&'a str]);
 pub const INBOX: View = ("inbox", &["inbox", "--json"]);
 pub const LANES: View = ("lanes", &["lanes"]);
 pub const QUEUE: View = ("queue", &["queue", "list"]);
+pub const BOTS: View = ("bots", &["bots", "list"]);
 pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
 
 /// Every other machine's rows, being read.
@@ -379,6 +380,12 @@ impl Remote {
             let what = "the issue's title and text, and nothing was queued";
             old(self.too_old(e, STDIN_FLAG, what))
         })
+    }
+
+    pub fn bot(&self, args: &[String]) -> Result<Value, CliError> {
+        let unknown = ". Whether it was done there is not known: `chaperone bots list --live` \
+                       shows the bot as it is";
+        self.call(args, WRITE_TIMEOUT, unknown)
     }
 
     pub fn level(&self, args: &[String]) -> Result<Value, CliError> {

@@ -111,8 +111,7 @@ pub struct Facts {
     /// What the change is for, as the ledger holds it ([`goal`]): every
     /// lens's.
     pub goal: String,
-    /// The plan the lane's plan check read ([`plan_text`]), shown on its
-    /// first review only.
+    /// Shown on the lane's first review only.
     pub plan_text: Option<String>,
     /// The newest smoke on the commit (`verdict::smoke`).
     pub smoke: Value,
@@ -241,6 +240,7 @@ pub struct Plan<'a> {
     pub rounds: i64,
     pub recheck: (Planned<'a>, i64),
     pub extra_rechecks: i64,
+    pub cuts_block: bool,
     pub settles_risks: bool,
     pub not_needed: Vec<(String, String)>,
     pub extra: Vec<Reviewer>,
@@ -261,6 +261,7 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
             limit(pipeline, RECHECKS)?,
         ),
         extra_rechecks: limit(pipeline, EXTRA_RECHECKS)?,
+        cuts_block: crate::cases::send_backs(pipeline) > 0,
         settles_risks: pipeline.settles_risks(),
         not_needed: Vec::new(),
         extra: Vec::new(),
@@ -1535,7 +1536,6 @@ pub fn source_text(ledger: &Ledger, work: i64) -> Result<Value, LedgerError> {
     }))
 }
 
-/// The plan the lane's newest plan check read, for its first review.
 pub fn plan_text(
     ledger: &Ledger,
     store: &Evidence,
@@ -1544,11 +1544,13 @@ pub fn plan_text(
     let plan: Option<String> = ledger
         .conn()
         .query_row(
-            "SELECT json_extract(payload_json, '$.plan_ref') FROM events
-             WHERE lane_id = ?1 AND kind = 'check.finished'
-               AND json_extract(payload_json, '$.check') = 'plan_check'
-               AND json_extract(payload_json, '$.plan_ref') IS NOT NULL
-             ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT json_extract(payload_json, '$.plan_ref') FROM events
+                 WHERE lane_id = ?1 AND {}
+                   AND json_extract(payload_json, '$.plan_ref') IS NOT NULL
+                 ORDER BY id DESC LIMIT 1",
+                crate::plan::STORED
+            ),
             [work],
             |r| r.get(0),
         )
@@ -1566,8 +1568,11 @@ pub fn cases(
     let newest: Option<String> = ledger
         .conn()
         .query_row(
-            "SELECT payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-               AND json_extract(payload_json, '$.check') = 'plan_check' ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT payload_json FROM events WHERE lane_id = ?1 AND {}
+                 ORDER BY id DESC LIMIT 1",
+                crate::plan::STORED
+            ),
             [work],
             |r| r.get(0),
         )
@@ -1588,7 +1593,8 @@ pub fn cases(
             if p.outcome.as_deref() == Some("ran")
                 || text(&p, "reason") == crate::plan::NO_SESSION =>
         {
-            let who = match p.outcome.as_deref() == Some("ran") {
+            let own = p.check.as_deref() == Some(crate::plan::EVENT_CHECK);
+            let who = match p.outcome.as_deref() == Some("ran") && !own {
                 true => "The plan check ran and named",
                 false => "The lane's plan named",
             };
@@ -2384,6 +2390,9 @@ pub fn record(
         Ok(review)
     });
     let mut review = review?;
+    if !plan.cuts_block && facts.over_cap.is_some() {
+        list_cuts(&mut review);
+    }
     review.skipped.extend(plan.not_needed.iter().cloned());
     let on = (dir, facts, store);
     if let Err(r) = checked(
@@ -2400,6 +2409,17 @@ pub fn record(
         return Ok(Err(r));
     }
     finish(ledger, actor, input, facts, &review, None)
+}
+
+/// Its prompt asks for each `cut:` as a `risk`, so the blocking ones are stored as `improvement`.
+fn list_cuts(review: &mut Review) {
+    let lean = review.lenses.iter_mut().filter(|l| l.lens == LEAN);
+    let found = lean.filter_map(|l| l.outcome.as_mut().ok()).flatten();
+    let blocks = |f: &&mut Finding| !NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str());
+    for f in found.filter(|f| f.title.starts_with("cut:")).filter(blocks) {
+        let raised_as = std::mem::replace(&mut f.severity, "improvement".into());
+        f.rest.insert("raised_as".into(), json!(raised_as));
+    }
 }
 
 /// An incomplete main review stops the extra reviewers; one that holds the lane only waits for them.

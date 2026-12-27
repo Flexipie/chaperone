@@ -85,6 +85,19 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: QueueCmd,
     },
+    /// Your scheduled bots on every machine, and what came of their runs
+    ///
+    /// Your scheduled bots, as the command that bots.toml names prints them:
+    /// `command = ["<program>", "<argument>"]`, in a file beside the ledger of each
+    /// machine that has bots. docs/bots.md has what it is called with and what it prints
+    Bots {
+        /// The machine whose bots they are, by its name in machines.toml
+        /// (default: this one; `list` then shows every machine's)
+        #[arg(long, global = true)]
+        machine: Option<String>,
+        #[command(subcommand)]
+        cmd: BotsCmd,
+    },
     /// A repo's open issues, from its tracker
     ///
     /// A repo's open issues, from the tracker its profile's `[tracker]` names:
@@ -467,8 +480,9 @@ pub enum Cmd {
     /// (a second run is a conflict, exit 4), stopping at the first step
     /// refused or not passed; the verdict runs only after a complete review
     /// that leaves no finding blocking, and a review stop lists them (also the comment and doc findings with no outcome).
-    /// Then `cases`: a plan case no smoke showed sends the lane back once,
-    /// and what the verdict says a user would meet goes to the owner.
+    /// Then `cases`: a plan case no smoke showed and what the verdict says a
+    /// user would meet go to the owner (on lean6 and lean7 such a case first
+    /// sends the lane back once).
     /// Prints each step and where and why it stopped. The plan is not a step
     ///
     /// A cut is a whole comment the change added, between statements, without which the file's code
@@ -739,6 +753,12 @@ impl Cmd {
                 QueueCmd::Run { .. } => Some("queue run"),
                 QueueCmd::List { .. } | QueueCmd::Next => None,
             },
+            Cmd::Bots { cmd, .. } => match cmd {
+                BotsCmd::Run(_) => Some("bots run"),
+                BotsCmd::Pause(_) => Some("bots pause"),
+                BotsCmd::Resume(_) => Some("bots resume"),
+                BotsCmd::List { .. } => None,
+            },
             Cmd::Spec(SpecCmd::Create { .. }) => Some("spec create"),
             Cmd::Spec(SpecCmd::Update { .. }) => Some("spec update"),
             Cmd::Spec(SpecCmd::Approve { .. }) => Some("spec approve"),
@@ -919,7 +939,7 @@ pub enum WorkCmd {
         #[arg(long)]
         takeover: bool,
         /// At the first claim, stamp this embedded pipeline, one of `pipeline
-        /// current`'s `claimable` (default lean7)
+        /// current`'s `claimable` (default lean8)
         #[arg(long)]
         pipeline: Option<String>,
         /// At the first claim, the issue's text as JSON {title, body}, at most
@@ -1341,12 +1361,11 @@ pub enum CheckCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Waive a limit for a lane that cannot stay in it, as the size cap of
-    /// one whose change only makes sense whole. The lane writes its own size
-    /// reason (no --lines), which the owner can overturn. rounds, review,
-    /// second-review, and --lines, are the owner's. The orchestrator may waive
-    /// recheck once a lane, and accept (--lines) a size the lane gave its
-    /// reason for, at any risk tier
+    /// Waive a limit for a lane that cannot stay in it, as on lean6 and lean7 the
+    /// size cap of one whose change only makes sense whole. There the lane writes its own
+    /// size reason (no --lines), which the owner can overturn. rounds, review,
+    /// second-review, and --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept
+    /// (--lines) a size the lane gave its reason for, at any risk tier
     Waive {
         kind: WaiveKind,
         #[arg(long)]
@@ -1400,7 +1419,8 @@ pub enum CheckCmd {
 /// The checks the owner may waive
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub enum WaiveKind {
-    /// The `code_lines` cap, raised to --lines for this lane alone
+    /// The `code_lines` cap, raised to --lines for this lane alone; on lean6 and lean7 only, as
+    /// size blocks nothing on a later pipeline
     Size,
     /// The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone
     Rounds,
@@ -1829,6 +1849,34 @@ pub enum QueueCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+}
+
+/// Your scheduled bots on every machine, and what came of their runs
+#[derive(Subcommand, Debug)]
+pub enum BotsCmd {
+    /// Each bot: what it runs now, its next run, its tokens today, whether it is paused or
+    /// stopped by its limit, and its last runs, newest first, each with what the issue or PR it
+    /// opened `became` (null: not known). The other machines' as `inbox` shows them; one that
+    /// was not read is named in meta.source_freshness. Read-only
+    List {
+        /// Wait for a new reading of the other machines, 20 s at most for each kind of row
+        #[arg(long)]
+        live: bool,
+    },
+    /// Start a bot now. The owner's: an agent's session needs --said or --asked
+    Run(BotArgs),
+    /// Start a bot no more until `bots resume`. The owner's: an agent's session needs --said or --asked
+    Pause(BotArgs),
+    /// Undo `bots pause`. The owner's: an agent's session needs --said or --asked
+    Resume(BotArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct BotArgs {
+    /// The bot's id, as `bots list` shows it
+    pub id: String,
+    #[command(flatten)]
+    pub actor: ActorArgs,
 }
 
 /// [`ActorArgs`] where `--agent` is the lane's.

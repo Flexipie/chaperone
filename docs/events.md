@@ -12,7 +12,7 @@ One row in `events`. The log is the truth, and every other table is a fold of it
 | --- | --- | --- |
 | `id` | integer | Log order. Assigned by the write, never reused. |
 | `kind` | text | One of the M1 kinds below. A reserved kind is refused. |
-| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `dossier.noted`, `backlog.prioritised` and the `usage.reported` of a review no lane ran. |
+| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `bot.asked`, `dossier.noted`, `backlog.prioritised` and the `usage.reported` of a review no lane ran. |
 | `spec_id` | integer, nullable | On `spec.*`, and on `lane.created` with `--spec`. |
 | `actor` | `{agent, session}` | From `--agent` and `--session`, or `DAISY_AGENT` and `DAISY_SESSION`. |
 | `idempotency_key` | text, nullable, unique | The same key and kind returns the stored event. A key of another kind is `invalid_input`. |
@@ -194,6 +194,12 @@ A repo's level is `auto` when its `queue.switched` is on, else `watch` when its
 
 A session's newest one stands.
 
+### Bots
+
+| Kind | Command | Payload |
+| --- | --- | --- |
+| `bot.asked` | `bots run`, `bots pause`, `bots resume` | `bot` (its id), `act` (`run`, `pause` or `resume`): written before the owner's command is called, so it does not say that it worked |
+
 ### Usage
 
 | Kind | Command | Payload |
@@ -217,7 +223,7 @@ cache in `uncached_input`.
 | `producer` | Who | Checks |
 | --- | --- | --- |
 | `{kind: "session", agent, session}` | `check record`, `check waive`, `check overturn`, `merge --despite-threads`; not a session that has held the lane, but for its own `smoke` and size reason | `smoke` (the claim), `size_waiver`, `rounds_waiver`, `attempts_waiver`, `recheck_waiver`, `second_review_waiver`, `threads_waiver`; `plan_check` and `merge_verdict` only on a lane with no pipeline |
-| `{kind: "harness", bin, version}` | This binary, whoever starts it; `version` ends in `+<commit>` on a build from git | `diff`, `tests`, `smoke`, `review`, `merge_verdict`, `plan_check`, `cases`, `tidy`, `explain`, `fits` |
+| `{kind: "harness", bin, version}` | This binary, whoever starts it; `version` ends in `+<commit>` on a build from git | `diff`, `tests`, `smoke`, `review`, `merge_verdict`, `plan`, `cases`, `tidy`, `explain`, `fits` |
 | `{kind: "daisy_worker", job}` | `reviews record --job` | `local_review`, `pr_review` |
 | none | `reviews record --none` | `pr_review` |
 
@@ -228,11 +234,11 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `check`, `head_sha` | all | The check's name, the commit it is about |
 | `outcome` | all | `ran` or `skipped` |
 | `redactions`, `said` | all | Set by the write: secrets redacted; the owner's words |
-| `reason` | skipped | claim: `nothing_runs`, `attempt_failed`, `small_change`. `plan_check`: `no_session`; a session's `measure`, `investigation`, `docs`, `tests`. `size_waiver`: `overturned`. `tidy`, `explain`: `no_answer`. daisy: `failed`, `cancelled`, or the `--none` line |
+| `reason` | skipped | claim: `nothing_runs`, `attempt_failed`, `small_change`. `plan_check`: a session's `measure`, `investigation`, `docs`, `tests`. `size_waiver`: `overturned`. `tidy`, `explain`: `no_answer`. daisy: `failed`, `cancelled`, or the `--none` line |
 | `tree` | harness | The commit's tree; can be empty on a failed `explain` |
 | `elapsed_ms` | harness | From the start of the run to the write |
 | `checkout_ms` | `tests`, `smoke`, `fits`, `review`, `tidy` | Of that, the fresh checkout; not on a carried review |
-| `profile` | `diff`, `tests`, `smoke`, `fits`, `review`, `merge_verdict`, `plan_check` | The base profile's sha256 (plus `diff`'s measures and stack base, or a `changed` run's merge base, or `fits`' `base`); on the last three the pipeline's hash (`review` folds in the required lenses) |
+| `profile` | `diff`, `tests`, `smoke`, `fits`, `review`, `merge_verdict`, `plan` | The base profile's sha256 (plus `diff`'s measures and stack base, or a `changed` run's merge base, or `fits`' `base`); on the last three the pipeline's hash (`review` folds in the required lenses) |
 | `profile_base` | `diff`, `tests`, `smoke`, `fits` | `{ref, commit}` the profile was read at |
 | `evidence_ref` | `diff`, `tests`, `smoke`, `fits` | The file list, a JSON object per line; or the git status, then each command's output |
 | `base` | `diff`, `review`, `explain`, `fits` | `diff`: the ref measured against, else `base_sha`; `fits`: the base's commit on GitHub, merged with `head_sha`; the others: the merge base |
@@ -264,10 +270,10 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `lines` | `size_waiver` | The raised `code_lines` limit; none on the lane's own reason, which lifts no gate |
 | `rounds` | `rounds_waiver` | The raised `review_rounds` limit |
 | `threads` | `threads_waiver` | How many unresolved threads of people it merged over |
-| `plan_ref`, `estimate` | `plan_check` | The stored plan; the size it states, null for none |
-| `cases` | `plan_check`, `cases` | `{id, how, why?}`, `how` `test`, `run` or `hand`; `cases` adds `shown`: `how`, or `missing` when no smoke printed `case <id>` |
+| `plan_ref`, `estimate` | `plan` | The stored plan; the size it states, null for none |
+| `cases` | `plan`, `cases` | `{id, how, why?}`, `how` `test`, `run` or `hand`; `cases` adds `shown`: `how`, or `missing` when no smoke printed `case <id>` |
 | `would_meet` | `cases`, `merge_verdict` | Not proven, and a user would meet it |
-| `to_owner`, `sent_back` | `cases` | What the owner checks; whether a missing case stopped `verify` |
+| `to_owner`, `sent_back` | `cases` | What the owner checks; whether a missing case stopped `verify`, never after `lean7` |
 | `decision` | `merge_verdict` | `yes` or `no` |
 | `why` | `fits` | The last 40 lines of the failed command's stderr, then of its stdout, or the files in conflict; none on a pass or when the commands only changed the checkout |
 | `why`, `why_truncated`, `proven`, `not_proven` | `merge_verdict` | The review's words: `why` cut to 600 characters, each list to 20 items of 500 |
@@ -314,7 +320,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `used_up` | `{account, error, answer_ref}` of each full account tried before |
 | `cost` | `convex` only: `{documents, compared}` |
 
-Old events only: `quality_gate`, `kept_tests` and `review_round` (sessions, #635), `dispute_ruling`, a waived or overturned `plan_check`, and the fields of the pipelines gone with #647 and #648.
+Old events only: `quality_gate`, `kept_tests` and `review_round` (sessions, #635), `dispute_ruling`, a harness `plan_check` (since #650 `plan`, with its fields; it was `skipped` for `no_session`), a waived or overturned one, and the fields of the pipelines gone with #647 and #648.
 
 ## Folded rows
 
