@@ -2,11 +2,12 @@
 //! cannot change the rules that check it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Instant;
 
 use chaperone_core::git::{BASES, Failure, base_commit, git};
+use chaperone_core::review::{RULES_BYTES, RuleFile};
 use chaperone_core::risk::Tier;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -859,6 +860,145 @@ fn base_file(
     Ok(Some(BaseProfile { base, commit, text }))
 }
 
+/// The folders of rule files that may name the paths they are for.
+pub const RULE_DIRS: [&str; 3] = [".agents/rules", ".claude/rules", ".cursor/rules"];
+const TREE_BYTES: usize = 1024 * 1024;
+
+/// The base branch's rule files for the `changed` paths, the closest to the change first (those
+/// whose pattern matches, then the deepest folder's), and what a reader must know is not in them.
+pub fn repo_rules(
+    bin: &Path,
+    dir: &Path,
+    deadline: Instant,
+    changed: &[&str],
+) -> Result<(Vec<RuleFile>, Vec<String>), Error> {
+    let failed = |e: Failure| match e {
+        Failure::TimedOut => Error::Internal("the repo's rule files: git timed out".into()),
+        Failure::BadRevision => {
+            Error::Invalid("the repo's rule files: a commit this clone lacks".into())
+        }
+        Failure::Other(e) => Error::Invalid(format!("the repo's rule files: {e}")),
+    };
+    let Some((_, commit)) = base_commit(bin, dir, deadline).map_err(failed)? else {
+        return Ok(Default::default());
+    };
+    let folders = changed
+        .iter()
+        .flat_map(|p| Path::new(p).ancestors().skip(1));
+    let folders: BTreeSet<&Path> = folders.collect();
+    let named = folders
+        .iter()
+        .flat_map(|f| ["AGENTS.md", "CLAUDE.md"].map(|n| f.join(n).display().to_string()));
+    let named: BTreeSet<String> = named.collect();
+    let mut args = vec![
+        "--literal-pathspecs",
+        "ls-tree",
+        "-r",
+        "-z",
+        "--long",
+        &commit,
+        "--",
+    ];
+    args.extend(RULE_DIRS);
+    args.extend(named.iter().map(String::as_str));
+    let (tree, cut) = git(bin, dir, &args, deadline, TREE_BYTES).map_err(failed)?;
+    if cut {
+        return Err(Error::Invalid(
+            "the repo's rule files: too many to list".into(),
+        ));
+    }
+    let tree = String::from_utf8_lossy(&tree);
+    let (mut found, mut notes) = (Vec::new(), Vec::new());
+    // `<mode> <type> <id> <size>\t<path>\0`
+    for (cols, path) in tree.split('\0').filter_map(|row| row.split_once('\t')) {
+        let nested = named.contains(path);
+        if !nested && !path.ends_with(".md") && !path.ends_with(".mdc") {
+            continue;
+        }
+        let cols: Vec<_> = cols.split_whitespace().collect();
+        let [mode, "blob", id, bytes] = cols[..] else {
+            continue;
+        };
+        if mode == "120000" {
+            notes.push(format!("`{path}`: a symlink, not followed"));
+            continue;
+        }
+        let args = ["cat-file", "blob", id];
+        let (text, _) = git(bin, dir, &args, deadline, RULES_BYTES + 1).map_err(failed)?;
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let closeness = match (nested, patterns(&text)) {
+            (true, _) => path.matches('/').count(),
+            (false, Some(globs)) if globs.is_empty() => 0,
+            (false, Some(globs)) => {
+                if !changed.iter().any(|c| globs.iter().any(|g| matches(g, c))) {
+                    continue;
+                }
+                usize::MAX
+            }
+            (false, None) => {
+                notes.push(format!(
+                    "`{path}`: the paths it is for could not be read, so it may not be for these \
+                     files"
+                ));
+                0
+            }
+        };
+        if path.ends_with("CLAUDE.md") {
+            let imports = text
+                .split_whitespace()
+                .filter(|w| w.strip_prefix('@').is_some_and(|w| w.contains(['.', '/'])));
+            notes.extend(imports.map(|w| format!("`{path}` imports `{w}`, not followed")));
+        }
+        let bytes = bytes.parse().unwrap_or(text.len());
+        let path = path.to_string();
+        found.push((closeness, RuleFile { path, text, bytes }));
+    }
+    found.sort_by_key(|(closeness, _)| std::cmp::Reverse(*closeness));
+    Ok((found.into_iter().map(|(_, file)| file).collect(), notes))
+}
+
+/// A pattern with no `/` names a file in any folder.
+fn matches(pattern: &str, path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    glob(pattern, path) || (!pattern.contains('/') && glob(pattern, name))
+}
+
+/// The `paths:` (Claude) or `globs:` (Cursor) of a rule file's header: empty when it is for every
+/// file, None when they are not all patterns [`glob`] knows.
+fn patterns(text: &str) -> Option<Vec<String>> {
+    let text = text.replace("\r\n", "\n");
+    let Some(rest) = text.strip_prefix("---\n") else {
+        return Some(Vec::new());
+    };
+    let (header, _) = rest.split_once("\n---")?;
+    if header.lines().any(|l| l.trim_end() == "alwaysApply: true") {
+        return Some(Vec::new());
+    }
+    let mut lines = header.lines();
+    let key = |l: &str| {
+        let value = l.strip_prefix("paths:").or(l.strip_prefix("globs:"));
+        value.map(|v| v.trim().to_string())
+    };
+    let Some(value) = lines.find_map(key) else {
+        return Some(Vec::new());
+    };
+    let items: Vec<&str> = if value.is_empty() {
+        let list = lines.map(str::trim);
+        let list = list.take_while(|l| l.is_empty() || l.starts_with(['-', '#']));
+        list.filter_map(|l| l.strip_prefix('-')).collect()
+    } else if let Some(list) = value.strip_prefix('[') {
+        list.strip_suffix(']')?.split(',').collect()
+    } else {
+        value.split(',').collect()
+    };
+    let items = items.iter().map(|i| i.trim().trim_matches(['"', '\'']));
+    let items = items.map(|i| i.strip_prefix("./").unwrap_or(i));
+    let items: Vec<_> = items.filter(|i| !i.is_empty()).map(String::from).collect();
+    let known = |c: char| c.is_alphanumeric() || "*/._-".contains(c);
+    let plain = |i: &String| i.chars().all(known) && !i.starts_with('/') && !i.ends_with('/');
+    items.iter().all(plain).then_some(items)
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -1088,5 +1228,96 @@ mod tests {
                 "{e}"
             );
         }
+    }
+
+    /// Which rule files a change gets, the closest first, and what is named
+    /// instead of read.
+    #[test]
+    fn rule_files_are_those_that_match_the_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path();
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C").arg(wt);
+            cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            assert!(cmd.args(args).output().unwrap().status.success());
+        };
+        run(&["init", "-q"]);
+        let rules = |changed: &[&str]| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            repo_rules(Path::new("git"), wt, deadline, changed)
+        };
+        for (path, text) in [
+            ("CLAUDE.md", "See @docs/style.md and me@home.\n"),
+            ("AGENTS.md", "root\n"),
+            ("a/AGENTS.md", "a\n"),
+            ("a/b/CLAUDE.md", "b\n"),
+            ("c/AGENTS.md", "c\n"),
+            ("docs/style.md", "style\n"),
+            (
+                ".claude/rules/list.md",
+                "---\npaths:\n  # api\n  - \"a/**/*.rs\"\n---\nx\n",
+            ),
+            (
+                ".claude/rules/inline.md",
+                "---\npaths: [\"c/**\", 'x/*']\n---\nx\n",
+            ),
+            (".claude/rules/all.md", "always\n"),
+            (
+                ".claude/rules/braces.md",
+                "---\npaths: c/*.{ts,tsx}\n---\nx\n",
+            ),
+            (".claude/rules/open.md", "---\npaths: c/*\n"),
+            (".claude/rules/data.json", "{}\n"),
+            (
+                ".cursor/rules/name.mdc",
+                "---\nglobs: *.py,*.rs\nalwaysApply: false\n---\nx\n",
+            ),
+            (".cursor/rules/ts.mdc", "---\nglobs: *.ts\n---\nx\n"),
+            (
+                ".cursor/rules/on.mdc",
+                "---\nglobs: *.ts\nalwaysApply: true\n---\nx\n",
+            ),
+        ] {
+            std::fs::create_dir_all(wt.join(path).parent().unwrap()).unwrap();
+            std::fs::write(wt.join(path), text).unwrap();
+        }
+        std::os::unix::fs::symlink("AGENTS.md", wt.join("a/CLAUDE.md")).unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "rules"]);
+        assert_eq!(rules(&["a/b/x.rs"]).unwrap(), (vec![], vec![]));
+        run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+        let (found, notes) = rules(&["a/b/x.rs"]).unwrap();
+        let found: Vec<_> = found.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            found,
+            [
+                ".claude/rules/list.md",
+                ".cursor/rules/name.mdc",
+                "a/b/CLAUDE.md",
+                "a/AGENTS.md",
+                ".claude/rules/all.md",
+                ".claude/rules/braces.md",
+                ".claude/rules/open.md",
+                ".cursor/rules/on.mdc",
+                "AGENTS.md",
+                "CLAUDE.md",
+            ]
+        );
+        let unread = "the paths it is for could not be read, so it may not be for these files";
+        assert_eq!(
+            notes,
+            [
+                format!("`.claude/rules/braces.md`: {unread}"),
+                format!("`.claude/rules/open.md`: {unread}"),
+                "`CLAUDE.md` imports `@docs/style.md`, not followed".into(),
+                "`a/CLAUDE.md`: a symlink, not followed".into(),
+            ]
+        );
+
+        let gone = "1".repeat(40);
+        std::fs::write(wt.join(".git/refs/remotes/origin/main"), gone + "\n").unwrap();
+        assert!(rules(&["a/b/x.rs"]).is_err());
     }
 }

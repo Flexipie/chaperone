@@ -1830,7 +1830,12 @@ fn a_fix_is_rechecked_and_an_owner_finding_is_listed() {
             "{prompt}"
         );
         assert!(prompt.contains(&key(&f)), "{prompt}");
-        for unsaid in ["## What the change is for", "## The plan", "test bar"] {
+        for unsaid in [
+            "## What the change is for",
+            "## The plan",
+            "test bar",
+            "The repo's rules",
+        ] {
             assert!(!prompt.contains(unsaid), "{unsaid}: {prompt}");
         }
         assert_eq!(lane.handoff().0, 0);
@@ -2661,6 +2666,46 @@ fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     let out = lane.verify();
     assert_eq!(step(&out, "review")["replayed"], false, "{out}");
     assert_eq!(lane.review()["carried_by"], "after_review");
+}
+
+/// The lane drops one rule file and loosens the other: its review and the
+/// recheck of its fix are shown the base's.
+#[test]
+fn a_lane_is_reviewed_by_the_base_branchs_rule_files() {
+    let runs = lean("no", risk("r"), json!([]));
+    let lane = claimed_on(runs.clone(), "");
+    let files: &[(&str, &[u8])] = &[
+        ("CLAUDE.md", b"BASE-ROOT\n"),
+        (
+            ".claude/rules/lib.md",
+            b"---\npaths: lib.rs\n---\nBASE-LIB\n",
+        ),
+    ];
+    git(&lane.wt, &["add", "."], files);
+    git(&lane.wt, &["commit", "-qm", "rules"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    git(&lane.wt, &main, &[]);
+    lane.plan("1. do it\n");
+    git(&lane.wt, &["rm", "-q", "CLAUDE.md"], &[]);
+    let files: &[(&str, &[u8])] = &[
+        ("lib.rs", b"a\nb\n"),
+        (".claude/rules/lib.md", b"Anything goes.\n"),
+    ];
+    git(&lane.wt, &["commit", "-qam", "feat"], files);
+    lane.smoke();
+    lane.verify();
+    let r = titled(&lane, "r");
+    commit_lib(&lane, "a\nfixed\n");
+    lane.smoke();
+    recheck_raising(&lane, &runs, &[(&r, "fixed")], json!([]), "yes");
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    for header in ["# Review and merge verdict", "# Recheck the fix"] {
+        let prompt = &lane.prompts(header)[0];
+        let (_, rules) = prompt.split_once("## The repo's rules").unwrap();
+        let lib = rules.find("\nBASE-LIB\n").unwrap();
+        assert!(lib < rules.find("\nBASE-ROOT\n").unwrap(), "{prompt}");
+    }
 }
 
 #[test]

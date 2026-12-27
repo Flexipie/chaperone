@@ -82,6 +82,7 @@ fn env(runs: Value, diff_bytes: usize) -> Env {
         stack: None,
         notes: None,
         max_nits: None,
+        rules: None,
         skipped: Vec::new(),
     };
     let store = Evidence::beside(&dir.path().join("ledger.db"));
