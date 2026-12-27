@@ -2436,6 +2436,8 @@ fn rules_alone(same: bool) -> String {
 pub struct HighRisk {
     /// The newest complete one: its event and its commit.
     pub last: Option<(i64, String)>,
+    /// When that one ended.
+    pub at: Option<String>,
     /// A complete one is on the commit.
     pub read: bool,
     /// Those on the commit whose session gave no answer.
@@ -2452,16 +2454,18 @@ impl HighRisk {
     pub fn on(ledger: &Ledger, work: i64, head: &str) -> Result<HighRisk, LedgerError> {
         let sql = "SELECT id, payload_json->>'$.head_sha', payload_json->>'$.complete' = 1,
                      payload_json->>'$.rechecked_from' IS NOT NULL
-                       AND payload_json->>'$.base_merge' IS NULL
+                       AND payload_json->>'$.base_merge' IS NULL, at
                    FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
                      AND payload_json->>'$.check' = ?2 ORDER BY id";
         let mut stmt = ledger.conn().prepare(sql)?;
-        let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+        let row =
+            |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?));
         let rows = stmt.query_map(params![work, HIGH_RISK], row)?;
         let mut open = earlier_of(ledger, work, &[HIGH_RISK])?;
         open.retain(fixable);
         let mut state = HighRisk {
             last: None,
+            at: None,
             read: false,
             failed: 0,
             open,
@@ -2470,12 +2474,13 @@ impl HighRisk {
             proof: proof(ledger.conn(), work, HIGH_RISK)?,
         };
         for row in rows {
-            let (id, sha, complete, recheck): (i64, String, bool, bool) = row?;
+            let (id, sha, complete, recheck, at): (i64, String, bool, bool, String) = row?;
             let here = sha.starts_with(head);
             if complete {
                 state.read |= here;
                 state.rechecks += i64::from(recheck);
                 state.last = Some((id, sha));
+                state.at = Some(at);
             } else {
                 state.failed += i64::from(here);
             }

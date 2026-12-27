@@ -12,7 +12,7 @@ use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::Choice;
 use chaperone_core::overlap;
 use chaperone_core::questions::Question;
-use chaperone_core::review;
+use chaperone_core::review::{self, HighRisk};
 use chaperone_core::room;
 use chaperone_core::work::{LaneRow, WorkItem, is_terminal, pr_ref_ok};
 use serde_json::{Value, json};
@@ -249,7 +249,7 @@ pub fn rows(
             let mut row = lane_row(&lane, "ready", lane.item.pr_ref.as_deref());
             row["order"] = json!(overlap::said(&orders, lane.item.id).map(|(_, text)| text));
             rows.push(row);
-        } else if let Some((state, why, _)) = waits(ledger, &lane, asked)? {
+        } else if let Some((state, why, _)) = open_risk_or_waits(ledger, &lane, asked)? {
             let again = why.split_once(review::RUN_AGAIN);
             let waits = again.is_some_and(|(_, at)| *at > *now);
             if !full.is_empty() && waits && why.starts_with(review::USED_UP) {
@@ -476,6 +476,28 @@ pub(crate) fn waits(
             w.lease_expires_at.clone().unwrap_or_default(),
         )
     }))
+}
+
+/// [`waits`], but first what the high-risk review left open on a lane still handed off. Not in
+/// `waits`, which would keep the quiet prompt from its session.
+pub(crate) fn open_risk_or_waits(
+    ledger: &Ledger,
+    lane: &LaneRow,
+    asked: bool,
+) -> Result<Option<(&'static str, String, String)>, CliError> {
+    let w = &lane.item;
+    if w.status == "review" && !asked {
+        let state = HighRisk::on(ledger, w.id, "")?;
+        if let (Some(first), Some(at)) = (state.open.first(), state.at) {
+            let n = state.open.len();
+            let why = format!(
+                "not to merge: the high-risk review left {n} open: {}",
+                first.title
+            );
+            return Ok(Some(("open risk", why, at)));
+        }
+    }
+    waits(ledger, lane, asked)
 }
 
 pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> Value {

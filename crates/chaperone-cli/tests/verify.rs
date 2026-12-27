@@ -7379,7 +7379,21 @@ fn a_lane_the_high_risk_review_stops_is_prompted_to_fix_it() {
     let (lane, _) = with_a_risk();
     let next = lane.row()["next_action"].to_string();
     assert!(next.contains("fix or disprove the 1 finding(s)"), "{next}");
-    assert!(!lane.brief().to_string().contains("review and merge"));
+    let says = "not to merge: the high-risk review left 1 open: x";
+    let shown = |out: Value| {
+        let out = out["judge"].to_string();
+        assert!(
+            out.contains(says) && !out.contains("review and merge"),
+            "{out}"
+        );
+    };
+    shown(lane.brief());
+    let stale = "UPDATE lanes SET next_action = 'needs you: review and merge o/r#7'";
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    db.execute(stale, []).unwrap();
+    shown(lane.brief());
+    db.execute("UPDATE lanes SET next_action = 'fix it'", [])
+        .unwrap();
     assert!(lane.told().is_empty());
     lane.later(30);
     lane.starts();
@@ -7412,4 +7426,18 @@ fn a_proof_with_no_answer_twice_waits_for_the_owner() {
             "{says}: {out}"
         );
     }
+}
+
+#[test]
+fn a_lane_taken_over_while_the_high_risk_review_ran_is_told_too() {
+    let mut runs = high_runs(json!([blocker_at("x", 2)]));
+    runs[0]["sleep_ms"] = json!(3000);
+    let lane = handed_off(HIGH, &runs);
+    assert_eq!(lane.starts(), 1);
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let taken = "UPDATE lanes SET agent = 'other', session = 'other'";
+    db.execute(taken, []).unwrap();
+    lane.high_risk_ends(1);
+    let next = lane.row()["next_action"].to_string();
+    assert!(next.contains("fix or disprove the 1 finding(s)"), "{next}");
 }

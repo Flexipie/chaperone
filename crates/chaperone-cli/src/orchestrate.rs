@@ -30,7 +30,7 @@ use crate::cli::ActorArgs;
 use crate::high_risk;
 use crate::holds;
 use crate::inbox::{
-    answer_as, choice_row, lane_row, line, question_row, span, there, unbroken, waits,
+    answer_as, choice_row, lane_row, line, open_risk_or_waits, question_row, span, there, unbroken,
 };
 use crate::issues;
 use crate::lanes::herdr_agents;
@@ -251,7 +251,7 @@ fn read(
             if !(held && high_risk::to_come(ledger, w, handed)?) {
                 thing(id, &since, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
             }
-        } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
+        } else if let Some((state, why, since)) = open_risk_or_waits(ledger, &lane, asked)? {
             let id = format!("stuck:{}:{since}", w.id);
             thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
         } else if let Some((why, nudged)) = watch.stays_quiet(ledger, &lane)? {
