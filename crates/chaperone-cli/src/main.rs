@@ -395,6 +395,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         Cmd::Stats {
             merged_since,
             work,
+            daily,
             scan_reverts,
             actor,
         } => {
@@ -403,6 +404,9 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 None => Cohort::Work(work),
             };
             let ledger = open(&path)?;
+            if daily {
+                return Ok(Outcome::One(ledger.daily(&ledger.now()?)??));
+            }
             if scan_reverts {
                 let lanes = ledger.stats(&cohort, false)??;
                 let ids = lanes["lanes"].as_array().into_iter().flatten();

@@ -17,6 +17,7 @@ use crate::unreliable::shown;
 use crate::usage::{FRESH, SPLIT};
 use crate::work::{IS_HANDOFF, SLOT_RUN, first_claim};
 
+mod daily;
 mod report;
 
 pub use report::TIMES;
@@ -176,6 +177,9 @@ struct Lane {
     first_pr_event: Option<i64>,
     /// PR (lowercased) to its merged head, `merged_at` and julian day.
     merged: BTreeMap<String, (String, String, f64)>,
+    recorded: BTreeMap<String, daily::Recorded>,
+    owner_did: BTreeSet<&'static str>,
+    overrule: Option<i64>,
     /// Per step, its tokens and sessions, each session once.
     steps: BTreeMap<String, Spent>,
     sessions: BTreeSet<(String, String)>,
@@ -417,6 +421,20 @@ impl Lane {
         Some(self.verified.len()).filter(|n| *n > 0)
     }
 
+    /// The PRs merged from `from` up to `to`, as `report` and `stats --daily` count them.
+    fn merged_in<'a>(
+        &'a self,
+        from: &'a str,
+        to: &'a str,
+    ) -> impl Iterator<Item = (&'a String, &'a (String, String, f64))> {
+        let merged = self.merged.iter();
+        merged.filter(move |(_, m)| (from..to).contains(&m.1.as_str()))
+    }
+
+    fn claim_to_merge_h(&self, merge: f64) -> Option<f64> {
+        self.claimed.as_ref().map(|(_, at)| hours(merge - at))
+    }
+
     fn planned_size(&self) -> Option<(i64, i64)> {
         self.planned.zip(self.measured)
     }
@@ -435,10 +453,9 @@ impl Lane {
         let with_pr = !self.prs.is_empty();
         let merged = with_pr && self.prs.iter().all(|pr| self.merged.contains_key(pr));
         let last_merge = self.merged.values().map(|m| m.2).reduce(f64::max);
-        let claim_to_merge_h = match (merged, &self.claimed, last_merge) {
-            (true, Some((_, claimed)), Some(merge)) => Some(hours(merge - claimed)),
-            _ => None,
-        };
+        let claim_to_merge_h = last_merge
+            .filter(|_| merged)
+            .and_then(|merge| self.claim_to_merge_h(merge));
         let ready_to_merge_h = self.ready_wait.filter(|_| merged).map(hours);
         let heads: Vec<&str> = self.merged.values().map(|m| m.0.as_str()).collect();
         // Every merged head has a YES as the latest verdict on it. A lane
@@ -670,6 +687,10 @@ impl Lane {
     fn fold(&mut self, e: &Ev) {
         let p = &e.payload;
         let text = |k: &str| p.get(k).and_then(Value::as_str);
+        if e.overrules {
+            self.overrule = Some(e.id);
+        }
+        self.owner_did.extend(e.owner_did(self.overrule));
         let pr = match e.kind.as_str() {
             "pr.opened" => text("pr"),
             _ => p.pointer("/changed/pr_ref/to").and_then(Value::as_str),
@@ -763,6 +784,13 @@ impl Lane {
                     self.merged
                         .insert(pr.to_lowercase(), (head.into(), at.into(), e.day));
                     self.questions_at_merge = Some(self.questions);
+                    let owner_did = std::mem::take(&mut self.owner_did);
+                    let recorded = self.recorded.entry(pr.to_lowercase());
+                    recorded.or_insert_with(|| daily::Recorded {
+                        by: e.agent.clone(),
+                        full_send: p.get("full_send").is_some(),
+                        owner_did,
+                    });
                 }
             }
             "check.finished" => {
@@ -996,6 +1024,9 @@ struct Ev {
     cli: Option<String>,
     /// The account a harness session ran on, when it was not the lane's.
     account: Option<String>,
+    agent: Option<String>,
+    /// The question by which `overrule` tells the lane.
+    overrules: bool,
 }
 
 impl Ledger {
@@ -1049,7 +1080,8 @@ impl Ledger {
         let tok = |k: &str| format!("json_extract(payload_json, '$.{k}')");
         let sql = format!(
             "SELECT l.id, l.title, l.kind, l.pipeline_id, e.id, e.kind, e.at, e.day,
-                    e.payload, e.handoff, e.step, e.session, e.t0, e.t1, e.t2, e.t3, e.input_total, e.cli, e.account
+                    e.payload, e.handoff, e.step, e.session, e.t0, e.t1, e.t2, e.t3, e.input_total, e.cli, e.account,
+                    e.actor_agent, e.overrules
              FROM lanes l JOIN (
                  SELECT lane_id, id, kind, at,
                         julianday(CASE kind WHEN 'pr.merged'
@@ -1062,7 +1094,10 @@ impl Ledger {
                         {FRESH} AS t0, {t1} AS t1, {t2} AS t2, {t3} AS t3,
                         {input_total} AS input_total,
                         {cli} AS cli,
-                        {account} AS account
+                        {account} AS account,
+                        actor_agent,
+                        coalesce(idempotency_key, '') LIKE 'attention:%:asked:overruled:%'
+                          AS overrules
                  FROM events
              ) e ON e.lane_id = l.id
              WHERE l.id IN ({filter})
@@ -1120,6 +1155,8 @@ impl Ledger {
                 input_total: if usage { r.get(16)? } else { None },
                 cli: if usage { r.get(17)? } else { None },
                 account: if usage { r.get(18)? } else { None },
+                agent: r.get(19)?,
+                overrules: r.get(20)?,
             };
             if let Some(lane) = lanes.last_mut() {
                 lane.fold(&ev);
