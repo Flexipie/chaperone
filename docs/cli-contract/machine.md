@@ -24,8 +24,8 @@
 `pipeline limits`: read (the ledger only with `--work`). Hidden.
 
 `hook`: read; `stop-failure`, `resume` and `prompt` write, as do `session-start` and `stop` that hand over an answer, and any that
-stops a session for its account. No actor. Hidden. The plugin sends `pre-bash` every Bash command. It does not see a merge by `curl`, by
-a `gh` alias or extension, in a script file the command only runs, or one a program puts together itself.
+stops a session for its account. No actor. Hidden. The plugin sends `pre-bash` every Bash command. It denies a merge by gh in plain
+form, to stop a mistake: every other way to build one is open.
 
 `suite wanted`: read; what `queue run` on another machine asks before it offers, `{items: [{work_id, repo, head, suite, needs}]}`.
 Hidden.

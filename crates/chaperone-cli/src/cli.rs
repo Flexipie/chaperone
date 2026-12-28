@@ -671,9 +671,7 @@ pub enum Cmd {
 pub enum HookEvent {
     /// The lane's state, gates not passing yet and commands, as context
     SessionStart,
-    /// Deny a merge by gh (`gh pr merge`, `gh api`), and `chaperone work ready --yes` without
-    /// --said or --asked, also inside a script given to a shell. The same words as text for
-    /// another command pass; a command that names a merge and cannot be read is denied
+    /// Deny `gh pr merge`, and `chaperone work ready --yes` without --said or --asked
     PreBash,
     /// End the turn before the next model call while the session's Claude
     /// login is full; `queue run` goes on with it once there is room
