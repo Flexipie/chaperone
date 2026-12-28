@@ -3099,6 +3099,7 @@ fn full_send_asks_before_on_and_not_before_off_on_the_machine_of_the_row() {
         shown.contains("merge every PR, each merge stays yours"),
         "{shown}"
     );
+    assert!(shown.contains("grants its size and rechecks"), "{shown}");
     assert_eq!(
         press(&mut app, KeyCode::Char('y')),
         full_send(None, "o/r#1", true)
@@ -3235,7 +3236,8 @@ fn what_a_write_says_is_whole_on_80_columns() {
     let mut app = queue(vec![queued("o/r#1", None)], 0);
     let said = "Full send is on for Flexipie/chaperone#793 on server: \
         Flexipie/chaperone leaves every merge to the owner ([risk] orchestrator = \"none\"), so its \
-        orchestrator still merges nothing";
+        orchestrator still merges nothing, and a finding on a high-risk lane stays theirs to \
+        waive; it settles questions, size and rechecks";
     app.toast = Some((Ok(said.into()), std::time::Instant::now()));
     let shown = screen(&mut app, 80, 24).join(" ").replace('─', " ");
     let shown: Vec<&str> = shown.split_whitespace().collect();
