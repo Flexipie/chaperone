@@ -2206,7 +2206,7 @@ fn carry_approval(
     for from in found {
         let since = (&*base, head);
         let diff = merged_again(db, wt, work, &from.head_sha, since, WHOLE_FILES);
-        if matches!(diff, Ok(Some(diff)) if adds_nothing(&diff)) {
+        if matches!(diff, Ok(Some(diff)) if keeps_both_sides(&diff)) {
             ledger.carry_approval(actor, (work, pr), head, &from)??;
             break;
         }
@@ -3218,8 +3218,8 @@ fn only_resolves(diff: &str) -> bool {
 }
 
 /// Stricter than [`only_resolves`], on a [`WHOLE_FILES`] diff: a line goes only from inside a
-/// conflict, and one is added only there, where it is one that went from the same conflict.
-fn adds_nothing(diff: &str) -> bool {
+/// conflict, and all that went from it, no more and no less, are added again there.
+fn keeps_both_sides(diff: &str) -> bool {
     let files = format!("\n{diff}");
     files.split("\ndiff --git ").skip(1).all(|file| {
         let mut hunks = file.split("\n@@ ");
@@ -3236,12 +3236,12 @@ fn conflicts_only(lines: &[&str]) -> bool {
     // Of one conflict: git can show a line added before it shows it cut.
     let (mut cut, mut added) = (Vec::new(), Vec::new());
     let settled = |cut: &mut Vec<&str>, added: &mut Vec<&str>| {
-        let own = added.drain(..).all(|l| {
-            let at = cut.iter().position(|c| *c == l);
-            at.map(|i| cut.swap_remove(i)).is_some()
-        });
+        cut.sort_unstable();
+        added.sort_unstable();
+        let same = cut == added;
         cut.clear();
-        own
+        added.clear();
+        same
     };
     for line in lines {
         let ends = |l: &str| l.starts_with(">>>>>>> ");
@@ -4601,7 +4601,7 @@ mod tests {
     }
 
     #[test]
-    fn a_resolution_adds_nothing_only_with_its_conflicts_own_lines() {
+    fn a_resolution_keeps_exactly_its_conflicts_lines() {
         let file = |header: &str, hunks: &[&str]| {
             let hunks = hunks.iter().map(|h| format!("\n@@ -1 +1 @@ x\n{h}"));
             format!(
@@ -4617,13 +4617,17 @@ mod tests {
             &["-<<<<<<< a (l)\n+M\n L\n-=======\n-M\n->>>>>>> b (m)"],
         );
         for fine in ["", &both, &moved, &early, &format!("{both}{moved}")] {
-            assert!(adds_nothing(fine), "{fine}");
+            assert!(keeps_both_sides(fine), "{fine}");
         }
         for changed in [
             file("", &[]),
             file("", &["-gone"]),
             file("", &["+new"]),
             file("", &["-old\n-<<<<<<< a (l)\n-=======\n->>>>>>> b (m)"]),
+            file("", &[sides, "->>>>>>> b (m)"]),
+            file("", &["-<<<<<<< a (l)", "-=======\n-M\n->>>>>>> b (m)"]),
+            file("", &[sides, "-L\n->>>>>>> b (m)\n+L"]),
+            file("", &[sides, "->>>>>>> b (m)"]) + &both,
             file("", &[sides, "->>>>>>> b (m)\n+L\n+L"]),
             file("", &[sides, "->>>>>>> b (m)\n+L\r"]),
             file("", &[sides, "->>>>>>> b (m)\n+======="]),
@@ -4634,14 +4638,14 @@ mod tests {
                 "",
                 &["-<<<<<<< a (l)\n >>>>>>> b (m)\n-kept\n->>>>>>> b (m)"],
             ),
-            file("", &[sides, "->>>>>>> b (m)", "-after"]),
+            file("", &[sides, "->>>>>>> b (m)\n+L", "-after"]),
             file(
                 "old mode 100644\nnew mode 100755\n",
-                &[sides, "->>>>>>> b (m)"],
+                &[sides, "->>>>>>> b (m)\n+L"],
             ),
             both.clone() + &file("", &["+new"]),
         ] {
-            assert!(!adds_nothing(&changed), "{changed}");
+            assert!(!keeps_both_sides(&changed), "{changed}");
         }
     }
 

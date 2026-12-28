@@ -2612,7 +2612,7 @@ const NEEDS_YES: &str = "approve --work 1 --head";
 /// (cases base-merge, two-merges, conflict-resolved)
 #[test]
 fn an_approval_holds_while_the_lane_only_merges_the_base() {
-    for resolved in [None, Some("a\nmain\n"), Some("main\na\n"), Some("main\n")] {
+    for resolved in [None, Some("a\nmain\n"), Some("main\na\n")] {
         let mut lane = high();
         assert!(lane.shell(true, &[], &APPROVE).0);
         let approved = lane.head.clone();
@@ -2717,6 +2717,9 @@ fn an_approval_is_carried_by_where_each_line_of_a_resolution_goes() {
     for (resolved, carried) in [
         (format!("main\na1\na2{end}"), true),
         (format!("a1\na2\nmain{end}"), true),
+        (format!("a1\nmain\na2{end}"), true),
+        (format!("main\na1{end}"), false),
+        (format!("a1\na2{end}"), false),
         (format!("main\na1{end}a2\n"), false),
         (format!("main\na1\na2{}", end.replace("k2\n", "")), false),
     ] {
