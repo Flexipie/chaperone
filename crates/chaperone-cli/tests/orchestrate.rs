@@ -3381,6 +3381,204 @@ fn a_prompted_lane_is_late_only_from_when_it_was_quiet_again() {
     assert!(!s.inbox().contains("not woken"), "{}", s.inbox());
 }
 
+const TIMEOUT: &str = "The job has exceeded the maximum execution time of 20m0s";
+
+impl Setup {
+    /// What `gh` says of commit `sha`, which PR o/r#9 left.
+    fn answer(&self, sha: &str, status: &str, jobs: &[(&str, &str, &str)]) {
+        common::program(self.path("gh"), "[ \"$2\" = graphql ] && cat \"$H/checks\"");
+        let run = json!({"databaseId": 5});
+        let jobs = jobs.iter().map(|(name, how, note)| {
+            json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": how,
+                "checkSuite": {"workflowRun": run}, "annotations": {"nodes": [{"message": note}]}})
+        });
+        let jobs: Vec<_> = jobs.collect();
+        let commit = json!({"oid": sha,
+            "checkSuites": {"nodes": [{"status": status, "conclusion": "CANCELLED",
+                "checkRuns": {"totalCount": jobs.len()}, "workflowRun": run}]},
+            "statusCheckRollup": {"contexts": {"totalCount": jobs.len(), "nodes": jobs}}});
+        let pr = json!({"p0": {"pullRequest": {"mergeCommit": commit}}});
+        self.set("checks", &json!({"data": pr}).to_string());
+    }
+
+    /// PR o/r#9 of lane 1, merged as `sha`.
+    fn merged(&self, sha: &str, status: &str, jobs: &[(&str, &str, &str)]) {
+        self.answer(sha, status, jobs);
+        let at = Ledger::open(&self.path("ledger.db"))
+            .unwrap()
+            .now()
+            .unwrap();
+        let p =
+            json!({"pr": "o/r#9", "merge_sha": sha, "head_sha": "b".repeat(40), "merged_at": at});
+        self.records(EventKind::PrMerged, p);
+    }
+}
+
+#[test]
+fn a_red_job_after_a_merge_is_told_once_though_its_lane_is_still_held() {
+    let s = Setup::new(1);
+    s.on();
+    let sha = "a".repeat(40);
+    let jobs = [
+        ("test (linux)", "SUCCESS", ""),
+        ("test (macos)", "FAILURE", ""),
+        ("budgets (macos)", "CANCELLED", TIMEOUT),
+    ];
+    s.merged(&sha, "IN_PROGRESS", &jobs);
+    assert_eq!((s.did().as_str(), s.judge().len()), ("nothing", 0));
+    let checks = std::fs::read_to_string(s.path("checks")).unwrap();
+    s.set("checks", "no answer");
+    assert_eq!((s.did().as_str(), s.judge().len()), ("nothing", 0));
+    s.set("checks", &checks.replace("IN_PROGRESS", "COMPLETED"));
+    assert_eq!(s.did(), "woken");
+    let told = s.lines("prompts").join("\n");
+    let line =
+        "CI is red after the merge of o/r#9 (work 1), at aaaaaaa: test (macos), budgets (macos)";
+    assert!(told.contains(line), "{told}");
+    let id = format!("red:1:{sha}");
+    assert_eq!(s.judge(), [&*id]);
+    s.unset("checks");
+    assert_eq!(s.did(), "nothing", "read once");
+    s.ok(&s.holder(), &["decide", &id, "--why", "filed as o/r#10"]);
+    assert!(s.judge().is_empty());
+    assert_eq!(s.did(), "nothing");
+}
+
+#[test]
+fn a_job_cancelled_before_its_time_was_up_is_not_red_after_a_merge() {
+    let s = Setup::new(1);
+    s.on();
+    let lost = "The job was not acquired by Runner of type hosted even after multiple attempts";
+    let jobs = [
+        ("test (macos)", "CANCELLED", lost),
+        (
+            "budgets (macos)",
+            "CANCELLED",
+            "The operation was canceled.",
+        ),
+    ];
+    s.merged(&"a".repeat(40), "COMPLETED", &jobs);
+    let ci = |s: &Setup| s.ok("queue", &["queue", "run"])["ci"].take();
+    assert_eq!(ci(&s)[0]["why"], "no job is red after the merge");
+    assert!(s.judge().is_empty());
+    assert_eq!(ci(&s), json!([]), "not read again");
+}
+
+#[test]
+fn a_merge_no_workflow_runs_on_is_read_for_ten_minutes() {
+    let s = Setup::new(1);
+    s.on();
+    s.merged(&"a".repeat(40), "COMPLETED", &[]);
+    let checks = std::fs::read_to_string(s.path("checks")).unwrap();
+    s.set("checks", &checks.replace("{\"databaseId\":5}", "null"));
+    let ci = |s: &Setup| s.ok("queue", &["queue", "run"])["ci"].take();
+    assert_eq!(ci(&s)[0]["did"], "waits");
+    s.silent(11);
+    assert_eq!(ci(&s)[0]["did"], "read");
+    assert_eq!(ci(&s), json!([]));
+    assert!(s.judge().is_empty());
+}
+
+#[test]
+fn a_red_job_is_told_after_an_hour_and_a_later_one_by_itself() {
+    let s = Setup::new(1);
+    s.on();
+    let sha = "a".repeat(40);
+    let first = ("budgets (linux)", "FAILURE", "");
+    s.merged(&sha, "WAITING", &[first]);
+    let why = |s: &Setup| s.ok("queue", &["queue", "run"])["ci"][0]["why"].take();
+    assert_eq!(why(&s), "a workflow run is not finished");
+    s.silent(61);
+    assert_eq!(why(&s), "red after the merge: budgets (linux)");
+    assert_eq!(why(&s), "a workflow run is not finished");
+    let red = |s: &Setup| {
+        let mut ids = s.judge();
+        ids.retain(|id| id.starts_with("red:"));
+        ids
+    };
+    let early = format!("red:1:{sha}:0");
+    assert_eq!(red(&s), [&*early]);
+    s.ok(&s.holder(), &["decide", &early, "--why", "o/r#10"]);
+    s.answer(&sha, "COMPLETED", &[first, ("test (macos)", "FAILURE", "")]);
+    assert_eq!(why(&s), "red after the merge: test (macos)");
+    assert_eq!(red(&s), [format!("red:1:{sha}")]);
+    assert_eq!(s.ok("queue", &["queue", "run"])["ci"], json!([]), "over");
+}
+
+#[test]
+fn jobs_github_did_not_give_are_read_again() {
+    let s = Setup::new(1);
+    s.on();
+    s.merged(
+        &"a".repeat(40),
+        "COMPLETED",
+        &[("test (macos)", "FAILURE", "")],
+    );
+    let checks = std::fs::read_to_string(s.path("checks")).unwrap();
+    let mut cut: Value = serde_json::from_str(&checks).unwrap();
+    cut["data"]["p0"]["pullRequest"]["mergeCommit"]["statusCheckRollup"] = Value::Null;
+    s.set("checks", &cut.to_string());
+    let why = |s: &Setup| s.ok("queue", &["queue", "run"])["ci"][0]["why"].take();
+    assert_eq!(why(&s), "its jobs were not read");
+    s.set("checks", &checks);
+    assert_eq!(why(&s), "red after the merge: test (macos)");
+}
+
+fn waits_until_read(part: &str) {
+    let s = Setup::new(1);
+    s.on();
+    let job = ("test (macos)", "CANCELLED", TIMEOUT);
+    s.merged(&"a".repeat(40), "COMPLETED", &[job]);
+    let checks = std::fs::read_to_string(s.path("checks")).unwrap();
+    let mut cut: Value = serde_json::from_str(&checks).unwrap();
+    let commit = &mut cut["data"]["p0"]["pullRequest"]["mergeCommit"];
+    let jobs = &mut commit["statusCheckRollup"]["contexts"]["nodes"];
+    *jobs.pointer_mut(part).unwrap() = Value::Null;
+    s.set("checks", &cut.to_string());
+    let why = |s: &Setup| s.ok("queue", &["queue", "run"])["ci"][0]["why"].take();
+    assert_eq!(why(&s), "some of its jobs were not read");
+    s.set("checks", &checks);
+    assert_eq!(why(&s), "red after the merge: test (macos)");
+}
+
+#[test]
+fn a_cancelled_job_without_its_annotations_is_read_again() {
+    waits_until_read("/0/annotations");
+}
+
+#[test]
+fn a_job_github_left_empty_is_read_again() {
+    waits_until_read("/0");
+}
+
+#[test]
+fn of_two_passes_that_read_a_merge_at_once_one_records_it() {
+    let s = Setup::new(1);
+    s.on();
+    s.merged(&"a".repeat(40), "WAITING", &[]);
+    let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+    let read = || ledger.merged_ci_unread("o/r").unwrap().remove(0);
+    let item = ledger.work_get(1, &ledger.now().unwrap());
+    let item = item.unwrap().unwrap();
+    let who = Actor {
+        agent: Some("queue".into()),
+        session: Some("run".into()),
+    };
+    let red = ["test (macos)".to_string()];
+    for over in [false, true] {
+        let (first, second) = (read(), read());
+        let record = |merge, red: &[String], over| {
+            let done = ledger.merged_ci(&who, &item, merge, (red, over));
+            done.unwrap().is_ok()
+        };
+        assert!(record(&first, if over { &[] } else { &red }, over));
+        assert!(!record(&second, &red, !over), "{over}");
+    }
+    let judged = s.judge();
+    let red = judged.iter().filter(|id| id.starts_with("red:"));
+    assert_eq!(red.count(), 1);
+}
+
 /// (cases shown, merges-high)
 #[test]
 fn a_lane_passed_to_the_owner_is_to_judge_again_once_full_send_is_on() {

@@ -105,13 +105,18 @@ its bench dependency (#56); the other jobs run now.
 | --- | --- |
 | `fmt` | `cargo fmt --all -- --check` |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` |
-| `test` | `cargo nextest run --workspace` on Ubuntu and macOS (`test (linux)`, `test (macos)`). Timeout 10 min on Ubuntu, 20 min on macOS. |
+| `test` | `cargo nextest run --workspace` on Ubuntu (`test (linux)`). Timeout 10 min. |
 | `coverage` | llvm-cov. A missed branch or region in `eval`, ledger `write` or `fold` fails the job. In `write` and `fold` a region that is only a `?` is exempt: most propagate a SQLite error no test reaches without fault injection, and the rest propagate a refusal whose own check is gated. Those gates read `chaperone-core`'s tests alone. On a PR the job also prints, per file, the lines the PR adds under `crates/*/src` that no test reaches (the same missed regions and `?` exemption, counting every crate's tests and code reached through the spawned binary), and a total. That report never fails the job. Code only the crash and concurrency tests reach shows in it (they do not run under instrumentation), and so does `chaperone-fake`'s own code: the agent runner clears the fake's environment, so its profile is never collected. |
 | `doc` | `cargo doc -p chaperone-core --no-deps` with warnings denied. |
 | `deny` | `cargo deny check` (licenses, advisories, bans, sources). |
 | `report` | Report only, never fails on what it finds: the comments the PR adds that the Comments rule names, and the `clippy::unwrap_used` count outside test code against `.github/unwrap-count`, warned when it goes up. Not required. |
-| `budgets` | Release build. Coarse ceilings: `--version` p50 ≤ 100 ms, open-and-exit p50 ≤ 150 ms, 1,000 full-sync commits ≤ 10 s, one-shot RSS ≤ 32 MiB, on Ubuntu and macOS (`budgets (linux)`, `budgets (macos)`). Follower p99 ≤ 50 ms joins when the follower exists. Timeout 20 min. |
+| `budgets` | Release build. Coarse ceilings: `--version` p50 ≤ 100 ms, open-and-exit p50 ≤ 150 ms, 1,000 full-sync commits ≤ 10 s, one-shot RSS ≤ 32 MiB, on Ubuntu (`budgets (linux)`). Follower p99 ≤ 50 ms joins when the follower exists. Timeout 20 min. |
 | `regress` | Linux instruction counts, ≤ +10% against the base branch, on the pipeline hash, `to_ready`, and 100 in-memory appends. |
+
+`test` and `budgets` run on macOS after the merge only, on each commit of `main` (`test (macos)`, 20 min, and
+`budgets (macos)`, in `.github/workflows/macos.yml`, #728). They are not required on a pull request: the full suite
+runs on a Mac of ours before the merge (#727), and the macOS budgets are measured only after it. A job that
+fails on `main` is told to the repo's orchestrator, once per commit. One that never got a machine is not a failure.
 
 Windows is not required. A tag (`v*`) is a separate workflow: the tag matches
 `Cargo.toml`, property tests run 10,000 cases, and the workflow publishes two
