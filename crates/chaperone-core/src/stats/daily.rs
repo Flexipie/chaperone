@@ -67,12 +67,15 @@ impl Ev {
             {
                 Some("waived")
             }
-            "finding.updated" if p.get("label").is_none() => match text("status")? {
-                "waived" => Some("waived"),
-                "answered" => Some("answered"),
-                "disputed" | "refuted" | "verified" => Some("overruled"),
-                _ => None,
-            },
+            // A recheck's ruling is the harness's, whoever ran it.
+            "finding.updated" if p.get("label").is_none() && p["producer"]["kind"] != "harness" => {
+                match text("status")? {
+                    "waived" => Some("waived"),
+                    "answered" => Some("answered"),
+                    "disputed" | "refuted" | "verified" => Some("overruled"),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -103,13 +106,17 @@ impl Ledger {
             lane.steps.values().for_each(|step| spent.add(step));
             let [tokens, ..] = new_cached_total(&spent.json());
             let tokens = tokens.map(|n| n as f64 / lane.merged.len() as f64);
-            for (pr, (head, at, day)) in lane.merged_in(first, end) {
+            let at = lane.merged_at().filter(|at| (first..end).contains(at));
+            let Some(at) = at else {
+                continue;
+            };
+            let hours = lane.row().claim_to_merge_h;
+            for pr in lane.merged.keys() {
                 let mut row = named(&tx, lane)?;
-                let stepped_in = self.stepped_in(lane, pr, head)?;
-                let hours = lane.claim_to_merge_h(*day);
+                let stepped_in = self.stepped_in(lane, pr)?;
                 merged.push(Merged {
                     work: lane.id,
-                    at: at.clone(),
+                    at: at.into(),
                     repo: row["repo"].as_str().unwrap_or(UNKNOWN).into(),
                     hours,
                     tokens,
@@ -155,17 +162,13 @@ impl Ledger {
         ))
     }
 
-    fn stepped_in(
-        &self,
-        lane: &Lane,
-        pr: &str,
-        head: &str,
-    ) -> Result<BTreeSet<&'static str>, LedgerError> {
+    fn stepped_in(&self, lane: &Lane, pr: &str) -> Result<BTreeSet<&'static str>, LedgerError> {
         let Some(merge) = lane.recorded.get(pr) else {
             return Ok(BTreeSet::new());
         };
         let mut did = merge.owner_did.clone();
-        let risk = self.risk(lane.id, head)?;
+        // GitHub's "Update branch" makes a merged head nobody measured: the newest diff's, then.
+        let risk = self.risk(lane.id, "")?;
         let by = merge.by.as_deref();
         // GitHub's own merge names nobody: above the tier it needed the owner's yes.
         let their_yes = risk.tier > risk.orchestrator
@@ -191,6 +194,10 @@ fn period(of: &[&Merged], start: &str, end: &str) -> Value {
     };
     let without = known(&|m| m.without_owner);
     let timed = known(&|m| m.hours.is_some());
+    // Once a lane, as `stats` takes its median.
+    let hours: BTreeMap<i64, f64> = (timed.iter())
+        .filter_map(|m| Some((m.work, m.hours?)))
+        .collect();
     let counted = known(&|m| m.tokens.is_some());
     let tokens: f64 = counted.iter().filter_map(|m| m.tokens).sum();
     let mean = (!counted.is_empty()).then(|| (tokens / counted.len() as f64).round() as i64);
@@ -199,7 +206,7 @@ fn period(of: &[&Merged], start: &str, end: &str) -> Value {
         "end": end,
         "merged": number(json!(of.len()), &of),
         "without_owner": number(json!(without.len()), &without),
-        "start_to_merge_h": number(median(timed.iter().filter_map(|m| m.hours).collect()), &timed),
+        "start_to_merge_h": number(median(hours.into_values().collect()), &timed),
         "new_tokens_per_pr": number(json!(mean), &counted),
     })
 }

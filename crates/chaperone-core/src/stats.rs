@@ -421,18 +421,11 @@ impl Lane {
         Some(self.verified.len()).filter(|n| *n > 0)
     }
 
-    /// The PRs merged from `from` up to `to`, as `report` and `stats --daily` count them.
-    fn merged_in<'a>(
-        &'a self,
-        from: &'a str,
-        to: &'a str,
-    ) -> impl Iterator<Item = (&'a String, &'a (String, String, f64))> {
-        let merged = self.merged.iter();
-        merged.filter(move |(_, m)| (from..to).contains(&m.1.as_str()))
-    }
-
-    fn claim_to_merge_h(&self, merge: f64) -> Option<f64> {
-        self.claimed.as_ref().map(|(_, at)| hours(merge - at))
+    /// When the last of its PRs merged, once all have: the day `report` and `stats --daily`
+    /// count the lane on.
+    fn merged_at(&self) -> Option<&str> {
+        let last = self.merged.values().map(|m| m.1.as_str()).max();
+        last.filter(|_| self.row().merged)
     }
 
     fn planned_size(&self) -> Option<(i64, i64)> {
@@ -453,9 +446,10 @@ impl Lane {
         let with_pr = !self.prs.is_empty();
         let merged = with_pr && self.prs.iter().all(|pr| self.merged.contains_key(pr));
         let last_merge = self.merged.values().map(|m| m.2).reduce(f64::max);
-        let claim_to_merge_h = last_merge
-            .filter(|_| merged)
-            .and_then(|merge| self.claim_to_merge_h(merge));
+        let claim_to_merge_h = match (merged, &self.claimed, last_merge) {
+            (true, Some((_, claimed)), Some(merge)) => Some(hours(merge - claimed)),
+            _ => None,
+        };
         let ready_to_merge_h = self.ready_wait.filter(|_| merged).map(hours);
         let heads: Vec<&str> = self.merged.values().map(|m| m.0.as_str()).collect();
         // Every merged head has a YES as the latest verdict on it. A lane

@@ -167,7 +167,8 @@ impl Ledger {
                 row["send_back_rounds"] = json!(did.send_back_rounds);
                 many.push((Reverse(rounds), row));
             }
-            if lane.merged_in(&day.start, &day.end).next().is_some() {
+            let merged_at = lane.merged_at();
+            if merged_at.is_some_and(|at| (&*day.start..&*day.end).contains(&at)) {
                 let ready = lane.ready.values().copied().reduce(f64::min);
                 let took = |from: Option<f64>, to: Option<f64>| {
                     Some(minutes(from?, to?)).filter(|took| *took >= 0.0)

@@ -3,6 +3,7 @@
 mod common;
 
 use chaperone_core::ledger::Ledger;
+use chaperone_core::stats::Cohort;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -80,6 +81,7 @@ impl Setup {
     }
 
     fn merged(&self, lane: i64, pr: &str, by: &str, at: &str) {
+        self.event(lane, "a", at, "pr.opened", json!({"pr": pr}));
         let p = json!({"pr": pr, "head_sha": HEAD, "merged_at": at});
         self.event(lane, by, at, "pr.merged", p);
     }
@@ -149,6 +151,7 @@ fn whose_merge_it_was_depends_on_the_tier_and_the_repo() {
     let sent = s.lane("o/r", "high", "medium");
     let p = json!({"pr": "p#6", "head_sha": HEAD, "merged_at": s.at(TODAY, "+1 hour"),
         "full_send": {"event": 1, "by": "owner", "at": s.starts[0]}});
+    s.event(sent, "a", &s.starts[0], "pr.opened", json!({"pr": "p#6"}));
     s.event(sent, "queue", &s.at(TODAY, "+1 hour"), "pr.merged", p);
 
     let out = s.daily();
@@ -171,6 +174,7 @@ fn a_pr_says_by_what_the_owner_stepped_in_and_not_what_an_orchestrator_did() {
     let waiver = |reason: Value| json!({"check": "rounds_waiver", "reason": reason});
     let said = json!({"finding_key": "k", "status": "waived", "said": {"words": "yes"}});
     let label = json!({"finding_key": "k", "status": "verified", "label": "wrong"});
+    let recheck = json!({"finding_key": "k", "status": "refuted", "producer": {"kind": "harness"}});
     let back = |by: &str| json!({"type": "sent_back", "by": by, "round": 1});
     let attention = "attention.recorded";
     let acts = [
@@ -202,6 +206,7 @@ fn a_pr_says_by_what_the_owner_stepped_in_and_not_what_an_orchestrator_did() {
             vec!["overruled"],
         ),
         ("owner", "finding.updated", label, vec![]),
+        ("owner", "finding.updated", recheck, vec![]),
         ("owner-ui", "lane.reopened", json!({}), vec!["reopened"]),
         ("queue", "lane.reopened", json!({}), vec![]),
         ("owner", "lane.taken_over", json!({}), vec!["taken_over"]),
@@ -259,7 +264,7 @@ fn tokens_are_new_ones_and_a_pr_with_none_reported_is_in_no_token_number() {
 }
 
 #[test]
-fn a_lane_reopened_for_a_second_pr_keeps_the_first_on_its_day() {
+fn a_lane_with_two_prs_counts_once_both_are_merged_the_same_everywhere() {
     let s = Setup::new();
     let lane = s.lane("o/r", "low", "low");
     let opened = |pr: &str| json!({"pr": pr});
@@ -280,19 +285,36 @@ fn a_lane_reopened_for_a_second_pr_keeps_the_first_on_its_day() {
         opened("p#2"),
     );
 
-    let on = |out: &Value, day: usize| out["total"]["days"][day]["merged"]["lanes"].clone();
-    let reported = || {
+    let counted = || {
+        let daily = s.daily();
         let days = s.ledger.day_reports(&s.starts).unwrap().unwrap();
-        let lanes = |day: usize| days[day]["lanes"].as_array().unwrap().len();
-        [lanes(TODAY - 1), lanes(TODAY)]
+        let cohort = Cohort::MergedSince(s.starts[0].clone());
+        let stats = s.ledger.stats(&cohort, false).unwrap().unwrap()["cohort"].take();
+        let of = |day: usize| {
+            let numbers = &daily["total"]["days"][day + 6];
+            let reported = days[day]["lanes"].as_array().unwrap().len();
+            (numbers["merged"]["value"].as_u64().unwrap(), reported)
+        };
+        let hours = daily["total"]["week"]["now"]["start_to_merge_h"]["value"].clone();
+        assert_eq!(hours, stats["claim_to_merge_h_median"]);
+        (of(TODAY - 1), of(TODAY), stats["merged"].as_u64().unwrap())
     };
-    let out = s.daily();
-    assert_eq!([on(&out, 12), on(&out, 13)], [json!([lane]), json!([])]);
-    assert_eq!(reported(), [1, 0]);
-
+    assert_eq!(counted(), ((0, 0), (0, 0), 0));
     s.merged(lane, "p#2", "queue", &s.at(TODAY, "+1 hour"));
-    let out = s.daily();
-    assert_eq!([on(&out, 12), on(&out, 13)], [json!([lane]), json!([lane])]);
-    assert_eq!(reported(), [1, 1]);
-    assert_eq!(by_pr(&out), [("p#1", vec![]), ("p#2", vec!["reopened"])]);
+    assert_eq!(counted(), ((0, 0), (2, 1), 1));
+    assert_eq!(
+        by_pr(&s.daily()),
+        [("p#1", vec![]), ("p#2", vec!["reopened"])]
+    );
+}
+
+#[test]
+fn a_merged_head_nobody_measured_has_the_tier_of_the_lanes_newest_diff() {
+    let s = Setup::new();
+    let lane = s.lane("o/mine", "high", "none");
+    let at = s.at(TODAY, "+1 hour");
+    let p = json!({"pr": "p#1", "head_sha": "fff9999", "merged_at": at});
+    s.event(lane, "a", &at, "pr.opened", json!({"pr": "p#1"}));
+    s.event(lane, "queue", &at, "pr.merged", p);
+    assert_eq!(s.daily()["prs"][0]["stepped_in"], json!([]));
 }
