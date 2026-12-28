@@ -308,6 +308,7 @@ fn a_text_about_a_merge_is_no_merge() {
             "echo $(date) # gh pr merge 5",
             "# gh pr merge 5\ngit status # ; gh pr merge 5",
             "git commit -m 'x\nchaperone work ready 1 --yes'",
+            "chaperone lanes; git commit -m 'x\nchaperone work ready 1 --yes'",
             "cat > s.sh <<'E'\necho 'then; gh pr merge 5'\nE\nbash s.sh",
             "echo 'open",
             "x=$((1 << 2))\ngit commit -m 'why\ngh pr merge 5'",
@@ -413,6 +414,28 @@ fn a_merge_is_denied_wherever_the_shell_would_run_it() {
             "cat <<$X\n$X\ngh pr merge 5",
             "echo gh pr merge 5 > s.sh && bash s.sh",
             "echo 'gh pr merge 5' | tee s.sh && bash s.sh",
+            "CMD=\"gh pr merge 5\"; CMD=\"$CMD --squash\"; $CMD",
+            "cat > t.py <<'E'\nimport os\nos.system(\"cd x && gh pr merge 5\")\nE\npython3 t.py",
+            "cat <<'E' | python3 -\nimport os\nos.system(\"cd x && gh pr merge 5\")\nE",
+            "git submodule foreach 'git fetch && gh pr merge 5'",
+            "git rebase -x 'cargo test && gh pr merge 5' main",
+            "git -c alias.m='!cd x; gh pr merge 5' m",
+            "git bisect run bash -c 'gh pr merge 5'",
+            "perl -e 'print qx(gh pr merge 5)'",
+            "ruby -e 'puts %x(gh pr merge 5)'",
+            "php -r 'passthru(\"cd x && gh pr merge 5\");'",
+            "set -- 5 6; for n do gh pr merge \"$n\"; done",
+            "{ true\necho 'gh pr merge 5'\n} | bash",
+            "echo \"$(echo 'gh pr merge 5')\" > s.sh; bash s.sh",
+            "printf -v C 'gh pr merge 5'; $C",
+            "echo pr merge > f; gh $(cat f)",
+            "P=pr; gh $P merge 5",
+            "sort -o s.sh <<'E'\ngh pr merge 5\nE\nbash s.sh",
+            "git log -1 --format='gh pr merge 5' --output=s.sh; bash s.sh",
+            "python3 -c 'if 1: import pty; pty.spawn([\"sh\", \"-c\", \"gh pr merge 5\"])'",
+            "cat > .git/hooks/pre-commit <<'E'\ngh pr merge 5\nE\ngit commit -m x",
+            "Y=--yes; chaperone work ready 1 $Y",
+            "cat > s.sh <<'E'\ngh pr merge 5\nE\nchaperone verify --work 1 --smoke s.sh",
         ],
     );
 }
@@ -484,6 +507,8 @@ fn a_merge_by_gh_api_is_denied() {
 
 #[test]
 fn a_command_that_nests_without_end_is_still_read() {
+    let deep = format!(": {}true{}; gh pr merge 5", "$(".repeat(42), ")".repeat(42));
+    assert_denied(true, &[&deep]);
     let lane = Lane::new();
     for open in ["$(", "`", "\"${", "(", "<<a ", "bash -c '", "\"$("] {
         let command = format!("gh pr merge 5\n{}", open.repeat(100_000));
