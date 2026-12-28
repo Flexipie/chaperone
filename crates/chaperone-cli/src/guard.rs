@@ -163,6 +163,10 @@ fn blocks(command: &str, what: What, depth: usize) -> bool {
         if files.is_empty() && !python || harmless_script {
             return false;
         }
+        // What a written script writes in turn, the command around it may run.
+        if depth > 0 {
+            return true;
+        }
         let runs_it = |other: &Cmd| {
             let own = other.name() == "python3"
                 && other.words.get(1).is_some_and(|w| files.contains(w))
@@ -257,13 +261,19 @@ fn places<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a 
 fn hidden(text: &str, command: &str) -> bool {
     let calls: Vec<usize> = places(text, "gh").collect();
     let ends = calls.iter().skip(1).copied().chain([text.len()]);
-    // xargs adds words that stand elsewhere.
-    let added = has(command, "xargs");
     calls.iter().zip(ends).any(|(at, end)| {
         let call = &text[at + 2..end];
-        let mut words = call
-            .split_whitespace()
-            .map(|w| w.trim_end_matches(|c| !in_word(c) && (c == '`' || !FILLED.contains(&c))));
+        let mut words = call.split_whitespace().map(|w| {
+            let ends = |c| !in_word(c) && (c == '`' || !FILLED.contains(&c));
+            if w.starts_with('-') {
+                w
+            } else {
+                w.trim_end_matches(ends)
+            }
+        });
+        // xargs adds words that stand elsewhere.
+        let xargs = text[..*at].rsplit_once("xargs");
+        let added = xargs.is_some_and(|(_, w)| !prints(w.split_whitespace()));
         let mut skip_flags = |takes: &[&str]| loop {
             match words.next()? {
                 w if takes.contains(&w) => {
@@ -309,6 +319,12 @@ fn hidden(text: &str, command: &str) -> bool {
             None => added && merges(command),
         }
     })
+}
+
+/// Whether the program in xargs' words, the first that is no flag or number, only prints.
+fn prints<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    let program = words.find(|w| w.starts_with(|c: char| c.is_ascii_alphabetic()));
+    program.is_some_and(|w| w == "rg" || PRINT.contains(&w))
 }
 
 /// Whether `merge` is a word of it, but for `git merge`.
@@ -544,6 +560,11 @@ impl Cmd {
         }
         if self.name() == "python3" && self.word(1) == "-I" {
             self.words.remove(1);
+        }
+        if self.name() == "xargs" && prints(self.words[1..].iter().map(String::as_str)) {
+            let prints = |w: &String| w == "rg" || PRINT.contains(&&**w);
+            let program = self.words.iter().position(prints).unwrap_or(0);
+            self.words.drain(..program);
         }
         if self.name() == "timeout" && self.word(1).starts_with(|c: char| c.is_ascii_digit()) {
             self.words.drain(..2);
