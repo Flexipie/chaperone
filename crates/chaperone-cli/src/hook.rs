@@ -608,7 +608,6 @@ fn merges(command: &str) -> bool {
         let mut parts = commands(text).into_iter();
         parts.any(|p| p.starts_with(&["gh", "pr", "merge"]))
     };
-    // `X=merge; gh pr $X 5`
     let fill = |mut text: String, (name, value): &(&str, &str)| {
         for used in [
             format!("\"${{{name}}}\""),
@@ -622,7 +621,6 @@ fn merges(command: &str) -> bool {
     };
     let short = Some(command).filter(|c| c.len() <= LONG);
     let sets: Vec<_> = short.into_iter().flat_map(plain_sets).collect();
-    // Set twice, either value counts.
     let first = sets.iter().fold(command.to_owned(), fill);
     let last = sets.iter().rev().fold(command.to_owned(), fill);
     let words: Vec<_> = command.split_whitespace().collect();
