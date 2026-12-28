@@ -7588,6 +7588,41 @@ fn a_granted_recheck_counts_for_the_high_risk_review() {
     assert!(err.to_string().contains("another is the owner's"), "{err}");
     let on = ["queue", "full-send", "on", "1"];
     assert_eq!(lane.run("owner", &on).0, 0);
+    let theirs = |why: String| {
+        assert!(
+            why.contains("the owner decides") && why.contains("finding waive"),
+            "{why}"
+        );
+    };
+    theirs(none_left(&lane.verify()));
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    db.execute_batch(
+        "UPDATE lanes SET repo_slug = 'o/r';
+         INSERT INTO orchestrators (repo, path, max_context, session)
+           VALUES ('o/r', '/', 1000, 'orchestrator')",
+    )
+    .unwrap();
+    let gh = lane.dir.path().join("bin/gh");
+    let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let tip = format!(
+        "case \"$*\" in *defaultBranchRef*|*qualifiedName*) \
+         echo main $(git -C {wt:?} rev-parse refs/remotes/origin/main); exit;; esac\n",
+        wt = lane.wt
+    );
+    common::program(&gh, tip + &was);
+    // `queue resume` would start another session in the lease.
+    let paused = |on: bool| {
+        let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
+        let owner = chaperone_core::ledger::Actor {
+            agent: Some("owner".into()),
+            session: Some("cli".into()),
+        };
+        let done = ledger.orchestrator_pause(&owner, "o/r", on, false);
+        done.unwrap().unwrap();
+    };
+    paused(true);
+    theirs(none_left(&lane.verify()));
+    paused(false);
     let why = none_left(&lane.verify());
     let asks = why.contains("the orchestrator decides")
         && why.contains("--to owner")

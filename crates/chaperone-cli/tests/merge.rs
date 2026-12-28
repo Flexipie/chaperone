@@ -2102,14 +2102,25 @@ fn full_send_turned_off_while_ci_is_read_stops_the_merge() {
     assert_eq!(lane.count("kind = 'full_send.switched'"), 2);
 }
 
-/// (cases waive-high, owner-finding, none-tier, overrule-waiver, not-orchestrator)
+impl Risky {
+    fn orchestrated(&self) {
+        self.sql(
+            "INSERT INTO orchestrators (repo, path, max_context, session)
+             VALUES ('o/r', '/r', 1000, 'orchestrator');
+             UPDATE lanes SET repo_slug = 'o/r'",
+        );
+    }
+}
+
+/// (cases waive-high, owner-finding, none-tier, overrule-waiver, not-orchestrator, impostor, taken-back)
 #[test]
 fn full_send_lets_the_orchestrator_waive_a_risk_at_high_and_the_owner_take_it_back() {
     let lane = Risky::new();
+    lane.orchestrated();
     let found = |key: &str, title: &str| json!({"finding_key": key, "severity": "risk", "title": title, "body": "b"});
     lane.harness(
         json!({"check": "review", "outcome": "ran", "head_sha": lane.head,
-        "complete": true, "findings": [found("a", "slow"), found("b", "owner: drops a table")]}),
+        "complete": true, "findings": [found("a", "slow\nread"), found("b", "owner: drops a table")]}),
     );
     let review = "SELECT max(id) FROM events WHERE payload_json->>'$.check' = 'review'";
     let db = rusqlite::Connection::open(lane.dir.path().join("ledger.db")).unwrap();
@@ -2141,6 +2152,20 @@ fn full_send_lets_the_orchestrator_waive_a_risk_at_high_and_the_owner_take_it_ba
     assert!(lane.run("owner", &ON).0);
     refused("orchestrator", "b", "is an `owner:` one");
     refused("other", "a", "lane 1 is high risk");
+    for session in ["fresh", "lane"] {
+        let args: Vec<_> = waive("a")
+            .into_iter()
+            .map(|a| a.replace("orchestrator", "owner"))
+            .collect();
+        let args: Vec<_> = args
+            .iter()
+            .map(String::as_str)
+            .filter(|a| !["--by", "owner"].contains(a))
+            .collect();
+        let who = [("DAISY_AGENT", "orchestrator"), ("DAISY_SESSION", session)];
+        let (ok, out) = lane.shell(false, &who, &args);
+        assert!(!ok, "{session}: {out}");
+    }
     let args = waive("a");
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let (ok, waived) = lane.run("orchestrator", &args);
@@ -2154,7 +2179,7 @@ fn full_send_lets_the_orchestrator_waive_a_risk_at_high_and_the_owner_take_it_ba
     let mut rows = inbox["items"].as_array().unwrap().iter();
     let row = rows.find(|r| r["group"] == "choice").unwrap();
     let listed = [&row["choice"], &row["why"], &row["state"]];
-    assert_eq!(listed, ["waived the finding: slow", "rare", "chosen"]);
+    assert_eq!(listed, ["waived the finding: slow\nread", "rare", "chosen"]);
     assert_eq!(row["id"].to_string(), id);
     let overrule = ["overrule", &id, "Fix it."];
     for _ in 0..2 {
@@ -2164,14 +2189,15 @@ fn full_send_lets_the_orchestrator_waive_a_risk_at_high_and_the_owner_take_it_ba
              AND payload_json->>'$.reason' = 'Fix it.'";
         assert_eq!(lane.count(back), 1);
     }
+    refused("orchestrator", "a", "it is the owner's now");
     assert!(lane.run("owner", &OFF).0);
-    refused("orchestrator", "a", "lane 1 is high risk");
 }
 
 /// (cases not-opened, none-tier, overrule-waiver)
 #[test]
 fn full_send_opens_the_size_and_no_other_limit() {
     let lane = Risky::new();
+    lane.orchestrated();
     common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean7");
     let waive = |rest: &[&'static str]| {
         let ends = ["--work", "1", "--reason", "r"];
@@ -2195,6 +2221,7 @@ fn full_send_opens_the_size_and_no_other_limit() {
     let back = "payload_json->>'$.check' = 'size_waiver'
          AND payload_json->>'$.reason' = 'overturned'";
     assert_eq!(lane.count(back), 1);
+    lane.refused("orchestrator", &size, "it is the owner's now");
 }
 
 /// What stands in for a compiler: `lib.rs` of the lane does not build once `api2` is in.

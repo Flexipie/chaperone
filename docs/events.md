@@ -276,7 +276,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `evidence_files` | claim | `{path, sha256, bytes, truncated, redactions}` each |
 | `small_change` | claim | `{from, code_lines, note}`: the last commit whose smoke passed, the code lines since, why it still holds |
 | `note` | waivers | The reason, one line |
-| `full_send` | waivers | Only an orchestrator's while it was on: `{event, by, at}`, as on `pr.merged` |
+| `full_send` | waivers | Only an orchestrator's while it was on: `{event, by, at}`, as on `pr.merged`. The `idempotency_key` starts `full_send:waived:`; that of an answer the owner can overrule starts `attention:choice:` |
 | `lines` | `size_waiver` | The raised `code_lines` limit; none on the lane's own reason, which lifts no gate |
 | `rounds` | `rounds_waiver` | The raised `review_rounds` limit |
 | `threads` | `threads_waiver` | How many unresolved threads of people it merged over |

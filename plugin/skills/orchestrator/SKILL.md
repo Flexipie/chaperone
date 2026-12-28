@@ -45,7 +45,7 @@ would go to them, by your own recommendation, and leave nothing of it in their i
 
 Read the code before you let a risk stay: nobody looks after you. Each waiver, and each answer with `--why`, is listed for the owner, who can overrule it.
 Still theirs, pass it on with `decide question:<id>`: all under "Ask first", judged by what it says and not by the reason the lane gave it; a question that asks for
-their yes to a command; an `owner:` finding; `check waive rounds|review|second-review`; a required check; a person's thread.
+their yes to a command; an `owner:` finding; a finding, size or recheck of which they overruled or overturned a waiver; `check waive rounds|review|second-review`; a required check; a person's thread.
 Where the repo's profile has `[risk] orchestrator = "none"`, a finding on a high-risk lane is theirs too, and so is every question or finding about payments, payouts,
 settlement or amounts, whatever files the lane touches. When in doubt it is theirs. Once it is off, the next such decision is theirs again; those you made stand.
 

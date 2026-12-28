@@ -25,6 +25,7 @@ use chaperone_core::checks::{
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;
 use chaperone_core::extra::{self, Reviewer};
+use chaperone_core::full_send::Waived;
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::github;
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
@@ -241,7 +242,11 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             }
             let head = lane_head(&item)?;
             let (actor, by) = (actor.resolve(), by.resolve());
-            let sent = ledger.full_send_lets(&actor, work)?;
+            let what = Waived::Limit(waiver.0);
+            if let Some(why) = ledger.taken_back_refusal(&actor, by, work, what)? {
+                return Err(refuse(why));
+            }
+            let sent = ledger.full_send_lets(&actor, work, what)?;
             let refused = match kind {
                 WaiveKind::Recheck => {
                     let plan = review::plan(lane_pipeline(&item)?).map_err(refuse)?;
@@ -1139,12 +1144,15 @@ fn risks_left(
              after that waits for a decision"
         ));
     }
-    let one_way = left.iter().any(|f| f.title.starts_with("owner:"));
+    let mut owners = left.iter().any(|f| f.title.starts_with("owner:"));
+    for f in &left {
+        owners |= ledger.taken_back(work, Waived::Finding(f.check_event_id, &f.finding_key))?;
+    }
     let risk = ledger.risk(work, head)?;
     let high = risk.tier == Tier::High;
-    let sent = high && !one_way && ledger.waives_high(work, &risk)?;
+    let sent = high && !owners && ledger.waives_high(work, &risk)?;
     // Asked of the owner, so that it is theirs again once full send is off.
-    let (who, to, act) = match one_way || high {
+    let (who, to, act) = match owners || high {
         true if sent => ("orchestrator", "owner", ""),
         true => (
             "owner",
@@ -4276,8 +4284,9 @@ pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outc
         FindingCmd::Waive(w) => {
             let (actor, by) = (w.finding.actor.resolve(), said::by(w.by.as_deref()));
             if let Some(lane) = ledger.finding_lane(w.finding.event, &w.finding.key)? {
-                full_send = ledger.full_send_lets(&actor, lane)?;
                 let finding = (w.finding.event, w.finding.key.as_str());
+                full_send =
+                    ledger.full_send_lets(&actor, lane, Waived::Finding(finding.0, finding.1))?;
                 if let Some(why) = ledger.finding_waive_refusal(&actor, by, lane, finding)? {
                     return Err(refuse(why));
                 }

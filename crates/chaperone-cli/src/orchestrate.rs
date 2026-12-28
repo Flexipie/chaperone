@@ -1618,7 +1618,12 @@ pub fn overrule(
         take_back(ledger, &who, &choice, instead)?;
         let what = format!(
             "What replaces the orchestrator's choice, which the owner overruled: {}",
-            choice.choice
+            // A finding's title is the reviewer's, and may break the line.
+            choice
+                .choice
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
         );
         let (id, answer) = tell_lane(
             ledger,

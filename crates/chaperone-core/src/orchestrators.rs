@@ -74,8 +74,9 @@ pub struct Before {
     pub typed_after: bool,
 }
 
-/// How the key of each event [`Ledger::choices`] lists starts.
-pub(crate) const CHOICE: &str = "attention:choice:";
+/// How the key of each waiver [`Ledger::choices`] lists starts. An answer's starts with
+/// `attention:choice:`, where an older binary reads no other event.
+pub(crate) const WAIVED: &str = "full_send:waived:";
 
 /// What an orchestrator chose for the owner: an answer with its `why`, or a waiver while full send
 /// was on.
@@ -553,8 +554,9 @@ impl Ledger {
                  AND f.finding_key = json_extract(a.payload_json, '$.finding_key')
                LEFT JOIN events o ON o.idempotency_key >= 'overruled:' || a.id || ':'
                  AND o.idempotency_key < 'overruled:' || a.id || ';'
-               WHERE a.idempotency_key >= 'attention:choice:'
-                 AND a.idempotency_key < 'attention:choice;' AND (?1 IS NULL OR a.id = ?1))
+               WHERE (a.idempotency_key >= 'attention:choice:' AND a.idempotency_key < 'attention:choice;'
+                   OR a.idempotency_key >= 'full_send:waived:' AND a.idempotency_key < 'full_send:waived;')
+                 AND (?1 IS NULL OR a.id = ?1))
              WHERE (?2 IS NULL OR repo = ?2 COLLATE NOCASE) AND place <= ?3
              ORDER BY overruled_at IS NOT NULL, id DESC"
         ))?;

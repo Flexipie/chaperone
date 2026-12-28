@@ -1,7 +1,7 @@
 mod common;
 
-use chaperone_core::checks::{FindingMove, Recorded, SIZE_WAIVER};
-use chaperone_core::full_send::FullSend;
+use chaperone_core::checks::{FindingMove, RECHECK_WAIVER, Recorded, SIZE_WAIVER};
+use chaperone_core::full_send::{FullSend, Waived};
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::pipeline::Fact;
 use chaperone_core::said::Said;
@@ -554,11 +554,33 @@ fn the_owners_words_dispute_and_countersign() {
     to("a", "waived").unwrap();
 }
 
+/// Gives the orchestrator lease of lane 1's repo to `session`.
+fn lease(path: &std::path::Path, session: &str) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute("UPDATE lanes SET repo_slug = 'o/r'", [])
+        .unwrap();
+    let sql = "INSERT INTO orchestrators (repo, path, max_context, session)
+         VALUES ('o/r', '/r', 1000, ?1) ON CONFLICT (repo) DO UPDATE SET session = ?1";
+    db.execute(sql, [session]).unwrap();
+}
+
+/// The lease was in no event, which the check of the log would find.
+fn assert_consistent(path: &std::path::Path) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("DELETE FROM orchestrators; UPDATE lanes SET repo_slug = NULL")
+        .unwrap();
+    common::assert_consistent(path);
+}
+
+const SIZE: Waived = Waived::Limit(SIZE_WAIVER.0);
+const RECHECK: Waived = Waived::Limit(RECHECK_WAIVER.0);
+
 /// (case answered-then-waives)
 #[test]
 fn full_send_lets_only_the_orchestrator_waive_after_another_event_on_the_lane() {
     let (_dir, path, ledger) = common::ledger();
     let (lane, check) = review(&ledger, &["blocker:a", "blocker:b"]);
+    lease(&path, "orchestrator");
     let named = |agent: &str| Actor {
         agent: Some(agent.into()),
         session: Some(agent.into()),
@@ -570,7 +592,9 @@ fn full_send_lets_only_the_orchestrator_waive_after_another_event_on_the_lane() 
             status: "waived".into(),
             reason: Some("rare".into()),
             waiver_kind: Some("accepted".into()),
-            full_send: ledger.full_send_lets(&named(agent), lane).unwrap(),
+            full_send: ledger
+                .full_send_lets(&named(agent), lane, Waived::Finding(check, key))
+                .unwrap(),
             ..FindingMove::default()
         };
         ledger.finding_update(&named(agent), &input, false).unwrap()
@@ -598,13 +622,14 @@ fn full_send_lets_only_the_orchestrator_waive_after_another_event_on_the_lane() 
     let listed = ledger.choices(None, 9).unwrap();
     let listed: Vec<_> = listed.iter().map(|c| (c.id, c.why.as_str())).collect();
     assert_eq!(listed, [(waived.event_id, "rare")]);
-    common::assert_consistent(&path);
+    assert_consistent(&path);
 }
 
 #[test]
 fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
     let (_dir, path, ledger) = common::ledger();
     let (lane, check) = review(&ledger, &["blocker:a"]);
+    lease(&path, "orchestrator");
     let named = |agent: &str| Actor {
         agent: Some(agent.into()),
         session: Some(agent.into()),
@@ -614,7 +639,7 @@ fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
         let id = lane.to_string();
         let switched = ledger.full_send_switch(&named("owner"), &id, on, false);
         switched.unwrap().unwrap();
-        ledger.full_send_lets(&orchestrator, lane).unwrap()
+        ledger.full_send_lets(&orchestrator, lane, SIZE).unwrap()
     };
     let size = |on: Option<&FullSend>| {
         let (head, to) = ("abc1234", Some(900));
@@ -637,7 +662,7 @@ fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
         finding.unwrap_err().to_string(),
         size(on.as_ref()).unwrap_err(),
     ] {
-        assert!(why.contains("on or off meanwhile"), "{why}");
+        assert!(why.contains("changed meanwhile"), "{why}");
     }
     let again = switch(true);
     let first = size(again.as_ref()).unwrap().event_id;
@@ -654,7 +679,7 @@ fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
     };
     let unread = ledger.finding_update(&orchestrator, &unread, false);
     let why = unread.unwrap().unwrap_err().to_string();
-    assert!(why.contains("on or off meanwhile"), "{why}");
+    assert!(why.contains("changed meanwhile"), "{why}");
     let newer = ledger.limit_waive(
         &named("owner"),
         lane,
@@ -668,5 +693,147 @@ fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
         !ledger.waiver_stands(&choice).unwrap(),
         "the owner's stands"
     );
-    common::assert_consistent(&path);
+    assert_consistent(&path);
+}
+
+fn orchestrator(session: &str) -> Actor {
+    Actor {
+        agent: Some("orchestrator".into()),
+        session: Some(session.into()),
+    }
+}
+
+fn owner() -> Actor {
+    Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    }
+}
+
+/// (case impostor)
+#[test]
+fn full_send_lets_only_the_lease_holder_that_never_held_the_lane() {
+    let (_dir, path, ledger) = common::ledger();
+    let (lane, check) = review(&ledger, &["blocker:a"]);
+    let on = ledger.full_send_switch(&owner(), "1", true, false);
+    on.unwrap().unwrap();
+    let lets = |session: &str| {
+        [Waived::Finding(check, "a"), SIZE, RECHECK].map(|what| {
+            let on = ledger.full_send_lets(&orchestrator(session), lane, what);
+            on.unwrap().is_some()
+        })
+    };
+    assert_eq!(lets("o"), [false; 3], "no orchestrator is on");
+    lease(&path, "o");
+    assert_eq!(lets("o"), [true; 3]);
+    let named = Actor {
+        session: None,
+        ..orchestrator("")
+    };
+    assert!(ledger.full_send_lets(&named, lane, SIZE).unwrap().is_none());
+    let lanes = actor("1").session.unwrap();
+    for other in ["fresh", &lanes] {
+        assert_eq!(lets(other), [false; 3], "{other}");
+    }
+    let waive = |session: &str| {
+        let input = FindingMove {
+            check_event_id: check,
+            finding_key: "a".into(),
+            status: "waived".into(),
+            reason: Some("rare".into()),
+            waiver_kind: Some("accepted".into()),
+            ..FindingMove::default()
+        };
+        let done = ledger.finding_update(&orchestrator(session), &input, false);
+        done.unwrap().unwrap_err().to_string()
+    };
+    let size = ledger.limit_waive(
+        &orchestrator("fresh"),
+        lane,
+        "abc1234",
+        SIZE_WAIVER,
+        Some(900),
+        "r",
+    );
+    size.unwrap().unwrap();
+    let why = waive("fresh");
+    assert!(why.contains("countersigned"), "{why}");
+    lease(&path, &lanes);
+    assert_eq!(lets(&lanes), [false; 3], "it held the lane");
+    let why = waive(&lanes);
+    assert!(why.contains("a session that never has"), "{why}");
+}
+
+/// (cases taken-back, old-binary)
+#[test]
+fn what_the_owner_took_back_is_theirs_and_an_older_binary_reads_no_waiver_as_a_choice() {
+    let (_dir, path, ledger) = common::ledger();
+    let (lane, check) = review(&ledger, &["blocker:a", "blocker:b"]);
+    lease(&path, "o");
+    let o = orchestrator("o");
+    let on = ledger.full_send_switch(&owner(), "1", true, false);
+    on.unwrap().unwrap();
+    let finding = |key: &'static str| Waived::Finding(check, key);
+    let lets = |what: Waived| ledger.full_send_lets(&o, lane, what).unwrap();
+    let mv = |who: &Actor, to: &str, on: Option<FullSend>| {
+        let input = FindingMove {
+            check_event_id: check,
+            finding_key: "a".into(),
+            status: to.into(),
+            reason: Some("r".into()),
+            waiver_kind: (to == "waived").then(|| "accepted".into()),
+            full_send: on,
+            ..FindingMove::default()
+        };
+        let done = ledger.finding_update(who, &input, false);
+        done.unwrap().map_err(|e| e.to_string())
+    };
+    mv(&o, "waived", lets(finding("a"))).unwrap();
+    let limit = |waiver, to| {
+        let on = lets(Waived::Limit(waiver));
+        let field = if to {
+            ("size_waiver", "lines")
+        } else {
+            (waiver, "")
+        };
+        let done = ledger.limit_waive_under(
+            &o,
+            lane,
+            "abc1234",
+            field,
+            to.then_some(900),
+            "r",
+            on.as_ref(),
+        );
+        done.unwrap().unwrap().event_id
+    };
+    limit(SIZE_WAIVER.0, true);
+    let recheck = limit(RECHECK_WAIVER.0, false);
+    let choices = ledger.choices(None, 9).unwrap();
+    assert_eq!(choices.len(), 3);
+    assert!(choices.iter().all(|c| c.question.is_none()));
+    let old = "idempotency_key >= 'attention:choice:' AND idempotency_key < 'attention:choice;'";
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let sql = format!("SELECT count(*) FROM events WHERE {old}");
+    let read: i64 = db.query_row(&sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(read, 0);
+
+    let stale = lets(finding("a"));
+    mv(&owner(), "verified", None).unwrap();
+    let why = mv(&o, "waived", stale).unwrap_err();
+    assert!(why.contains("changed meanwhile"), "{why}");
+    ledger
+        .size_overturn(&owner(), lane, "abc1234", "cut it")
+        .unwrap()
+        .unwrap();
+    let choice = ledger.choice(recheck).unwrap().unwrap();
+    let over = ledger.orchestrator_overrule(&owner(), &choice, "no more", None, false);
+    over.unwrap().unwrap();
+    for theirs in [finding("a"), SIZE, RECHECK] {
+        assert!(lets(theirs).is_none(), "{theirs:?}");
+        let why = ledger.taken_back_refusal(&o, None, lane, theirs).unwrap();
+        assert!(why.unwrap().contains("the owner's now"), "{theirs:?}");
+    }
+    assert!(lets(finding("b")).is_some(), "only what they took back");
+    assert_consistent(&path);
 }

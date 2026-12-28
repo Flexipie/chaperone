@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::checks::{Recorded, pipeline_of, recorded};
+use crate::full_send::{Waived, settles};
 use crate::ledger::{
     Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists, has_held,
     held_by,
@@ -295,10 +296,11 @@ impl Ledger {
         Ok(recorded(applied, Some(work)))
     }
 
-    /// Whether the orchestrator waives a finding of lane `work` at high risk: full send is on, and
+    /// Whether a high-risk finding of lane `work` goes to its orchestrator, as its questions do, and
     /// not where every merge is the owner's, as nothing there tells which finding is about money.
     pub fn waives_high(&self, work: i64, risk: &Risk) -> Result<bool, LedgerError> {
-        Ok(risk.orchestrator != Tier::None && self.full_send(work)?.is_some())
+        let sql = format!("SELECT 1 WHERE {}", settles("?1"));
+        Ok(risk.orchestrator != Tier::None && exists(self.conn(), &sql, [work])?)
     }
 
     /// Why the actor may not waive a finding of lane `work`: on a high one,
@@ -313,6 +315,10 @@ impl Ledger {
         work: i64,
         (event, key): (i64, &str),
     ) -> Result<Option<String>, LedgerError> {
+        let what = Waived::Finding(event, key);
+        if let Some(why) = self.taken_back_refusal(actor, by, work, what)? {
+            return Ok(Some(why));
+        }
         let cut = exists(
             self.conn(),
             "SELECT 1 FROM findings WHERE check_event_id = ?1 AND finding_key = ?2
@@ -351,7 +357,7 @@ impl Ledger {
                 "finding {event}/{key} is an `owner:` one: only the owner waives it, with --by owner"
             )));
         }
-        if orchestrates(actor, None) && self.waives_high(work, &risk)? {
+        if self.waives_high(work, &risk)? && self.full_send_lets(actor, work, what)?.is_some() {
             return Ok(None);
         }
         let what = "waives its findings, with --by owner";

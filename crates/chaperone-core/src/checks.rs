@@ -11,13 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::full_send::{self, FullSend};
+use crate::full_send::{self, FullSend, Waived};
 use crate::ledger::projection::{UNSETTLED, project};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
     Refusal, canonical_at, exists, has_held, redact_payload,
 };
-use crate::orchestrators::CHOICE;
+use crate::orchestrators::WAIVED;
 use crate::pipeline::{Fact, Pipeline, canonical_string};
 use crate::questions::{ASKED, CLOSED, chat_answer, unanswerable};
 use crate::review;
@@ -730,7 +730,7 @@ impl Ledger {
         )?;
         let canonical =
             canonical_string(&json!({"work": work, "payload": stored, "after": latest}));
-        let of = on.map_or("", |_| CHOICE);
+        let of = on.map_or("", |_| WAIVED);
         let key = format!("{of}check:{:x}", Sha256::digest(canonical));
         self.finish_check(actor, &key, work, payload, on, dry_run)
     }
@@ -1044,8 +1044,9 @@ impl Ledger {
                         id: work,
                     }));
                 }
+                let limit = Waived::Limit(payload.check.as_deref().unwrap_or_default());
                 if on.is_some()
-                    && let Err(refused) = full_send::unchanged(conn, actor, work, on)?
+                    && let Err(refused) = full_send::unchanged(conn, actor, work, limit, on)?
                 {
                     return Ok(Err(refused));
                 }
@@ -1780,7 +1781,7 @@ impl Ledger {
             Some(on) => {
                 payload.rest.insert("full_send".into(), json!(on));
                 let (event, finding) = (input.check_event_id, &input.finding_key);
-                Some(format!("{CHOICE}finding:{event}:{finding}:{}", self.now()?))
+                Some(format!("{WAIVED}finding:{event}:{finding}:{}", self.now()?))
             }
             None => None,
         };
@@ -1804,8 +1805,9 @@ impl Ledger {
                         reference: format!("{}/{}", input.check_event_id, input.finding_key),
                     }));
                 };
+                let finding = Waived::Finding(input.check_event_id, &input.finding_key);
                 if input.status == "waived"
-                    && let Err(refused) = full_send::unchanged(conn, actor, id, sent)?
+                    && let Err(refused) = full_send::unchanged(conn, actor, id, finding, sent)?
                 {
                     return Ok(Err(refused));
                 }
