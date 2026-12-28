@@ -759,7 +759,6 @@ fn text_document<'a>(line: &'a str, before: &str) -> Option<&'a str> {
         ["python3", ..] | ["git", "commit", ..] => true,
         _ => false,
     };
-    // `<<'E' > file`
     let mut files = tail.split('>').skip(1).filter(|f| !f.is_empty());
     let plain_tail = !tail.contains(['|', '<', ')', '`'])
         && files.all(|f| f.split_whitespace().next().is_some_and(text_kind));
