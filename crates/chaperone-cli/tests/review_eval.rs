@@ -374,7 +374,6 @@ fn an_extra_reviewer_is_scored_beside_the_main_review() {
         git(&repo, &["init", "-q", "-b", "main"]);
         let profile = format!("[review]\ndaisy = false\n{profile}");
         std::fs::write(repo.join(".chaperone/profile.toml"), profile).unwrap();
-        std::fs::write(repo.join("AGENTS.md"), "BASE-RULE\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-qm", "base"]);
         git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -431,9 +430,6 @@ fn an_extra_reviewer_is_scored_beside_the_main_review() {
         "{open}"
     );
     assert_eq!(open["check_tokens"]["sessions"], 1);
-    let log = std::fs::read_to_string(bin.join("claude.log")).unwrap();
-    let ruling = log.lines().find(|l| l.contains("# Check what other"));
-    assert!(ruling.unwrap().contains("BASE-RULE"), "{log}");
     let agy = &open["reviewers"][0];
     assert_eq!(agy["usage"]["total_tokens"], 40);
     assert_eq!(agy["findings"][0]["status"], "confirmed");

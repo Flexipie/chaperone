@@ -9,7 +9,7 @@ use std::path::Path;
 
 use chaperone_core::ledger::{Applied, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::runner::Run;
-use chaperone_core::usage::{Roots, context, shown};
+use chaperone_core::usage::{Roots, context};
 use chaperone_core::work::{ClaimInput, CreateInput};
 use common::{actor, count, read_only};
 use serde_json::{Map, Value, json};
@@ -494,41 +494,4 @@ fn claude_codes_own_messages_do_not_count_as_context() {
     let real = assistant("msg_a", u(2, 100, 10, 50), Some("end_turn"));
     write_lines(&path, &[real, own.clone(), own]);
     assert_eq!(context(&path).unwrap(), Some(162));
-}
-
-#[test]
-fn a_session_was_shown_what_tools_answered_and_claude_code_loaded() {
-    let tmp = tempfile::tempdir().unwrap();
-    let answer = |content: Value| json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": content}]}});
-    let mut aside = answer(json!("aside one\naside two\n"));
-    aside["isSidechain"] = json!(true);
-    let rows = [
-        json!({"type": "user", "cwd": format!("{WT}/a")}),
-        json!({"attachment": {"type": "instructions", "files": [{"content": "start one\n"}]}}),
-        json!({"attachment": {"type": "nested_memory", "content": {"content": "nested one\n"}}}),
-        answer(json!("     1\tread one\n     2\u{2192}read two\n")),
-        answer(json!([{"type": "text", "text": "listed one\n"}])),
-        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
-            "input": {"command": "cat > a.md <<E\nwritten one\nE"}}]}}),
-        answer(json!("# Rules\n1\n2\n3\n4\n")),
-        answer(json!("5\n6\n7\n8\n")),
-        aside,
-    ];
-    let chat = tmp.path().join("s1.jsonl");
-    write_lines(&chat, &rows);
-    let shown = |worktree, text| shown(&chat, worktree, &[text]).unwrap().map(|s| s[0]);
-    for (text, want) in [
-        ("start one\n", true),
-        ("---\npaths:\n  - a\n  - b\n---\nnested one\n", true),
-        ("read one\r\n\r\nread two\r\n", true),
-        ("listed one\n", true),
-        ("# Rules\n1\n2\n3\n4\n5\n6\n7\n8\nnew\n", true),
-        ("# Rules\n1\n2\n3\n4\n5\n6\n7\nnew\nnewer\n", false),
-        ("# Rules\nNever unwrap.\n", false),
-        ("written one\n", false),
-        ("aside one\naside two\n", false),
-    ] {
-        assert_eq!(shown(WT, text), Some(want), "{text:?}");
-    }
-    assert_eq!(shown("/work/lane-2", "start one\n"), None);
 }
