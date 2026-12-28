@@ -80,7 +80,8 @@ pub enum SpecCmd {
     },
     /// Record a decision: one line appended to `## decisions` as a new
     /// version, `- [slice N] Q: ... A: ... (agreed: <where>, <date>)`.
-    /// Without --slice or --key it is spec-wide
+    /// Without --slice or --key it is spec-wide. An `A:` in the question is
+    /// written `A\:` in the body, and `spec get` turns it back in `decisions`
     Decide {
         /// The spec id or its parent key (any case)
         spec: String,

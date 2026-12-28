@@ -14,7 +14,7 @@ milestone 1. To build and test, see [CONTRIBUTING.md](CONTRIBUTING.md) "Setup".
 
 `chaperone` with no command opens a terminal UI (#490): the inbox of what needs you, every running lane by repo,
 a lane's page, the queue, what is left on each AI account, and the PRs in GitHub's merge queues, over every machine in `machines.toml`. You answer
-questions, merge, and send and order work there; `?` lists the keys. The desktop board stays removed (#309).
+questions, merge, send and order work, and turn full send on or off there; `?` lists the keys. The desktop board stays removed (#309).
 
 Planning artifacts:
 

@@ -19,6 +19,7 @@ mod hook;
 mod inbox;
 mod issues;
 mod lane;
+mod lane_rules;
 mod lane_settings;
 mod lanes;
 mod machines;
@@ -151,7 +152,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 json!({ "path": path, "schema_version": SCHEMA_VERSION }),
             ))
         }
-        Cmd::Work(cmd) => work::run(&open(&path)?, &path, cmd, meta, cli.format),
+        Cmd::Work(cmd) => work::run(&open(&path)?, &path, cmd, meta),
         Cmd::Queue { machine, cmd } => {
             let timed = matches!(cmd, QueueCmd::Run { .. }) && machine.is_none();
             let run = || {

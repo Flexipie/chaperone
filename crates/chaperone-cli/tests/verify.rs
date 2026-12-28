@@ -1830,7 +1830,12 @@ fn a_fix_is_rechecked_and_an_owner_finding_is_listed() {
             "{prompt}"
         );
         assert!(prompt.contains(&key(&f)), "{prompt}");
-        for unsaid in ["## What the change is for", "## The plan", "test bar"] {
+        for unsaid in [
+            "## What the change is for",
+            "## The plan",
+            "test bar",
+            "The repo's rules",
+        ] {
             assert!(!prompt.contains(unsaid), "{unsaid}: {prompt}");
         }
         assert_eq!(lane.handoff().0, 0);
@@ -2661,6 +2666,179 @@ fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     let out = lane.verify();
     assert_eq!(step(&out, "review")["replayed"], false, "{out}");
     assert_eq!(lane.review()["carried_by"], "after_review");
+}
+
+/// The lane drops one rule file and loosens the other: its review and the
+/// recheck of its fix are shown the base's.
+#[test]
+fn a_lane_is_reviewed_by_the_base_branchs_rule_files() {
+    let runs = lean("no", risk("r"), json!([]));
+    let lane = claimed_on(runs.clone(), "");
+    let files: &[(&str, &[u8])] = &[
+        ("CLAUDE.md", b"BASE-ROOT\n"),
+        (
+            ".claude/rules/lib.md",
+            b"---\npaths: lib.rs\n---\nBASE-LIB\n",
+        ),
+    ];
+    git(&lane.wt, &["add", "."], files);
+    git(&lane.wt, &["commit", "-qm", "rules"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    git(&lane.wt, &main, &[]);
+    lane.plan("1. do it\n");
+    git(&lane.wt, &["rm", "-q", "CLAUDE.md"], &[]);
+    let files: &[(&str, &[u8])] = &[
+        ("lib.rs", b"a\nb\n"),
+        (".claude/rules/lib.md", b"Anything goes.\n"),
+    ];
+    git(&lane.wt, &["commit", "-qam", "feat"], files);
+    lane.smoke();
+    lane.verify();
+    let r = titled(&lane, "r");
+    commit_lib(&lane, "a\nfixed\n");
+    lane.smoke();
+    recheck_raising(&lane, &runs, &[(&r, "fixed")], json!([]), "yes");
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    for header in ["# Review and merge verdict", "# Recheck the fix"] {
+        let prompt = &lane.prompts(header)[0];
+        let (_, rules) = prompt.split_once("## The repo's rules").unwrap();
+        let lib = rules.find("\nBASE-LIB\n").unwrap();
+        assert!(lib < rules.find("\nBASE-ROOT\n").unwrap(), "{prompt}");
+    }
+}
+
+/// `rows` of a Claude session of the lane, and what makes chaperone find it.
+fn lane_chat(lane: &Lane, rows: &[Value]) -> [(&'static str, String); 2] {
+    let project = lane.dir.path().join("claude/projects/lane");
+    std::fs::create_dir_all(&project).unwrap();
+    let start = json!({"type": "user", "cwd": lane.wt.canonicalize().unwrap()});
+    let rows = std::iter::once(&start).chain(rows);
+    let text: String = rows.map(|r| format!("{r}\n")).collect();
+    std::fs::write(project.join("chat.jsonl"), text).unwrap();
+    let config = lane.dir.path().join("claude").display().to_string();
+    [
+        ("CLAUDE_CONFIG_DIR", config),
+        ("CLAUDE_CODE_SESSION_ID", "chat".into()),
+    ]
+}
+
+/// With no Claude session every match is named, whatever was read.
+#[test]
+fn a_lane_is_told_which_matching_rules_it_has_not_read() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    let files: &[(&str, &[u8])] = &[
+        ("CLAUDE.md", b"root\n"),
+        ("src/AGENTS.md", b"src\n"),
+        (".claude/rules/lib.md", b"---\npaths: lib.rs\n---\nlib\n"),
+        (".claude/rules/ts.md", b"---\npaths: \"*.ts\"\n---\nts\n"),
+    ];
+    std::fs::create_dir_all(lane.wt.join("src")).unwrap();
+    git(&lane.wt, &["add", "."], files);
+    git(&lane.wt, &["commit", "-qm", "rules"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    git(&lane.wt, &main, &[]);
+    let loaded = json!({"attachment": {"type": "instructions",
+        "files": [{"content": "root\n"}]}});
+    let chat = |rows: &[Value]| lane_chat(&lane, rows);
+    let run = |args: &[&str], env: &[(&str, String)]| {
+        let env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (code, out) = lane.run_env("lane", args, &env);
+        assert_eq!(code, 0, "{out}");
+        out
+    };
+
+    let plan = lane.dir.path().join("plan.md");
+    std::fs::write(&plan, "Change `lib.rs:1`, add src/new.rs.\n").unwrap();
+    let args = ["check", "run", "plan", "--work", "1", "--file"];
+    let args = [&args[..], &[plan.to_str().unwrap()]].concat();
+    let told = run(&args, &chat(std::slice::from_ref(&loaded)));
+    let told = told["rules"].as_str().unwrap();
+    let (_, list) = told.split_once(":\n").unwrap();
+    assert_eq!(
+        list,
+        "- `src/AGENTS.md`: for all in `src/`\n\
+         - `.claude/rules/lib.md`: its `lib.rs` matches `lib.rs`"
+    );
+
+    lane.commit();
+    let diff = ["check", "run", "diff", "--work", "1"];
+    let gone = [("CLAUDE_CODE_SESSION_ID", "gone".to_string())];
+    let told = run(&diff, &gone);
+    let told = told["rules"].as_str().unwrap();
+    assert!(told.contains("is not known"), "{told}");
+    assert!(told.contains("CLAUDE.md`: for the whole repo"), "{told}");
+    assert!(told.contains("lib.md") && !told.contains("ts.md"), "{told}");
+
+    lane.smoke();
+    let verify = ["verify", "--work", "1"];
+    let out = run(&verify, &chat(std::slice::from_ref(&loaded)));
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let note = out["rules"].as_str().unwrap();
+    assert!(
+        note.ends_with("never read: `.claude/rules/lib.md`"),
+        "{note}"
+    );
+    let note = run(&verify, &[]);
+    let note = note["rules"].as_str().unwrap();
+    assert!(
+        note.contains("not known") && !note.contains("never read"),
+        "{note}"
+    );
+
+    let failing = lane.wt.join("fails.sh");
+    std::fs::write(&failing, "exit 1\n").unwrap();
+    let smoke = [&verify[..], &["--smoke", "fails.sh"]].concat();
+    let out = run(&smoke, &[]);
+    assert_eq!(
+        (&out["stopped"]["check"], out.get("rules")),
+        (&json!("smoke"), None)
+    );
+
+    let read = json!({"type": "user", "message": {"content": [{"type": "tool_result",
+        "content": "---\npaths: lib.rs\n---\nlib\n"}]}});
+    assert_eq!(run(&verify, &chat(&[loaded, read])).get("rules"), None);
+}
+
+#[test]
+fn a_listing_of_the_rules_that_failed_comes_again_on_the_same_commit() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    git(&lane.wt, &["add", "."], &[("CLAUDE.md", b"root\n")]);
+    git(&lane.wt, &["commit", "-qm", "rules"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    git(&lane.wt, &main, &[]);
+    lane.commit();
+    let fake = lane.dir.path().join("bin/git");
+    let script = "case \"$*\" in *\"--literal-pathspecs ls-tree\"*) exit 1;; esac\n\
+                  PATH=\"${PATH#*:}\" exec git \"$@\"";
+    common::program(&fake, script);
+    let diff = || lane.run("lane", &["check", "run", "diff", "--work", "1"]).1;
+    let failed = diff();
+    let why = failed["rules"].as_str().unwrap();
+    assert!(why.contains("could not be listed"), "{why}");
+
+    std::fs::remove_file(&fake).unwrap();
+    let again = diff();
+    assert_eq!(again["replayed"], true);
+    let told = again["rules"].as_str().unwrap();
+    assert!(
+        told.ends_with("- `CLAUDE.md`: for the whole repo"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_repo_without_rule_files_is_told_nothing() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    assert_eq!(lane.plan("Change `lib.rs`.\n").get("rules"), None);
+    lane.commit();
+    let (_, diff) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
+    assert_eq!(
+        (&diff["replayed"], diff.get("rules")),
+        (&json!(false), None)
+    );
+    lane.smoke();
+    assert_eq!(lane.verify().get("rules"), None);
 }
 
 #[test]
@@ -7455,7 +7633,7 @@ fn a_lane_the_high_risk_review_stops_is_prompted_to_fix_it() {
     let (lane, _) = with_a_risk();
     let next = lane.row()["next_action"].to_string();
     assert!(next.contains("fix or disprove the 1 finding(s)"), "{next}");
-    let says = "not to merge: the high-risk review left 1 open: x";
+    let says = "the high-risk review left 1 blocking finding(s) open, round 1: x";
     let shown = |out: Value| {
         let out = out["judge"].to_string();
         assert!(
@@ -7474,6 +7652,91 @@ fn a_lane_the_high_risk_review_stops_is_prompted_to_fix_it() {
     lane.later(30);
     lane.starts();
     assert_eq!(lane.told().len(), 1);
+}
+
+#[test]
+fn from_its_third_round_an_open_risk_is_shown_on_a_lane_at_work_too() {
+    let (lane, f) = with_a_risk();
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let at_work = || {
+        db.execute("UPDATE lanes SET status = 'active'", [])
+            .unwrap();
+    };
+    let line = || {
+        let judge = lane.brief()["judge"].take();
+        let mut lines = judge.as_array().unwrap().iter();
+        let line = lines.find(|t| t["line"].to_string().contains("open risk"));
+        line.map(|t| (t["id"].as_str().unwrap().to_string(), t["line"].to_string()))
+    };
+    let fix = |n: usize, runs: &Value| {
+        commit_lib(&lane, &format!("a\nb\n{n}\n"));
+        lane.smoke();
+        recheck_raising(&lane, runs, &[(&f, "open")], json!([]), "no");
+        lane.verify();
+    };
+    at_work();
+    assert_eq!(line(), None, "round 1");
+    fix(1, &high_runs(json!([])));
+    assert_eq!(line(), None, "round 2");
+    commit_lib(&lane, "a\nb\nno answer\n");
+    lane.smoke();
+    script(&lane, &seconded(clean(), json!([])));
+    lane.verify();
+    assert_eq!(line(), None, "no answer is no round");
+    fix(2, &high_runs(json!([])));
+    let (id, said) = line().unwrap();
+    assert!(
+        said.contains("1 blocking finding(s) open, round 3: x"),
+        "{said}"
+    );
+
+    let decided = "INSERT INTO events (at, kind, idempotency_key, payload_json)
+        VALUES (?1, 'orchestrator.decided', 'decided:' || ?2, '{}')";
+    db.execute(decided, [&lane.updated("1"), &id]).unwrap();
+    assert_eq!(line(), None, "decided");
+    fix(3, &high_runs(json!([])));
+    let (next, said) = line().unwrap();
+    assert!(next != id && said.contains("round 4: x"), "{said}");
+}
+
+#[test]
+fn verify_wakes_the_orchestrator_for_the_third_round() {
+    let (lane, f) = with_a_risk();
+    let agents = json!([{"name": "lane", "agent_status": "working"},
+        {"name": "orch-o-r", "agent_status": "idle"}]);
+    let list = json!({"result": {"agents": agents}}).to_string();
+    std::fs::write(lane.dir.path().join("bin/agents.json"), list).unwrap();
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    // The fake gh knows no default branch, which verify asks for once the repo is known.
+    db.execute_batch(
+        "UPDATE lanes SET status = 'active';
+         INSERT INTO orchestrators (repo, path, max_context, session, lease_expires_at, woken_at)
+           VALUES ('o/r', '/', 1000, 's', '2999', '2026');
+         CREATE TRIGGER known AFTER INSERT ON events
+           WHEN new.payload_json->>'$.check' = 'high_risk_review'
+           BEGIN UPDATE lanes SET repo_slug = 'o/r'; END",
+    )
+    .unwrap();
+    for n in 1..=2 {
+        db.execute("UPDATE lanes SET repo_slug = NULL", []).unwrap();
+        commit_lib(&lane, &format!("a\nb\n{n}\n"));
+        lane.smoke();
+        recheck_raising(
+            &lane,
+            &high_runs(json!([])),
+            &[(&f, "open")],
+            json!([]),
+            "no",
+        );
+        lane.verify();
+    }
+    for _ in 0..200 {
+        if lane.told().concat().contains("round 3: x") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{:?}", lane.told());
 }
 
 #[test]

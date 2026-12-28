@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::checks::{
     CHECKOUT_TIMEOUT, Checkout, claude, commit_files, diff, extra_lenses, extra_reviewers, refuse,
-    skipped,
+    rules, skipped,
 };
 use crate::output::{CliError, Outcome};
 use crate::worktree::{code_globs, review_notes};
@@ -284,6 +284,7 @@ pub(crate) fn facts(
         skipped: skipped(&files, notes.as_ref()),
         max_nits: notes.as_ref().and_then(|n| n.max_nits),
         notes: notes.map(|n| n.text),
+        rules: rules(clone, &files)?,
         diff: diff(dir, &base, head)?,
         base,
         head: head.into(),
@@ -319,7 +320,7 @@ fn review_one(
     let (required, _) = extra_lenses(pipeline, clone, &facts.head, &facts.files)?;
     let mut plan = review::plan(pipeline).map_err(refuse)?;
     let (test_bar, notes) = (facts.test_bar.as_deref(), facts.notes.as_deref());
-    plan.require(pipeline, &required, test_bar, notes);
+    plan.require(pipeline, &required, test_bar, notes, facts.rules.as_deref());
     let io = |e: std::io::Error| CliError::Internal(e.to_string());
     if extra {
         plan.extra = extra_reviewers(None, clone)?;

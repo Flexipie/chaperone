@@ -918,7 +918,7 @@ impl Ledger {
                 Ok((r.get(0)?, repo))
             })?
             .collect::<rusqlite::Result<BTreeMap<String, _>>>()?;
-        self.work_board_each(&self.now()?, None, |b| {
+        self.work_board_each(&self.now()?, |b| {
             let id = b.item.id;
             let lane = running.iter_mut().find(|r| r.work_id == id);
             let Some(lane) = lane.filter(|_| b.ready && b.item.pr_ref.is_some()) else {

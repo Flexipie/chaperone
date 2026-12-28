@@ -473,7 +473,7 @@ pub fn run(
 }
 
 /// Turns full send on or off. `note` is what that does not do.
-fn switch(
+pub fn switch(
     ledger: &Ledger,
     db: &Path,
     actor: &Actor,

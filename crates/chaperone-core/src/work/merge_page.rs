@@ -238,7 +238,7 @@ fn exists(
     passed: Option<&str>,
 ) -> Result<Vec<Point>, LedgerError> {
     let (text, from) = match why::of(ledger, item)? {
-        Why::Known { text, from } => (text, from),
+        Why::Known { text, from, .. } => (text, from),
         Why::Unknown(why) => {
             return Ok(vec![Point::new(Unchecked, format!("not known: {why}"))]);
         }

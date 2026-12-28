@@ -1118,7 +1118,8 @@ fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
     let line = brief["judge"][0]["line"].as_str().unwrap();
     assert!(line.contains("plan so far: spec o/r#1"), "{line}");
     let open = brief["owner"][0].as_str().unwrap();
-    assert!(open.contains("o/r#1  CSV too?"), "{open}");
+    let why = "o/r#1  why the work exists, not known: nobody recorded it";
+    assert!(open.contains(why) && open.contains("  CSV too?"), "{open}");
 
     let approve = ask("--reason=question.one_way", "Start with this plan?");
     let approve: Value = serde_json::from_slice(&approve.stdout).unwrap();
@@ -1898,6 +1899,11 @@ fn a_lane_that_asks_or_is_blocked_wakes_the_session_itself() {
     let told = s.lines("prompts").concat();
     assert!(told.contains(&format!("- question:{id}")), "{told}");
     assert!(!told.contains(&format!("- question:{owners}")), "{told}");
+    let (why, asked) = (
+        told.find("why the work exists, not known"),
+        told.find("Cut it?"),
+    );
+    assert!(why.is_some() && why < asked, "{told}");
 
     s.passes(1, || s.blocked("2"));
     assert_eq!(s.wakes(), 2);
@@ -2107,6 +2113,48 @@ fn an_issue_with_no_spec_is_a_normal_answer() {
         let out = s.command("lane", never).output().unwrap();
         let err: Value = serde_json::from_slice(&out.stderr).unwrap();
         assert_eq!(err["error"]["code"], "not_found", "{never:?}: {err}");
+    }
+}
+
+#[test]
+fn a_decision_is_read_back_as_it_was_given() {
+    let s = Setup::new(0);
+    s.set(
+        "spec.md",
+        "## decisions\n\n- Q: Old one? A: yes (agreed: in chat, 2026-01-02)\n- a note\n\n\
+         ## slice 1: Pick it  (o/r#5)\n",
+    );
+    let file = s.path("spec.md");
+    let create = ["spec", "create", "--parent", "o/r#4", "--file"];
+    s.ok("lane", &[&create[..], &[file.to_str().unwrap()]].concat());
+    let given = [
+        ("Which store? A: Redis B: SQLite", "B"),
+        ("Which store?", "B, not A: Redis A: no"),
+        ("A: Redis or B: SQLite?", "B"),
+        (r"Is it A\: or A: here?", r"A\: it is"),
+    ];
+    for (question, answer) in given {
+        let decide = ["spec", "decide", "o/r#4", "--question", question];
+        s.ok("lane", &[&decide[..], &["--answer", answer]].concat());
+    }
+    for get in ["o/r#4", "--key=o/r#5"] {
+        let decisions = s.ok("lane", &["spec", "get", get])["decisions"].take();
+        let old = json!([
+            {"slice": null, "question": "Old one?", "answer": "yes",
+             "agreed": "in chat, 2026-01-02",
+             "text": "Q: Old one? A: yes (agreed: in chat, 2026-01-02)"},
+            {"slice": null, "question": null, "answer": null, "agreed": null, "text": "a note"},
+        ]);
+        assert_eq!(
+            decisions.as_array().unwrap()[..2],
+            old.as_array().unwrap()[..]
+        );
+        for (i, (question, answer)) in given.iter().enumerate() {
+            let read = &decisions[i + 2];
+            assert_eq!([&read["question"], &read["answer"]], [question, answer]);
+            let text = format!("Q: {question} A: {answer} (agreed: ");
+            assert!(read["text"].as_str().unwrap().starts_with(&text), "{read}");
+        }
     }
 }
 

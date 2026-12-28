@@ -65,7 +65,9 @@ pub enum WorkCmd {
     /// `plugins`, `skills` or `bundled_skills` in `[claude]` of the base branch's
     /// .chaperone/profile.toml, or in `[lane_tools."owner/name"]` (or `"*"`) of plans.toml beside
     /// the ledger. An open session keeps what it started with, so claim before the lane's agent
-    /// starts, with its agent and session
+    /// starts, with its agent and session. Where git tracks that file it is left alone: start the
+    /// session, and resume it, with the claim's `session_flags` and `session_env`. Your own skills
+    /// and plugins then stay on
     Claim {
         id: i64,
         /// Absolute path of the lane's worktree
@@ -299,15 +301,6 @@ pub enum WorkCmd {
     /// One item with its lease state and, as `slice`, its slice of the spec
     /// (null without one)
     Get { id: i64 },
-    /// Every open item with its newest handoff and whether it is ready: the
-    /// owner's override, else status review and a ready handoff. Every item
-    /// is under `other`; specs are not grouped yet
-    #[command(hide = true)]
-    Board {
-        /// Only items in this repo (owner/name, any case)
-        #[arg(long)]
-        repo: Option<String>,
-    },
     /// List items, newest activity first; done and cancelled hidden
     /// unless --all
     List {

@@ -1,6 +1,7 @@
 //! Switches off the user's own tool servers, plugins and skills for a lane's Claude sessions.
 
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -13,16 +14,24 @@ use crate::worktree::{ClaudeTools, claude_tools};
 
 const FILE: &str = ".claude/settings.local.json";
 const OURS: &str = "chaperone-lane-settings.json";
+const SERVERS: &str = "chaperone-lane-mcp.json";
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// The marketplace name Claude Code gives the claude.ai account's plugins.
 const SYNCED: &str = "@synced";
 
-pub fn write(db: &Path, wt: &Path, repo: Option<&str>) -> Result<(), String> {
+/// What the lane's session is started with where git tracks the settings file.
+pub struct Session {
+    pub flags: Vec<String>,
+    pub env: Value,
+    pub note: String,
+}
+
+pub fn write(db: &Path, wt: &Path, repo: Option<&str>) -> Result<Option<Session>, String> {
     settle(db, wt, repo)
         .map_err(|why| format!("{FILE} not written, so the lane loads all your tools: {why}"))
 }
 
-fn settle(db: &Path, wt: &Path, repo: Option<&str>) -> Result<(), String> {
+fn settle(db: &Path, wt: &Path, repo: Option<&str>) -> Result<Option<Session>, String> {
     let deadline = Instant::now() + TIMEOUT;
     let call = |args: &[&str]| match git::git(Path::new("git"), wt, args, deadline, 64 * 1024) {
         Ok((out, _)) => Ok(String::from_utf8_lossy(&out).into_owned()),
@@ -54,13 +63,14 @@ fn settle(db: &Path, wt: &Path, repo: Option<&str>) -> Result<(), String> {
     {
         return Err("it is behind a symlink".into());
     }
-    if !call(&["ls-files", "--", &file.to_string_lossy()])?.is_empty() {
-        return Err("git tracks it".into());
-    }
+    let tracked = !call(&["ls-files", "--", &file.to_string_lossy()])?.is_empty();
     let said = |e: CliError| ErrorBody::from_cli(&e).message;
     let mut keep = claude_tools(Path::new("git"), root, deadline).map_err(|e| said(e.into()))?;
     let (owners, dirs) = lane_claude(db, repo).map_err(said)?;
     keep.add(owners);
+    if tracked {
+        return session(root, git_dir, common, &keep, &dirs).map(Some);
+    }
     let mut settings = object(&file)?;
     let ours = git_dir.join(OURS);
     drop_keys(&mut settings, &object(&ours)?, |now, put| now == put);
@@ -71,7 +81,99 @@ fn settle(db: &Path, wt: &Path, repo: Option<&str>) -> Result<(), String> {
     std::fs::create_dir_all(root.join(".claude")).map_err(failed)?;
     ignore(exclude).map_err(failed)?;
     save(&file, &settings).map_err(failed)?;
-    save(&ours, &lean).map_err(failed)
+    save(&ours, &lean).map_err(failed)?;
+    Ok(None)
+}
+
+/// No `--settings`: a `claude` that moves a used-up chat to a spare account may not with it (#808).
+fn session(
+    root: &Path,
+    git_dir: &Path,
+    common: &Path,
+    keep: &ClaudeTools,
+    dirs: &[PathBuf],
+) -> Result<Session, String> {
+    let (servers, missing) = servers(root, common, keep, dirs)?;
+    let file = git_dir.join(SERVERS);
+    let flag = file.to_str().ok_or("the git dir's path is not UTF-8")?;
+    let text = json!({ "mcpServers": servers }).to_string();
+    // A definition can hold a key.
+    save_as(&file, text.as_bytes(), 0o600).map_err(|e| e.to_string())?;
+    let mut env = json!({ "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1" });
+    if !keep.bundled_skills {
+        env["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"] = json!("1");
+    }
+    let mut note = format!(
+        "git tracks {FILE}: start the session with session_flags and session_env, also when you \
+         resume it, or it loads all your tools"
+    );
+    if !missing.is_empty() {
+        note += &format!("; no definition found for {}", missing.join(", "));
+    }
+    Ok(Session {
+        // `--mcp-config` takes every value up to the next flag.
+        flags: ["--mcp-config", flag, "--strict-mcp-config"]
+            .map(String::from)
+            .into(),
+        env,
+        note,
+    })
+}
+
+/// The servers a lane keeps, as Claude Code would find them, and the kept names it would not.
+fn servers(
+    root: &Path,
+    common: &Path,
+    keep: &ClaudeTools,
+    dirs: &[PathBuf],
+) -> Result<(Map<String, Value>, Vec<String>), String> {
+    let repo = object(&root.join(".mcp.json"))?;
+    // Claude Code does not hold `--mcp-config` to this list.
+    let mut disabled = Vec::new();
+    let settings = dirs.iter().map(|d| d.join("settings.json"));
+    for file in settings.chain([root.join(".claude/settings.json"), root.join(FILE)]) {
+        let names = object(&file)?.remove("disabledMcpjsonServers");
+        disabled.extend(
+            names
+                .as_ref()
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
+    // Claude Code reads one, in CLAUDE_CONFIG_DIR when that is set.
+    let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty());
+    let dir = set.map(PathBuf::from).or_else(dirs::home_dir);
+    let config = dir.map(|d| object(&d.join(".claude.json"))).transpose()?;
+    let config = config.unwrap_or_default();
+    let main = if common.ends_with(".git") {
+        common.parent().unwrap_or(common)
+    } else {
+        common
+    };
+    let main = main.to_string_lossy();
+    let local = config.get("projects").and_then(|p| p.get(&*main));
+    let named = |of: Option<&Value>, name: &str| of?.get(name).cloned();
+    let local = local.and_then(|l| l.get("mcpServers"));
+    let user = config.get("mcpServers");
+
+    let shipped = repo.get("mcpServers").and_then(Value::as_object);
+    let shipped = shipped.into_iter().flatten();
+    let shipped = shipped.map(|(n, s)| (n, (!disabled.iter().any(|d| d == n)).then_some(s)));
+    let kept = keep.mcp_servers.iter().map(|n| (n, None));
+    let (mut found, mut missing) = (Map::new(), Vec::new());
+    for (name, server) in shipped.chain(kept) {
+        if found.contains_key(name) {
+            continue;
+        }
+        let server = named(local, name).or_else(|| server.cloned());
+        if let Some(server) = server.or_else(|| named(user, name)) {
+            found.insert(name.clone(), server);
+        } else if keep.mcp_servers.contains(name) && !missing.contains(name) {
+            missing.push(name.clone());
+        }
+    }
+    Ok((found, missing))
 }
 
 fn lean(root: &Path, keep: &ClaudeTools, dirs: &[PathBuf]) -> Result<Map<String, Value>, String> {
@@ -131,8 +233,14 @@ fn lean(root: &Path, keep: &ClaudeTools, dirs: &[PathBuf]) -> Result<Map<String,
 }
 
 fn save(file: &Path, settings: &Map<String, Value>) -> std::io::Result<()> {
+    save_as(file, &serde_json::to_vec_pretty(settings)?, 0o666)
+}
+
+fn save_as(file: &Path, text: &[u8], mode: u32) -> std::io::Result<()> {
     let new = file.with_extension(std::process::id().to_string());
-    std::fs::write(&new, serde_json::to_vec_pretty(settings)?)?;
+    let mut options = std::fs::OpenOptions::new();
+    let options = options.create(true).write(true).truncate(true).mode(mode);
+    options.open(&new)?.write_all(text)?;
     std::fs::rename(new, file)
 }
 
