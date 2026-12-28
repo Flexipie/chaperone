@@ -15,6 +15,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# The macOS jobs are in macos.yml.
 jobs:
   fmt:
     runs-on: ubuntu-latest
@@ -30,15 +31,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
-    name: test (${{ matrix.label }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, label: linux, minutes: 10 }
-          - { os: macos-latest, label: macos, minutes: 20 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.minutes }}
+    name: test (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
@@ -47,8 +42,7 @@ jobs:
           tool: nextest
       # The tests of the extra reviewers skip themselves without a working bwrap (#766), and
       # Ubuntu 24.04 refuses it user namespaces.
-      - if: runner.os == 'Linux'
-        run: |
+      - run: |
           sudo apt-get install -y bubblewrap
           sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
           echo CHAPERONE_TESTS_NEED_BWRAP=1 >> "$GITHUB_ENV"
@@ -63,21 +57,14 @@ jobs:
   # #[ignore] still runs here in release. One -p per step: with several,
   # cargo skips a package that has no budgets target instead of failing.
   budgets:
-    name: budgets (${{ matrix.label }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, label: linux }
-          - { os: macos-latest, label: macos }
-    runs-on: ${{ matrix.os }}
+    name: budgets (linux)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
       # M1 reads max RSS from GNU time on Linux.
-      - if: runner.os == 'Linux'
-        run: sudo apt-get install -y time
+      - run: sudo apt-get install -y time
       - run: cargo test --release --locked -p chaperone-core --test budgets -- --include-ignored --nocapture
       - run: cargo test --release --locked -p chaperone-cli --test budgets -- --include-ignored --nocapture
 

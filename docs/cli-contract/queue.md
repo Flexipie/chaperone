@@ -26,7 +26,8 @@ owner by default; `on` is the owner's: no lane and no orchestrator without their
 
 `queue run`: write, calls spawn, herdr and gh (starts `check run high-risk-review` in a process of its own for a ready high-risk
 lane, hands off lanes that wait for CI, reruns known flakes, and jobs that never got a machine there and on ready lanes; prompts a
-ready lane whose suite failed on a Mac), and over ssh offers the other machines to run the suites their ready lanes wait for
+ready lane whose suite failed on a Mac; records how CI ended on the commit of a merged PR, which `brief` shows as `red:` when a
+job failed), and over ssh offers the other machines to run the suites their ready lanes wait for
 (`suites` says which it started, and in `errors` which machine did not answer and why). Hidden.
 
 `issues`: read, no cursor, with `source_freshness`; calls gh or daisy-cli.
