@@ -268,7 +268,11 @@ fn a_lane_with_two_prs_counts_once_both_are_merged_the_same_everywhere() {
     let s = Setup::new();
     let lane = s.lane("o/r", "low", "low");
     let opened = |pr: &str| json!({"pr": pr});
-    s.event(lane, "a", &s.starts[0], "pr.opened", opened("p#1"));
+    let spent = |n: i64, at: &str| {
+        let p = json!({"source": "parent", "session_id": "s", "uncached_input": n});
+        s.event(lane, "a", at, "usage.reported", p);
+    };
+    spent(100, &s.starts[0]);
     s.merged(lane, "p#1", "queue", &s.at(TODAY - 1, "+1 hour"));
     s.event(
         lane,
@@ -277,6 +281,8 @@ fn a_lane_with_two_prs_counts_once_both_are_merged_the_same_everywhere() {
         "lane.reopened",
         json!({}),
     );
+    spent(900, &s.at(TODAY - 1, "+2 hours"));
+    assert_eq!(s.daily()["prs"][0]["new_tokens"], 100);
     s.event(
         lane,
         "a",
@@ -302,9 +308,11 @@ fn a_lane_with_two_prs_counts_once_both_are_merged_the_same_everywhere() {
     assert_eq!(counted(), ((0, 0), (0, 0), 0));
     s.merged(lane, "p#2", "queue", &s.at(TODAY, "+1 hour"));
     assert_eq!(counted(), ((0, 0), (2, 1), 1));
+    let out = s.daily();
+    assert_eq!(by_pr(&out), [("p#1", vec![]), ("p#2", vec!["reopened"])]);
     assert_eq!(
-        by_pr(&s.daily()),
-        [("p#1", vec![]), ("p#2", vec!["reopened"])]
+        [&out["prs"][0]["new_tokens"], &out["prs"][1]["new_tokens"]],
+        [100, 900]
     );
 }
 
@@ -317,4 +325,36 @@ fn a_merged_head_nobody_measured_has_the_tier_of_the_lanes_newest_diff() {
     s.event(lane, "a", &at, "pr.opened", json!({"pr": "p#1"}));
     s.event(lane, "queue", &at, "pr.merged", p);
     assert_eq!(s.daily()["prs"][0]["stepped_in"], json!([]));
+}
+
+#[test]
+fn a_pr_closed_and_replaced_does_not_keep_the_merged_one_out() {
+    let s = Setup::new();
+    let lane = s.lane("o/r", "low", "low");
+    s.event(lane, "a", &s.starts[0], "pr.opened", json!({"pr": "p#1"}));
+    s.merged(lane, "p#2", "queue", &s.at(TODAY, "+1 hour"));
+    let days = s.ledger.day_reports(&s.starts).unwrap().unwrap();
+    let cohort = Cohort::Work(vec![lane]);
+    let stats = s.ledger.stats(&cohort, false).unwrap().unwrap();
+    assert_eq!(by_pr(&s.daily()), [("p#2", vec![])]);
+    assert_eq!(days[TODAY]["lanes"].as_array().unwrap().len(), 1);
+    assert_eq!(stats["cohort"]["merged"], 1);
+}
+
+#[test]
+fn each_pr_of_a_lane_has_the_tier_of_its_own_head() {
+    let s = Setup::new();
+    let lane = s.lane("o/r", "high", "medium");
+    s.merged(lane, "p#1", "queue", &s.at(TODAY, "+1 hour"));
+    let diff = json!({"check": "diff", "outcome": "ran", "head_sha": "fff9999",
+        "risk": {"tier": "low", "why": "w", "orchestrator": "medium"}, "producer": {"kind": "harness"}});
+    s.event(lane, "a", &s.at(TODAY, "+2 hours"), "check.finished", diff);
+    let at = s.at(TODAY, "+3 hours");
+    s.event(lane, "a", &at, "pr.opened", json!({"pr": "p#2"}));
+    let p = json!({"pr": "p#2", "head_sha": "fff9999", "merged_at": at});
+    s.event(lane, "queue", &at, "pr.merged", p);
+    assert_eq!(
+        by_pr(&s.daily()),
+        [("p#1", vec!["merged"]), ("p#2", vec![])]
+    );
 }

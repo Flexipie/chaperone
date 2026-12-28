@@ -180,6 +180,10 @@ struct Lane {
     recorded: BTreeMap<String, daily::Recorded>,
     owner_did: BTreeSet<&'static str>,
     overrule: Option<i64>,
+    /// How often the lane was reopened after a merge, and the new tokens of each such round.
+    round: usize,
+    new_tokens: BTreeMap<usize, i64>,
+    diff_heads: Vec<String>,
     /// Per step, its tokens and sessions, each session once.
     steps: BTreeMap<String, Spent>,
     sessions: BTreeSet<(String, String)>,
@@ -421,7 +425,7 @@ impl Lane {
         Some(self.verified.len()).filter(|n| *n > 0)
     }
 
-    /// When the last of its PRs merged, once all have: the day `report` and `stats --daily`
+    /// When its newest merge was, once the PR it holds is merged: the day `report` and `stats --daily`
     /// count the lane on.
     fn merged_at(&self) -> Option<&str> {
         let last = self.merged.values().map(|m| m.1.as_str()).max();
@@ -444,7 +448,9 @@ impl Lane {
 
     fn row(&self) -> Row {
         let with_pr = !self.prs.is_empty();
-        let merged = with_pr && self.prs.iter().all(|pr| self.merged.contains_key(pr));
+        // One it held before and that never merged was closed and replaced.
+        let held = self.held.as_ref();
+        let merged = held.is_some_and(|pr| self.merged.contains_key(pr));
         let last_merge = self.merged.values().map(|m| m.2).reduce(f64::max);
         let claim_to_merge_h = match (merged, &self.claimed, last_merge) {
             (true, Some((_, claimed)), Some(merge)) => Some(hours(merge - claimed)),
@@ -724,7 +730,14 @@ impl Lane {
             self.account = named.map(Into::into);
         }
         match e.kind.as_str() {
+            "lane.reopened" if self.recorded.values().any(|r| r.round == self.round) => {
+                self.round += 1;
+            }
             "usage.reported" => {
+                let [fresh, write, _, output] = e.tokens;
+                for n in [fresh, write, output].into_iter().flatten() {
+                    *self.new_tokens.entry(self.round).or_default() += n;
+                }
                 let step = e.step.as_deref().unwrap_or_default();
                 Spent::file(&mut self.steps, &mut self.sessions, step, e);
                 let account = (e.account.as_deref().or(self.account.as_deref())).unwrap_or(UNKNOWN);
@@ -779,11 +792,16 @@ impl Lane {
                         .insert(pr.to_lowercase(), (head.into(), at.into(), e.day));
                     self.questions_at_merge = Some(self.questions);
                     let owner_did = std::mem::take(&mut self.owner_did);
+                    let same = |h: &&String| same_commit(h, head);
+                    let measured = self.diff_heads.iter().rev().find(same);
+                    let measured = measured.or(self.diff_heads.last()).cloned();
                     let recorded = self.recorded.entry(pr.to_lowercase());
                     recorded.or_insert_with(|| daily::Recorded {
                         by: e.agent.clone(),
                         full_send: p.get("full_send").is_some(),
                         owner_did,
+                        round: self.round,
+                        measured: measured.unwrap_or_else(|| head.into()),
                     });
                 }
             }
@@ -890,6 +908,7 @@ impl Lane {
                     && p.pointer("/producer/kind").and_then(Value::as_str) == Some("harness") =>
             {
                 self.measured = p.get("code_lines").and_then(Value::as_i64);
+                self.diff_heads.extend(text("head_sha").map(String::from));
                 if !self.diffed {
                     self.size_estimate = self.estimate.zip(self.measured);
                 }
@@ -1319,7 +1338,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         .iter()
         .zip(&rows)
         .filter(|(_, r)| r.merged)
-        .filter_map(|(l, r)| r.context_tokens.map(|c| c as f64 / l.prs.len() as f64))
+        .filter_map(|(l, r)| r.context_tokens.map(|c| c as f64 / l.merged.len() as f64))
         .collect();
     let mut missing = Map::new();
     missing.insert("lanes_with_commits_after_handoff".into(), NO_COMMITS.into());

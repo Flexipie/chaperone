@@ -5,10 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 
-use super::{Ev, Lane, MERGED_SINCE, Spent, UNKNOWN, median, report::named};
+use super::{Ev, MERGED_SINCE, UNKNOWN, median, report::named};
 use crate::ledger::{Checked, Ledger, LedgerError, check_schema};
 use crate::risk::Tier;
-use crate::usage::new_cached_total;
 use crate::work::OWNER_UI;
 
 const DAYS: usize = 14;
@@ -20,6 +19,11 @@ pub(super) struct Recorded {
     pub by: Option<String>,
     pub full_send: bool,
     pub owner_did: BTreeSet<&'static str>,
+    /// The lane's round of work it ended.
+    pub round: usize,
+    /// The commit whose diff gives its tier: its head, or when nobody measured that (GitHub's
+    /// "Update branch"), the newest one measured by then.
+    pub measured: String,
 }
 
 struct Merged {
@@ -101,18 +105,17 @@ impl Ledger {
 
         let (mut merged, mut prs) = (Vec::new(), Vec::new());
         for lane in &self.load(MERGED_SINCE, &first)? {
-            let mut spent = Spent::default();
-            lane.steps.values().for_each(|step| spent.add(step));
-            let [tokens, ..] = new_cached_total(&spent.json());
-            let tokens = tokens.map(|n| n as f64 / lane.merged.len() as f64);
             let at = lane.merged_at().filter(|at| (first..end).contains(at));
             let Some(at) = at else {
                 continue;
             };
             let hours = lane.row().claim_to_merge_h;
-            for pr in lane.merged.keys() {
+            for (pr, merge) in &lane.recorded {
+                let same_round = lane.recorded.values().filter(|r| r.round == merge.round);
+                let spent = lane.new_tokens.get(&merge.round);
+                let tokens = spent.map(|n| *n as f64 / same_round.count() as f64);
                 let mut row = named(&tx, lane)?;
-                let stepped_in = self.stepped_in(lane, pr)?;
+                let stepped_in = self.stepped_in(lane.id, merge)?;
                 merged.push(Merged {
                     work: lane.id,
                     at: at.into(),
@@ -161,13 +164,13 @@ impl Ledger {
         ))
     }
 
-    fn stepped_in(&self, lane: &Lane, pr: &str) -> Result<BTreeSet<&'static str>, LedgerError> {
-        let Some(merge) = lane.recorded.get(pr) else {
-            return Ok(BTreeSet::new());
-        };
+    fn stepped_in(
+        &self,
+        work: i64,
+        merge: &Recorded,
+    ) -> Result<BTreeSet<&'static str>, LedgerError> {
         let mut did = merge.owner_did.clone();
-        // GitHub's "Update branch" makes a merged head nobody measured: the newest diff's, then.
-        let risk = self.risk(lane.id, "")?;
+        let risk = self.risk(work, &merge.measured)?;
         let by = merge.by.as_deref();
         // GitHub's own merge names nobody: above the tier it needed the owner's yes.
         let their_yes = risk.tier > risk.orchestrator
