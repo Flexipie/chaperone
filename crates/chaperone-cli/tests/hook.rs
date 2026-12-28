@@ -322,6 +322,8 @@ fn a_message_or_body_about_a_merge_passes() {
     assert_denied(
         false,
         &[
+            "cat <<'E' > \"$G/plan.md\"\ngh pr merge 5\nE\nchaperone check run plan",
+            "cat <<'E' >> notes.txt\ngh pr merge 5\nE",
             "git add . && git commit -m 'why\ngh pr merge 5\nmore'",
             "git commit -m \"why; gh pr merge 5\" && git status",
             "git commit -m \"$(cat <<'E'\nit's `gh pr merge` (gh pr merge)\nE\n)\"",
@@ -350,6 +352,9 @@ fn a_text_that_may_be_run_is_no_exception() {
             "python3 - <<'E'\nopen('a.sh','w').write('''\ngh pr merge 5\n''')\nE\nbash a.sh",
             "bash -c \"$(cat <<'E'\ngh pr merge 5\nE\n)\"",
             "cat <<'E' > s.sh\ngh pr merge 5\nE\nchaperone verify --work 1 --smoke s.sh",
+            "cat <<'E' > s.sh\ngh pr merge 5\nE\ntrue",
+            "cat <<'E' > script\ngh pr merge 5\nE",
+            "cat <<'E' > a.md > s.sh\ngh pr merge 5\nE",
             "cat > s.txt <<'E'\ngh pr merge 5\nE\nchaperone verify --work 1 --smoke=s.txt",
             "python3 - <<'E' > s.sh\nprint(\"\"\"\ngh pr merge 5\"\"\")\nE\nchaperone check record --run s.sh",
             "git commit -m \"$(gh pr merge 5)\"",

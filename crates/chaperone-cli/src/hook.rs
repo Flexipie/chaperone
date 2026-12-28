@@ -749,16 +749,20 @@ fn text_document<'a>(line: &'a str, before: &str) -> Option<&'a str> {
     let mut separated = before[..before.len() - line.len() + opener.len()]
         .rsplit(['&', '|', ';', '\n', '(', ')', '`']);
     let words: Vec<_> = separated.next()?.split_whitespace().collect();
+    let text_kind = |file: &str| {
+        let kind = file.trim_matches(['\'', '"']).rsplit('.').next();
+        matches!(kind, Some("md" | "json" | "py" | "txt" | "rs" | "toml"))
+    };
     let gets_text = match words[..] {
         ["cat"] => !opener.contains('(') || separated.next().is_some_and(takes_message),
-        ["cat", .., file] => {
-            let kind = file.trim_matches(['\'', '"']).rsplit('.').next();
-            matches!(kind, Some("md" | "json" | "py" | "txt" | "rs" | "toml"))
-        }
+        ["cat", .., file] => text_kind(file),
         ["python3", ..] | ["git", "commit", ..] => true,
         _ => false,
     };
-    let plain_tail = !tail.contains(['|', '<', '>', '\'', '"', ')', '`']);
+    // `<<'E' > file`
+    let mut files = tail.split('>').skip(1).filter(|f| !f.is_empty());
+    let plain_tail = !tail.contains(['|', '<', ')', '`'])
+        && files.all(|f| f.split_whitespace().next().is_some_and(text_kind));
     (gets_text && plain_tail).then_some(end)
 }
 
