@@ -623,13 +623,9 @@ fn merges(command: &str) -> bool {
     let sets: Vec<_> = short.into_iter().flat_map(plain_sets).collect();
     let first = sets.iter().fold(command.to_owned(), fill);
     let last = sets.iter().rev().fold(command.to_owned(), fill);
-    let words: Vec<_> = command.split_whitespace().collect();
-    let script = words
-        .windows(2)
-        .any(|w| SHELLS.contains(&w[0]) && w[1].starts_with('-') && w[1].ends_with('c'));
     [command, &first, &last]
         .iter()
-        .any(|c| merge(c) || script && merge(&c.replace(['\'', '"'], "\n")))
+        .any(|c| merge(c) || scripts(c).any(merge))
         || commands(command).iter().any(|p| api_merges(p, command))
 }
 
@@ -643,6 +639,19 @@ fn plain_sets(command: &str) -> impl Iterator<Item = (&str, &str)> {
     sets.map(|(name, value)| (name, value.trim_matches(['\'', '"'])))
         .filter(|(name, value)| !name.is_empty() && !value.is_empty())
         .filter(|(_, value)| value.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// What a shell gets in quotes after its `-c`.
+fn scripts(command: &str) -> impl Iterator<Item = &str> {
+    let quotes = command.match_indices(['\'', '"']);
+    quotes.filter_map(|(at, quote)| {
+        let mut words = command[..at].split_whitespace().rev();
+        let flag = words.next()?;
+        let mut part = words.take_while(|w| !w.ends_with([';', '&', '|']));
+        let runs =
+            flag.starts_with('-') && flag.ends_with('c') && part.any(|w| SHELLS.contains(&w));
+        runs.then(|| command[at + 1..].split(quote).next())?
+    })
 }
 
 /// `gh api` with a PUT to a pull's merge path, or with a merge mutation.
@@ -681,10 +690,12 @@ fn without_texts(command: &str) -> String {
             // Only imported, it starts nothing.
             || text.lines().any(|l| l.contains("subprocess") && l.trim() != "import subprocess")
     };
-    let runs = ["eval", "source", "xargs", "ssh", "chmod"];
+    let runs = [
+        "eval", "source", "xargs", "ssh", "chmod", "--smoke", "--run",
+    ];
     let mut words = rest
         .split([
-            ' ', '\t', '\n', ';', '&', '|', '(', ')', '`', '\'', '"', '<',
+            ' ', '=', '\t', '\n', ';', '&', '|', '(', ')', '`', '\'', '"', '<',
         ])
         .peekable();
     let runs_text = std::iter::from_fn(|| words.next().map(|w| (w, words.peek().copied()))).any(
@@ -747,7 +758,7 @@ fn text_document<'a>(line: &'a str, before: &str) -> Option<&'a str> {
         ["python3", ..] | ["git", "commit", ..] => true,
         _ => false,
     };
-    let plain_tail = !tail.contains(['|', '<', '\'', '"', ')', '`']);
+    let plain_tail = !tail.contains(['|', '<', '>', '\'', '"', ')', '`']);
     (gets_text && plain_tail).then_some(end)
 }
 

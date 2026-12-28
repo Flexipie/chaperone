@@ -349,6 +349,9 @@ fn a_text_that_may_be_run_is_no_exception() {
             "python3 - <<'E'\nimport subprocess\nsubprocess.run('cd x; gh pr merge 5', shell=True)\nE",
             "python3 - <<'E'\nopen('a.sh','w').write('''\ngh pr merge 5\n''')\nE\nbash a.sh",
             "bash -c \"$(cat <<'E'\ngh pr merge 5\nE\n)\"",
+            "cat <<'E' > s.sh\ngh pr merge 5\nE\nchaperone verify --work 1 --smoke s.sh",
+            "cat > s.txt <<'E'\ngh pr merge 5\nE\nchaperone verify --work 1 --smoke=s.txt",
+            "python3 - <<'E' > s.sh\nprint(\"\"\"\ngh pr merge 5\"\"\")\nE\nchaperone check record --run s.sh",
             "git commit -m \"$(gh pr merge 5)\"",
             "git commit -m \"`gh pr merge 5`\"",
             "git commit -m 'x\ngh pr merge 5' && eval \"$(git log -1 --format=%B)\"",
@@ -384,6 +387,8 @@ fn a_merge_in_a_plain_form_is_denied() {
         true,
         &[
             "bash -c 'gh pr merge 5'",
+            "bash -euo pipefail -c 'cd x\ngh pr merge 5'",
+            "X=merge; bash -c \"gh pr $X 5\"",
             "bash -lc \"cd x; gh pr merge 5\"",
             "X=merge; gh pr $X 5",
             "export G=gh && \"$G\" pr merge 5",
@@ -402,6 +407,8 @@ fn a_merge_in_a_plain_form_is_denied() {
             "gh api repos/o/r/pulls/5/comments -f body='a merge'",
             "gh api graphql -f query='mutation { resolveReviewThread(input: {}) { clientMutationId } }'",
             "bash -c 'gh pr view 5' && git merge main",
+            "bash -lc 'cargo test -q'; grep -rn 'gh pr merge' docs",
+            "bash -c 'grep -rn \"gh pr merge\" docs'",
         ],
     );
 }
