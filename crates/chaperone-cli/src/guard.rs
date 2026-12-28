@@ -12,6 +12,23 @@ const TAME: &[&str] = &[
     "", ":", "true", "cd", "ls", "mkdir", "rm", "date", "test", "[", "}", "fi", "done",
 ];
 const GH: &[&str] = &["pr", "issue", "run", "search"];
+/// `gh pr` subcommands that merge nothing.
+const PR: &[&str] = &[
+    "checkout",
+    "checks",
+    "close",
+    "comment",
+    "create",
+    "diff",
+    "edit",
+    "list",
+    "ready",
+    "reopen",
+    "review",
+    "status",
+    "update-branch",
+    "view",
+];
 const LEDGER: &[&str] = &[
     "decide",
     "work",
@@ -96,7 +113,16 @@ impl What {
     fn named(self, text: &str, command: &str) -> bool {
         let text = &joined(text);
         match self {
-            Self::Merge => pr_merge(text) || api_merge(text) || hidden(text, command),
+            Self::Merge => {
+                let split = command.split("IFS=").nth(1).and_then(|v| {
+                    let by = v.trim_start_matches(['\'', '"']).chars().next()?;
+                    by.is_ascii_punctuation().then(|| text.replace(by, " "))
+                });
+                pr_merge(text)
+                    || split.is_some_and(|t| pr_merge(&t))
+                    || api_merge(text)
+                    || hidden(text, command)
+            }
             Self::Ready => {
                 let words: Vec<_> = text.split_whitespace().collect();
                 words.windows(2).any(|w| w == ["work", "ready"]) && text.contains("--yes")
@@ -164,13 +190,17 @@ fn joined(text: &str) -> String {
             Some('x') => ("$", digits(1, 2, 16)),
             Some('u') => ("$", digits(1, 4, 16)),
             Some('U') => ("$", digits(1, 8, 16)),
-            Some('0'..='7') if digits(0, 3, 8) == 3 => ("$", 3),
+            Some('0'..='7') => ("$", digits(0, 3, 8)),
             _ => ("", 0),
         };
         all.push_str(put);
         all.push_str(&part[skip..]);
     }
     all
+}
+
+fn has(text: &str, word: &str) -> bool {
+    places(text, word).next().is_some()
 }
 
 /// `pr` and then `merge`, but for flags, whatever stands between them: also `{gh,pr,merge}`.
@@ -205,8 +235,8 @@ fn api_merge(text: &str) -> bool {
         "PullRequestAutoMerge",
         "enqueuePullRequest",
     ];
-    places(text, "api").next().is_some() && text.split_whitespace().any(path)
-        || places(text, "gh").next().is_some() && mutations.iter().any(|m| text.contains(m))
+    has(text, "api") && text.split_whitespace().any(path)
+        || has(text, "gh") && mutations.iter().any(|m| text.contains(m))
 }
 
 fn in_word(c: char) -> bool {
@@ -227,21 +257,30 @@ fn places<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a 
 fn hidden(text: &str, command: &str) -> bool {
     let calls: Vec<usize> = places(text, "gh").collect();
     let ends = calls.iter().skip(1).copied().chain([text.len()]);
+    // xargs adds words that stand elsewhere.
+    let added = has(command, "xargs");
     calls.iter().zip(ends).any(|(at, end)| {
         let call = &text[at + 2..end];
         let mut words = call
             .split_whitespace()
-            .map(|w| w.trim_end_matches([';', ')', '&', '|']));
+            .map(|w| w.trim_end_matches(|c| !in_word(c) && (c == '`' || !FILLED.contains(&c))));
         let mut skip_flags = |takes: &[&str]| loop {
             match words.next()? {
-                w if takes.contains(&w) => drop(words.next()),
+                w if takes.contains(&w) => {
+                    if words.next().is_some_and(|v| v.ends_with(':')) {
+                        words.next();
+                    }
+                }
                 w if w.starts_with('-') => {}
                 w => return Some(w),
             }
         };
         let repo = ["-R", "--repo"];
         match skip_flags(&repo) {
-            Some("pr") => skip_flags(&repo).is_some_and(|w| unknown(w, command)),
+            Some("pr") => match skip_flags(&repo) {
+                Some(w) => !PR.contains(&w) && (merges(command) || unknown(w, command)),
+                None => merges(command),
+            },
             Some("api") => {
                 let takes = [
                     "-X",
@@ -261,10 +300,13 @@ fn hidden(text: &str, command: &str) -> bool {
                     "--hostname",
                     "-p",
                 ];
-                skip_flags(&takes).is_some_and(|path| hidden_api(path, call, command))
+                match skip_flags(&takes) {
+                    Some(path) => hidden_api(path, call, command),
+                    None => added,
+                }
             }
             Some(w) => w.contains(FILLED) && merges(command),
-            None => false,
+            None => added && merges(command),
         }
     })
 }
@@ -275,11 +317,12 @@ fn merges(text: &str) -> bool {
 }
 
 fn hidden_api(path: &str, call: &str, command: &str) -> bool {
-    if path != "graphql" {
-        let last = path.rsplit('/').next().unwrap_or(path);
-        let put = call
-            .split_whitespace()
-            .any(|w| w.to_lowercase().ends_with("put"));
+    let mut words = call.split_whitespace();
+    if !words.clone().any(|w| w == "graphql") {
+        let last = |path: &str| unknown(path.rsplit('/').next().unwrap_or(path), command);
+        let put = words
+            .clone()
+            .any(|w| w.to_lowercase().ends_with("put") && !w.contains('/'));
         let writes = [
             " -X",
             " -f",
@@ -292,7 +335,8 @@ fn hidden_api(path: &str, call: &str, command: &str) -> bool {
         let posts = path.split('/').count() <= 4
             && !call.contains("PATCH")
             && writes.iter().any(|w| call.contains(w));
-        return (put || posts) && unknown(last, command);
+        let paths = |w: &str| (w.contains('/') || w.starts_with('$')) && !w.contains('=');
+        return posts && last(path) || put && words.any(|w| paths(w) && last(w));
     }
     let shown = call.contains("<<");
     let Some((_, query)) = call.split_once("query=") else {
