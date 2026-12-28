@@ -19,9 +19,11 @@ One closed and replaced is not waited for.
 - Each of those is `{start, end, merged, without_owner, start_to_merge_h, new_tokens_per_pr}`, each number
   `{value, lanes}`: `lanes` are the work ids it is made of. `value` is null when it is known of none.
 - `prs`: each of those PRs, with its lane, the `merged_at` it is counted on, `start_to_merge_h`, `new_tokens` (what the
-  lane spent after a reopening goes to the PR after it) and `stepped_in`: any of `answered`, `approved`, `waived`, `overruled`, `sent_back`, `taken_over`,
-  `reopened`, `cancelled` and `merged`, empty when the owner did none of them since the lane's merge before. `merged`: they
-  merged it themselves, or it was above the orchestrator's tier (as is one of a lane with no measured diff) and no orchestrator is
-  known to have. Never where its diff says the profile leaves every merge to the owner.
+  lane spent after a reopening goes to the PR after it) and `stepped_in`: any of `answered`, `approved`, `waived`,
+  `overruled`, `sent_back`, `taken_over`, `reopened`, `cancelled` and `merged`, empty when the owner did none of them since
+  the lane's merge before. `merged`: they merged it themselves, or it was above the orchestrator's tier (as is one of a
+  lane with no measured diff) and no orchestrator is known to have. Never where its diff says the profile leaves every
+  merge to the owner.
+- The tokens of a lane's last turn before it was done can count for the PR after its reopening.
 
 `plans`: read, unpaged, lines without `--json`; calls each AI tool, keeps the last readings beside the ledger.
