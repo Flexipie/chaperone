@@ -448,7 +448,6 @@ impl Lane {
 
     fn row(&self) -> Row {
         let with_pr = !self.prs.is_empty();
-        // One it held before and that never merged was closed and replaced.
         let held = self.held.as_ref();
         let merged = held.is_some_and(|pr| self.merged.contains_key(pr));
         let last_merge = self.merged.values().map(|m| m.2).reduce(f64::max);
