@@ -67,7 +67,6 @@ impl Ev {
             {
                 Some("waived")
             }
-            // A recheck's ruling is the harness's, whoever ran it.
             "finding.updated" if p.get("label").is_none() && p["producer"]["kind"] != "harness" => {
                 match text("status")? {
                     "waived" => Some("waived"),
