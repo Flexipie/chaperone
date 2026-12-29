@@ -3,7 +3,7 @@ Record a decision in place of an earlier one, for the same repo or repos. The ow
 Usage: chaperone decision replace [OPTIONS] --why <WHY> <ID> <WHAT>
 
 Arguments:
-  <ID>    The earlier one's id, as `decision list` shows it
+  <ID>    The earlier one's id, as `decision list` shows it: `<machine>:<id>` for one of another machine, which keeps the new one too
   <WHAT>  What holds now: one line, at most 200 characters
 
 Options:

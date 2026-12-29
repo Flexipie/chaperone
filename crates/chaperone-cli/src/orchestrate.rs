@@ -535,8 +535,7 @@ pub fn brief(
     let agents = agent_rows().ok();
     let mut brief = read(ledger, &resolve_repo(repo)?, &others, agents.as_deref())?;
     brief.same_files = same_files(ledger, db, &brief.repo)?;
-    let decided = ledger.owner_decisions(Some(&brief.repo), false)?;
-    brief.owner_decided = decided.iter().map(decision::line).collect();
+    brief.owner_decided = decision::lines(ledger, machines, &brief.repo)?;
     let choices = ledger.choices(Some(&brief.repo), usize::MAX >> 1)?;
     let choices = choices.iter().map(|c| Ok(line(&choice_row(c)?, "")));
     brief.choices = choices.collect::<Result<_, CliError>>()?;
