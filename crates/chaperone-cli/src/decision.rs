@@ -144,10 +144,13 @@ fn every(
     let own = ledger.owner_decisions(repo, over)?;
     let mut rows = own.iter().map(value).collect::<Result<Vec<_>, _>>()?;
     let read = machines.add(&mut rows, asked);
-    let stands = |d: &Value| d["replaced_by"].is_null() && d["withdrawn_at"].is_null();
     rows.retain(|d| holds_for(d, repo) && (over || stands(d)));
     rows.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
     Ok((rows, read))
+}
+
+fn stands(d: &Value) -> bool {
+    d["replaced_by"].is_null() && d["withdrawn_at"].is_null()
 }
 
 /// None: for any.
@@ -186,10 +189,16 @@ pub fn ended(
         _ => None,
     };
     let text = |v: &Value| v.as_str().map(String::from);
-    let rows = rows.iter().filter(|d| holds_for(d, repo.as_deref()));
-    Ok(rows
-        .filter_map(|d| Some((text(&d["ended_at"])?, text(&d["ended_on"]))))
-        .collect())
+    let over = |d: &&Value| !stands(d) && holds_for(d, repo.as_deref());
+    let when = |d: &Value| match text(&d["ended_at"]) {
+        Some(at) => Ok((at, text(&d["ended_on"]))),
+        None => Err(refuse(format!(
+            "{0}: its chaperone is too old to say when a decision ended, and nothing was stored: \
+             update chaperone on {0}",
+            d["machine"].as_str().unwrap_or_default()
+        ))),
+    };
+    rows.iter().filter(over).map(when).collect()
 }
 
 /// First how each other machine was read, then a line for each decision.

@@ -2054,3 +2054,22 @@ fn a_decision_here_is_not_replaced_where_the_other_machine_would_miss_it() {
     assert_eq!(s.decided("laptop", &["--live"]).0.len(), 1);
     assert_eq!(s.decided("server", &[]).0.len(), 1);
 }
+
+#[test]
+fn a_machine_too_old_to_say_when_a_decision_ended_is_named() {
+    let s = Setup::new(BOTH);
+    let there = s.decide("laptop", &["add", "every", "--why=y", "--all-repos"]);
+    s.decide("laptop", &["withdraw", &there]);
+    let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
+    let real = real.replace("exec ", "");
+    s.script(
+        "server/chaperone",
+        &format!("{} | grep -v '\"ended_'", real.trim()),
+    );
+    s.chat(&[(true, "ok", TYPED)]);
+    let own = ["decision", "add", "own", "--why=y", "--repo=o/laptop"];
+    let before = s.events("laptop");
+    let (_, why) = s.pass_on(&own, "ok").unwrap_err();
+    assert!(why.contains("update chaperone on server"), "{why}");
+    assert_eq!(s.events("laptop"), before);
+}
