@@ -1553,6 +1553,7 @@ fn tell_lane(
         note: Some(what.chars().take(NOTE_CHARS).collect()),
         ask: Some(AskInput {
             recommendation: "what the answer says".into(),
+            checked: None,
             options: Vec::new(),
             blocks: "the lane".into(),
             link: None,

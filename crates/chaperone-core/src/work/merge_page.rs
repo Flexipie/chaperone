@@ -7,7 +7,7 @@ use super::{Handoff, Plan, WorkItem};
 use crate::checks::{HIGH_RISK, LaneFinding};
 use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
-use crate::pipeline::{Fact, by_id};
+use crate::pipeline::{Fact, FactBundle, by_id};
 use crate::risk::{Merges, Tier};
 use crate::why::{self, Why};
 use crate::{backend, cases, explain, extra, overlap, plan, review as reviews, suites, tidy};
@@ -342,6 +342,56 @@ fn explained(checks: &Checks, work: i64, head: &str) -> Vec<Point> {
     out
 }
 
+/// What the item of a PR to merge says of its commit (#755).
+pub(crate) struct Judged {
+    pub checked: String,
+    pub advice: Option<String>,
+    /// Why `merge` refuses this commit, as far as the ledger knows.
+    pub refused: Option<String>,
+}
+
+pub(crate) fn judged(
+    ledger: &Ledger,
+    item: &WorkItem,
+    handed: &str,
+) -> Result<Judged, LedgerError> {
+    let checks = Checks::read(ledger, item.id)?;
+    let head = checks.whole(handed).unwrap_or_else(|| handed.into());
+    let facts = ledger.project(item.id, Some(&head))?;
+    let mut rows: Vec<Point> = review(&checks, &head).into_iter().skip(1).take(1).collect();
+    rows.extend(high_risk(ledger, item, &head)?);
+    rows.push(smoked(&facts));
+    let (ran, suites) = tests_ran(ledger, &checks, item.id, &head)?;
+    rows.push(ran);
+    rows.extend(suites.into_iter().filter(|r| r.mark != Good));
+    let rows: Vec<String> = rows.into_iter().map(|r| r.text).collect();
+    let pipeline = item.pipeline_id.as_deref().and_then(by_id);
+    let yes = pipeline.is_some_and(|p| p.holds("verdict_yes_on_head", &facts) == Some(true));
+    let verdict = checks.on("merge_verdict", &head);
+    let plain = checks.on(explain::CHECK, &head).map(|p| &p["text"]);
+    let advice = verdict.map(|v| match plain.filter(|_| yes) {
+        Some(text) => (str(text, "merge"), str(text, "why")),
+        None => (str(v, "decision"), str(v, "why")),
+    });
+    let advice = advice.map(|(merge, why)| {
+        let merge = if merge == "yes" {
+            "merge it"
+        } else {
+            "do not merge it"
+        };
+        format!("{merge}: {}", why::short(why.into()))
+    });
+    let refused = match yes {
+        true => unread_reviews(ledger, item.id, handed)?.map(why::short),
+        false => Some("the review gave no yes on this commit".into()),
+    };
+    Ok(Judged {
+        checked: rows.join("; "),
+        advice,
+        refused,
+    })
+}
+
 fn over_cap(checks: &Checks, item: &WorkItem, head: &str) -> Option<Point> {
     let cap = reviews::cut_cap(by_id(item.pipeline_id.as_deref()?)?)?;
     let lines = checks.on("diff", head)?["code_lines"].as_i64()?;
@@ -349,16 +399,9 @@ fn over_cap(checks: &Checks, item: &WorkItem, head: &str) -> Option<Point> {
     (lines > cap).then(|| Point::new(Note, size))
 }
 
-fn done_when(
-    ledger: &Ledger,
-    store: &Evidence,
-    work: i64,
-    plan: Option<&Plan>,
-    head: &str,
-) -> Result<Vec<Point>, LedgerError> {
-    let facts = ledger.project(work, Some(head))?;
+fn smoked(facts: &FactBundle) -> Point {
     let is = |fact: &str| facts.get(fact) == &Fact::Bool(true);
-    let smoke = match (facts.get("smoke.passed"), facts.get("smoke.from")) {
+    match (facts.get("smoke.passed"), facts.get("smoke.from")) {
         (Fact::Bool(false), _) => Point::new(Bad, "the smoke failed on this commit"),
         (Fact::Bool(true), _) => Point::new(Good, "the smoke passed on this commit"),
         _ if is("smoke.claimed") => Point::new(Good, "the lane's own smoke passed on this commit"),
@@ -370,8 +413,17 @@ fn done_when(
             )
         }
         _ => Point::new(Unchecked, "no smoke ran on this commit"),
-    };
-    let mut out = vec![smoke];
+    }
+}
+
+fn done_when(
+    ledger: &Ledger,
+    store: &Evidence,
+    work: i64,
+    plan: Option<&Plan>,
+    head: &str,
+) -> Result<Vec<Point>, LedgerError> {
+    let mut out = vec![smoked(&ledger.project(work, Some(head))?)];
     let text = plan.and_then(|p| p.text.as_deref()).unwrap_or_default();
     let about = |id: &str| {
         let mut lines = text.lines();
@@ -478,12 +530,13 @@ fn found(checks: &Checks, findings: &[LaneFinding]) -> Vec<Point> {
     }
 }
 
-fn tests(
+/// How the tests ended, and a row for each suite a Mac runs or that was not run.
+fn tests_ran(
     ledger: &Ledger,
     checks: &Checks,
     work: i64,
     head: &str,
-) -> Result<Vec<Point>, LedgerError> {
+) -> Result<(Point, Vec<Point>), LedgerError> {
     let facts = ledger.project(work, Some(head))?;
     let left_to_ci = facts.get("tests.left_to_ci") == &Fact::Bool(true);
     let diff = checks.on("diff", head);
@@ -491,7 +544,7 @@ fn tests(
         let left = d["tests_left_to_ci"]["from"].as_str();
         d["tests_carried_from"].as_str().or(left)
     });
-    let mut tests_not_run = checks.not_run("tests", head, from);
+    let tests_not_run = checks.not_run("tests", head, from);
     let smoke_from = match facts.get("smoke.from") {
         Fact::Str(from) => Some(from.as_str()),
         _ => None,
@@ -516,7 +569,18 @@ fn tests(
         ),
         _ => Point::new(Unchecked, "the harness ran no tests on this commit"),
     };
-    let mut out = vec![ran];
+    let suites = suite_rows(ledger, work, head, tests_not_run, smoke_not_run)?;
+    Ok((ran, suites))
+}
+
+fn suite_rows(
+    ledger: &Ledger,
+    work: i64,
+    head: &str,
+    mut tests_not_run: Vec<&Value>,
+    smoke_not_run: Vec<&Value>,
+) -> Result<Vec<Point>, LedgerError> {
+    let mut out = Vec::new();
     let on_mac = ledger.suites(work, head)?;
     tests_not_run.retain(|s| !on_mac.iter().any(|m| m.name == str(s, "name")));
     out.extend(on_mac.iter().map(|s| {
@@ -535,6 +599,19 @@ fn tests(
             Point::new(Unchecked, format!("not run, {name} ({check}): {why}"))
         }));
     }
+    Ok(out)
+}
+
+fn tests(
+    ledger: &Ledger,
+    checks: &Checks,
+    work: i64,
+    head: &str,
+) -> Result<Vec<Point>, LedgerError> {
+    let (ran, suites) = tests_ran(ledger, checks, work, head)?;
+    let diff = checks.on("diff", head);
+    let mut out = vec![ran];
+    out.extend(suites);
     let unreliable = ledger.unreliable_tests(work)?.into_iter();
     out.extend(unreliable.map(|test| {
         let what = "unreliable, failed and then passed when run once more by itself";

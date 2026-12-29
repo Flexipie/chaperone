@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use chaperone_core::checks::{AskInput, AttentionInput, line_break};
+use chaperone_core::decide::{Decide, not_known};
 use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
@@ -14,7 +15,6 @@ use chaperone_core::overlap;
 use chaperone_core::questions::Question;
 use chaperone_core::review::{self, HighRisk};
 use chaperone_core::room;
-use chaperone_core::why;
 use chaperone_core::work::{LaneRow, WorkItem, is_terminal, pr_ref_ok};
 use serde_json::{Value, json};
 
@@ -55,6 +55,7 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
         note: Some(args.question),
         ask: Some(AskInput {
             recommendation: args.recommend,
+            checked: args.checked,
             options: args.option,
             blocks: args.blocks,
             link: args.link,
@@ -190,8 +191,8 @@ pub fn inbox(
     }
     let (rest, needs): (Vec<_>, Vec<_>) =
         (rows.iter()).partition(|r| r["group"] == "repo" || r["group"] == "choice");
-    let text = |r: &&Value| line(r, &machines.machine);
-    let mut lines: Vec<String> = needs.iter().map(text).collect();
+    let text = |r: &&Value| lines_of(r, &machines.machine);
+    let mut lines: Vec<String> = needs.iter().flat_map(text).collect();
     let mut all_read = true;
     let mut notes = Vec::new();
     for (name, m) in unread.iter().flat_map(Value::as_object).flatten() {
@@ -212,7 +213,7 @@ pub fn inbox(
         lines.push("nothing needs you".into());
     }
     lines.extend(notes);
-    lines.extend(rest.iter().map(text));
+    lines.extend(rest.iter().flat_map(text));
     Ok(Outcome::Lines(lines.iter().map(|l| unbroken(l)).collect()))
 }
 
@@ -256,6 +257,7 @@ pub fn rows(
         } else if lane.board.as_ref().is_some_and(|b| b.ready) {
             let mut row = lane_row(&lane, "ready", lane.item.pr_ref.as_deref());
             row["order"] = json!(overlap::said(&orders, lane.item.id).map(|(_, text)| text));
+            row["decide"] = value(Decide::merge(ledger, &lane.item)?)?;
             rows.push(row);
         } else if let Some((state, why, _)) = open_risk_or_waits(ledger, &lane, asked)? {
             let again = why.split_once(review::RUN_AGAIN);
@@ -542,7 +544,9 @@ pub(crate) fn question_row(ledger: &Ledger, q: &Question) -> Result<Value, CliEr
     };
     let mut row = value(q)?;
     let item = ledger.work_get(q.work_id, &ledger.now()?)??;
-    row["cause"] = json!(why::line(ledger, &item)?);
+    let decide = Decide::question(ledger, q, &item)?;
+    row["cause"] = json!(decide.why);
+    row["decide"] = value(decide)?;
     row["group"] = json!("question");
     row["state"] = json!(state);
     Ok(row)
@@ -558,12 +562,77 @@ pub(crate) fn choice_row(c: &Choice) -> Result<Value, CliError> {
     Ok(row)
 }
 
+/// What the owner decides on in `row`: a question, or a PR to merge now. A row of an older
+/// chaperone has no `decide`, so it says only what its fields do.
+pub(crate) fn decide(row: &Value) -> Option<Decide> {
+    let question = row["group"] == "question";
+    if !question && (row["group"] != "ready" || row["state"] != "ready") {
+        return None;
+    }
+    if let Ok(decide) = serde_json::from_value(row["decide"].clone()) {
+        return Some(decide);
+    }
+    let show = |k: &str| row[k].as_str().filter(|text| !text.is_empty());
+    let older = |k: &str| {
+        let none = || not_known("an older chaperone wrote this item");
+        show(k).map_or_else(none, String::from)
+    };
+    let merge = || format!("Merge {}, \"{}\"?", older("pr"), older("title"));
+    let more = show("link").map_or(String::new(), |link| format!("; more at {link}"));
+    Some(Decide {
+        asks: if question { older("question") } else { merge() },
+        place: older("key") + &more,
+        why: older("cause"),
+        checked: older("checked"),
+        yes: older("act"),
+        advice: older("recommendation"),
+        by_hand: Vec::new(),
+    })
+}
+
+/// A row of `inbox`. Each part has a line of its own, so that a lane's text cannot pass for
+/// another part.
+fn lines_of(row: &Value, here: &str) -> Vec<String> {
+    let Some(d) = decide(row).filter(|_| row["answer"].is_null()) else {
+        return vec![line(row, here)];
+    };
+    let show = |k: &str| row[k].as_str().filter(|text| !text.is_empty());
+    let at = machine_of(row, here);
+    let work = || format!("work {}", row["work_id"]);
+    let name = show("key").map_or_else(work, String::from);
+    let mut first = match row["id"].as_i64() {
+        Some(id) => format!("question {at}{id}  {name}  {}", d.asks),
+        None => format!("ready  {at}{name}  {}", d.asks),
+    };
+    if show("to") == Some("orchestrator") {
+        first += "  for the orchestrator";
+    }
+    if let Some(order) = show("order") {
+        first += &format!("  {order}");
+    }
+    if row["full_send"].is_object() {
+        first += "  full send";
+    }
+    let options = row["options"].as_array().into_iter().flatten();
+    let options: Vec<&str> = options.filter_map(Value::as_str).collect();
+    let parts = [
+        ("where", d.place),
+        ("why", d.why),
+        ("checked", d.checked),
+        ("a yes", d.yes),
+        ("advice", d.advice),
+        ("options", options.join(" | ")),
+        ("by hand", d.by_hand.join(" | ")),
+    ];
+    let parts = parts.iter().filter(|(_, text)| !text.is_empty());
+    let mut lines = vec![first + &aged(row)];
+    lines.extend(parts.map(|(label, text)| format!("  {label}: {text}")));
+    lines
+}
+
 /// A row for a person, an id of another machine's as `<machine>:<id>`.
 pub(crate) fn line(row: &Value, here: &str) -> String {
-    let at = match row["machine"].as_str() {
-        Some(machine) if machine != here => format!("{machine}:"),
-        _ => String::new(),
-    };
+    let at = machine_of(row, here);
     let name = match (row["key"].as_str(), row["repo"].as_str()) {
         (Some(key), _) => key.into(),
         (None, repo) if row["group"] == "queue" => repo.unwrap_or("the queue").into(),
@@ -574,7 +643,7 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
     let (id, state, question) = (&row["id"], show("state"), show("question"));
     let cause = row["cause"].as_str();
     let cause = cause.map_or(String::new(), |c| format!("why the work exists, {c}  "));
-    let mut line = if row["group"] == "queue" || row["group"] == "repo" {
+    let line = if row["group"] == "queue" || row["group"] == "repo" {
         format!("{state}  {at}{name}  {}", show("why"))
     } else if row["group"] == "choice" {
         let mut line = format!(
@@ -608,6 +677,7 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
         let options: Vec<&str> = options.filter_map(Value::as_str).collect();
         for (label, text) in [
             ("recommended: ", show("recommendation")),
+            ("checked: ", show("checked")),
             ("options: ", &options.join(" | ")),
             ("blocks: ", show("blocks")),
             ("a yes lets it run: ", show("act")),
@@ -619,10 +689,19 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
         }
         line
     };
-    if let Some(secs) = row["age_secs"].as_u64() {
-        line += &format!("  ({} old)", span(secs));
+    line + &aged(row)
+}
+
+fn machine_of(row: &Value, here: &str) -> String {
+    match row["machine"].as_str() {
+        Some(machine) if machine != here => format!("{machine}:"),
+        _ => String::new(),
     }
-    line
+}
+
+fn aged(row: &Value) -> String {
+    let old = |secs| format!("  ({} old)", span(secs));
+    row["age_secs"].as_u64().map_or(String::new(), old)
 }
 
 pub fn span(secs: u64) -> String {

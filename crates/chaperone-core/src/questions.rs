@@ -61,6 +61,8 @@ pub struct Question {
     pub question: String,
     pub reason: Option<String>,
     pub recommendation: Option<String>,
+    /// What the asker checked before it asked (#755).
+    pub checked: Option<String>,
     pub options: Vec<String>,
     pub blocks: Option<String>,
     pub link: Option<String>,
@@ -156,6 +158,7 @@ impl Ledger {
                     .unwrap_or_default(),
                 reason: text(&asked, "reason"),
                 recommendation: text(&asked, "recommendation"),
+                checked: text(&asked, "checked"),
                 options: options
                     .filter_map(|o| o.as_str().map(String::from))
                     .collect(),
@@ -389,7 +392,11 @@ impl Ledger {
     }
 }
 
-pub(crate) fn unanswerable(question: Option<&str>, recommended: bool) -> Option<String> {
+pub(crate) fn unanswerable(
+    question: Option<&str>,
+    recommended: bool,
+    checked: bool,
+) -> Option<String> {
     let marks = question.unwrap_or_default().matches('?').count();
     let mut missing = Vec::new();
     if marks != 1 {
@@ -402,6 +409,13 @@ pub(crate) fn unanswerable(question: Option<&str>, recommended: bool) -> Option<
         missing.push(
             "a recommendation: `chaperone ask` takes it as --recommend, and each answer there is \
              to choose from as --option"
+                .into(),
+        );
+    }
+    if !checked {
+        missing.push(
+            "what you checked before you asked, and what it showed: --checked, \"nothing\" when you \
+             checked nothing"
                 .into(),
         );
     }

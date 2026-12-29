@@ -191,7 +191,9 @@ pub enum Cmd {
     Ask(AskArgs),
     /// What needs you, across repos and machines
     ///
-    /// What needs you, across repos, one line each: open questions, answers
+    /// What needs you, across repos, one line each, under an open question and a PR ready to
+    /// merge an indented line for each of where, why, what was checked, what a yes does and the
+    /// advice: open questions, answers
     /// their lane has not read yet, lanes ready to merge, lanes blocked or
     /// stopped, what `queue run` does not start until you act and orchestrators
     /// nothing wakes, then the newest choices orchestrators made for you
@@ -890,6 +892,9 @@ pub struct AskArgs {
     /// The answer you recommend, and why
     #[arg(long)]
     pub recommend: String,
+    /// What you checked before you asked, and what it showed. A question to the owner, or with a command, needs it
+    #[arg(long)]
+    pub checked: Option<String>,
     /// One possible answer (repeat the flag for more): give them where there
     /// are any to choose from
     #[arg(long)]

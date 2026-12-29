@@ -28,7 +28,7 @@ pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
 /// The failed starts after which an item waits for someone.
 pub const TRIES: u32 = 2;
 
-const APPROVES: &[&str] = &["yes", "ok", "approved"];
+pub(crate) const APPROVES: &[&str] = &["yes", "ok", "approved"];
 
 const READY_CAP: u32 = 3;
 
@@ -567,9 +567,26 @@ impl Ledger {
     }
 
     pub fn marked(&self, item: &QueueItem, mark: Mark) -> Result<bool, LedgerError> {
+        self.marked_at(&item.key, &item.added_at, mark)
+    }
+
+    fn marked_at(&self, key: &str, added_at: &str, mark: Mark) -> Result<bool, LedgerError> {
         let sql = "SELECT 1 FROM events WHERE idempotency_key = ?1";
-        let key = mark.event_key(&item.key, &item.added_at);
-        exists(self.conn(), sql, [key])
+        exists(self.conn(), sql, [mark.event_key(key, added_at)])
+    }
+
+    /// Whether the answer to `q` approves or holds a plan: its item is in the queue, and the
+    /// owner did not send it straight to a lane.
+    pub(crate) fn decides_plan(&self, q: &Question) -> Result<bool, LedgerError> {
+        let sql = "SELECT key, added_at FROM queue_items WHERE key = ?1 COLLATE NOCASE";
+        let queued: Option<(String, String)> = self
+            .conn()
+            .query_row(sql, [&q.key], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(match queued {
+            Some((key, at)) if asks_for_plan(q) => !self.marked_at(&key, &at, Mark::Direct)?,
+            _ => false,
+        })
     }
 
     fn unreleased(
@@ -1139,10 +1156,12 @@ fn approvals<'a>(
     questions: &'a [Question],
     item: &'a QueueItem,
 ) -> impl Iterator<Item = &'a Question> {
-    of_key(questions, &item.key).filter(|q| {
-        q.reason.as_deref() == Some("question.one_way")
-            && (q.answer.as_ref()).is_none_or(|a| a.at >= item.added_at)
-    })
+    of_key(questions, &item.key)
+        .filter(|q| asks_for_plan(q) && (q.answer.as_ref()).is_none_or(|a| a.at >= item.added_at))
+}
+
+fn asks_for_plan(q: &Question) -> bool {
+    q.reason.as_deref() == Some("question.one_way")
 }
 
 /// A no holds the item until the plan has changed since and the owner was asked about it again.

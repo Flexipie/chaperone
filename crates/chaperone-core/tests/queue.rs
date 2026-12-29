@@ -3,6 +3,7 @@
 mod common;
 
 use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
+use chaperone_core::decide::Decide;
 use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation, Refusal};
 use chaperone_core::orchestrators::Order;
@@ -522,6 +523,7 @@ fn ask(ledger: &Ledger, work: i64, reason: &str, question: &str) -> i64 {
         note: Some(question.into()),
         ask: Some(AskInput {
             recommendation: "yes".into(),
+            checked: Some("the code".into()),
             options: Vec::new(),
             blocks: "the lane".into(),
             link: None,
@@ -535,6 +537,47 @@ fn ask(ledger: &Ledger, work: i64, reason: &str, question: &str) -> i64 {
 fn answer(ledger: &Ledger, id: i64, text: &str) {
     let answered = ledger.question_answer(&agent("owner"), None, id, text, None, None);
     answered.unwrap().unwrap();
+}
+
+fn yes_to(ledger: &Ledger, work: i64, id: i64) -> String {
+    let questions = ledger.questions(None).unwrap();
+    let q = questions.iter().find(|q| q.id == id).unwrap();
+    let item = ledger.work_get(work, &ledger.now().unwrap());
+    let decide = Decide::question(ledger, q, &item.unwrap().unwrap());
+    decide.unwrap().yes
+}
+
+#[test]
+fn a_yes_says_it_approves_the_plan_only_when_the_queue_waits_for_it() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    let says = |id: i64| yes_to(&ledger, work, id);
+    let plan = ask(&ledger, work, "question.one_way", "Drop the table?");
+    let scope = ask(&ledger, work, "question.scope", "CSV too?");
+    let yes = says(plan);
+    assert!(
+        yes.starts_with("approves the plan, and the queue starts the lane"),
+        "{yes}"
+    );
+    assert!(yes.contains("yes or ok or approved holds it"), "{yes}");
+    assert!(says(scope).starts_with("runs no command"));
+    let direct = ledger.queue_mark(&agent("owner"), "o/p#1", Mark::Direct, false);
+    direct.unwrap().unwrap();
+    assert!(
+        says(plan).starts_with("runs no command"),
+        "no answer holds it"
+    );
+}
+
+#[test]
+fn a_question_of_a_lane_approves_no_plan() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    let plan = ask(&ledger, work, "question.one_way", "Drop the table?");
+    let claimed = ledger.work_claim(&actor("1"), work, &ClaimInput::default(), None, false);
+    claimed.unwrap().unwrap();
+    let yes = yes_to(&ledger, work, plan);
+    assert!(yes.starts_with("runs no command"), "{yes}");
 }
 
 #[test]
@@ -1275,6 +1318,7 @@ fn a_question_on_a_queued_item_is_the_owners_only_when_asked_of_them() {
             note: Some("which?".into()),
             ask: Some(AskInput {
                 recommendation: "a".into(),
+                checked: Some("the code".into()),
                 options: Vec::new(),
                 blocks: "the plan".into(),
                 link: None,
