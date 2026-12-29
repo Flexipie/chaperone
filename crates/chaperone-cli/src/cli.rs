@@ -383,6 +383,14 @@ pub enum Cmd {
         /// These work items (repeat the flag for more)
         #[arg(long, group = "cohort")]
         work: Vec<i64>,
+        /// Instead, per repo and in total, the PRs merged on each of the last 14
+        /// local days, today beside yesterday until the same hour, and the last 7
+        /// days beside the 7 before: how many, how many without the owner stepping
+        /// in, the median hours from claim to merge and the mean of new tokens
+        /// (not from the cache) a PR, each with its lanes; `prs` says by what the
+        /// owner stepped in
+        #[arg(long, group = "cohort", conflicts_with = "scan_reverts")]
+        daily: bool,
         /// First record each revert of a merged lane's PR on its repo's
         /// default branch (gh api), so `reverts` is known
         #[arg(long)]
