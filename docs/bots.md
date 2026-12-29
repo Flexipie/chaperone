@@ -42,6 +42,6 @@ A row for each bot in each repo where it can start (level `auto`) or ran. With n
 
 ## In the terminal UI
 
-The page Bots (key `6`) has the same rows, and Home one line: how many run now, and of how many the last run failed. `↵` opens a bot with its
-last runs, `R` queues a run in the row's repo, `p` pauses or resumes the bot; both ask first. The bots are read once a minute, and only while
-Home or Bots is shown. A machine that was not read is named with the reason.
+The page Bots (key `6`) has the same rows, and the last line of Home says of how many the last run failed, when any did. `↵` opens a
+bot with its last runs, `R` queues a run in the row's repo, `p` pauses or resumes the bot; both ask first. The bots are read once a
+minute, and only while Home or Bots is shown. A machine that was not read is named with the reason.

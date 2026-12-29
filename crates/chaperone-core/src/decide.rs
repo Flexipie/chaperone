@@ -18,6 +18,9 @@ pub struct Decide {
     pub why: String,
     pub checked: String,
     pub yes: String,
+    /// The answer approves or holds a plan; a row of an older chaperone does not say.
+    #[serde(default)]
+    pub plan: bool,
     pub advice: String,
     /// What only a person can check, as the lane lists it.
     pub by_hand: Vec<String>,
@@ -41,14 +44,15 @@ impl Decide {
             .act
             .as_ref()
             .map(|act| format!("lets the lane run: {act}"));
-        let plan = (item.status == "queued" && ledger.decides_plan(q)?).then(|| {
+        let plan = item.status == "queued" && ledger.decides_plan(q)?;
+        let approves = plan.then(|| {
             format!(
                 "approves the plan, and the queue starts the lane once it is released; an answer \
                  that does not start with {} holds it",
                 APPROVES.join(" or ")
             )
         });
-        let does: Vec<String> = runs.into_iter().chain(plan).collect();
+        let does: Vec<String> = runs.into_iter().chain(approves).collect();
         let yes = match does.is_empty() {
             true => format!("runs no command, the lane reads your answer; {waits}"),
             false => format!("{}; {waits}", does.join("; ")),
@@ -63,6 +67,7 @@ impl Decide {
             why: why::line(ledger, item)?,
             checked: said(&q.checked, "was checked"),
             yes,
+            plan,
             advice: said(&q.recommendation, "its asker advises"),
             by_hand: Vec::new(),
         })
@@ -106,6 +111,7 @@ impl Decide {
             why: why::line(ledger, item)?,
             checked,
             yes,
+            plan: false,
             advice,
             by_hand: brief.map(|b| b.check_by_hand).unwrap_or_default(),
         })

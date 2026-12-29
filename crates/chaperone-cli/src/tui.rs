@@ -79,6 +79,7 @@ fn show(
     let (want, wanted) = mpsc::channel();
     let mut app = App::of(&machines.machine);
     app.machines = machines.clone();
+    app.daily = data::last_numbers(db);
     let (data, path, read) = (tx.clone(), db.to_path_buf(), machines.clone());
     thread::spawn(move || {
         data::follow(&ledger, &read, &path, &wanted, |d| {

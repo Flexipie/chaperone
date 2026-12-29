@@ -585,6 +585,7 @@ pub(crate) fn decide(row: &Value) -> Option<Decide> {
         why: older("cause"),
         checked: older("checked"),
         yes: older("act"),
+        plan: false,
         advice: older("recommendation"),
         by_hand: Vec::new(),
     })
