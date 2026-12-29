@@ -1249,3 +1249,18 @@ fn one_message_ends_a_decision_and_adds_others() {
     assert!(!ok && why.to_string().contains(ended), "{why}");
     assert!(replace(id(1), "ok", "ok, and").0);
 }
+
+#[test]
+fn a_message_that_ends_one_decision_does_not_bring_back_one_that_ended_after_it() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    chat.types("both", OLD);
+    let add = |what| chat.said(&adding(what, "o/r"), "both")["event_id"].to_string();
+    let (a, b) = (add("a"), add("b"));
+    let at = chat.later();
+    chat.types("ok", &at);
+    chat.ok("", &["decision", "withdraw", &a]);
+    chat.said(&["decision", "withdraw", &b], "ok");
+    let ended = "before a decision there was replaced or withdrawn";
+    chat.refused(&adding("a again", "o/r"), "ok", ended);
+}

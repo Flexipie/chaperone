@@ -5,7 +5,7 @@ What the owner decided in a chat, for one repo or for all, so that every agent t
 Usage: chaperone decision [OPTIONS] <COMMAND>
 
 Commands:
-  add       Record a decision. The owner's: an agent's session needs --said or --asked, and the decision then names its chat. Words older than the newest replace or withdraw there do not count, but those of the message that made it do
+  add       Record a decision. The owner's: an agent's session needs --said or --asked, and the decision then names its chat. Words older than a replace or withdraw there do not count, unless their own message made it
   list      The decisions that hold, newest first
   replace   Record a decision in place of an earlier one, for the same repo or repos. The owner's: an agent's session needs --said or --asked
   withdraw  Withdraw a decision: it holds no longer. The owner's: an agent's session needs --said or --asked

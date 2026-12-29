@@ -1,7 +1,7 @@
 //! What the owner decided, for one repo or for all (#838): context for every agent there, never an
 //! approval.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -178,21 +178,20 @@ impl Ledger {
         Ok(self.conn().query_row(&sql, [work], |r| r.get(0))?)
     }
 
-    /// The newest replace or withdraw that touches `repo` (None: any), and the owner's message it
-    /// was made on.
-    pub fn decision_ended(
+    /// When each replace or withdraw that touches `repo` (None: any) was made, and the owner's
+    /// message it was made on.
+    pub fn decisions_ended(
         &self,
         repo: Option<&str>,
-    ) -> Result<Option<(String, Option<String>)>, LedgerError> {
-        let sql = "SELECT at, payload_json->>'$.said.message' FROM events
+    ) -> Result<Vec<(String, Option<String>)>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT at, payload_json->>'$.said.message' FROM events
              WHERE lane_id IS NULL AND (kind = 'decision.withdrawn'
                  OR kind = 'decision.recorded' AND payload_json->>'$.replaces' IS NOT NULL)
                AND (?1 IS NULL OR payload_json->>'$.repo' IS NULL
-                 OR payload_json->>'$.repo' = ?1 COLLATE NOCASE)
-             ORDER BY id DESC LIMIT 1";
-        let found = self
-            .conn()
-            .query_row(sql, [repo], |r| Ok((r.get(0)?, r.get(1)?)));
-        Ok(found.optional()?)
+                 OR payload_json->>'$.repo' = ?1 COLLATE NOCASE)",
+        )?;
+        let rows = stmt.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

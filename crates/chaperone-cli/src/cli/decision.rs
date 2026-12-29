@@ -11,8 +11,8 @@ use super::ActorArgs;
 #[derive(Subcommand, Debug)]
 pub enum DecisionCmd {
     /// Record a decision. The owner's: an agent's session needs --said or --asked, and the
-    /// decision then names its chat. Words older than the newest replace or withdraw there do not
-    /// count, but those of the message that made it do
+    /// decision then names its chat. Words older than a replace or withdraw there do not
+    /// count, unless their own message made it
     #[command(group(clap::ArgGroup::new("on").required(true)))]
     Add {
         /// What was decided, readable alone: one line, at most 200 characters
