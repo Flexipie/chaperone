@@ -492,7 +492,7 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         | OrchestratorOverruled => {
             check!(orchestrators::guard(tx, event));
         }
-        SessionHeld | BotAsked => {}
+        SessionHeld | BotAsked | DecisionRecorded | DecisionWithdrawn => {}
         FullSendSwitched if event.lane_id.is_none() => check!(queue::guard(tx, event)),
         _ => {
             if event.spec_id.is_some() {

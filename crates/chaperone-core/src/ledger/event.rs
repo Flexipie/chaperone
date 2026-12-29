@@ -86,6 +86,8 @@ kinds! {
     SessionHeld => "session.held",
     BotAsked => "bot.asked",
     FullSendSwitched => "full_send.switched",
+    DecisionRecorded => "decision.recorded",
+    DecisionWithdrawn => "decision.withdrawn",
 }
 
 impl EventKind {

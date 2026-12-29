@@ -12,7 +12,7 @@ One row in `events`. The log is the truth, and every other table is a fold of it
 | --- | --- | --- |
 | `id` | integer | Log order. Assigned by the write, never reused. |
 | `kind` | text | One of the M1 kinds below. A reserved kind is refused. |
-| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `bot.asked`, `dossier.noted`, `backlog.prioritised`, the `usage.reported` of a review no lane ran and the `full_send.switched` of a queued issue. |
+| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `bot.asked`, `decision.*`, `dossier.noted`, `backlog.prioritised`, the `usage.reported` of a review no lane ran and the `full_send.switched` of a queued issue. |
 | `spec_id` | integer, nullable | On `spec.*`, and on `lane.created` with `--spec`. |
 | `actor` | `{agent, session}` | From `--agent` and `--session`, or `DAISY_AGENT` and `DAISY_SESSION`. |
 | `idempotency_key` | text, nullable, unique | The same key and kind returns the stored event. A key of another kind is `invalid_input`. |
@@ -144,17 +144,12 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |
 | `settled`, `resumed` | A finished lane is done with what it was told, or works again | `after` (the event it was told by, or the `settled`), `commit` (the branch's head) |
 
-### Dossier
+### No longer used
 
-| Kind | Command | Payload |
+| Kind | Until | Payload |
 | --- | --- | --- |
-| `dossier.noted` | none since #311; nothing reads it | `key`, `note`, optional `links` (`{kind, ref}` each), `supersedes` |
-
-### Backlog
-
-| Kind | Command | Payload |
-| --- | --- | --- |
-| `backlog.prioritised` | none since #309; nothing reads it | `repo`, `order` (issue keys), `after` (the order it was built from, or null) |
+| `dossier.noted` | #311 | `key`, `note`, optional `links` (`{kind, ref}` each), `supersedes` |
+| `backlog.prioritised` | #309 | `repo`, `order` (issue keys), `after` (the order it was built from, or null) |
 
 ### Queue
 
@@ -199,11 +194,13 @@ A repo's level is `auto` when its `queue.switched` is on, else `watch` when its
 
 A session's newest one stands.
 
-### Bots
+### Bots and decisions
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `bot.asked` | `bots run`, `bots pause`, `bots resume` | `bot` (its id), `act` (`run`, `pause` or `resume`): written before the owner's command is called, so it does not say that it worked |
+| `bot.asked` | `bots run`, `bots pause`, `bots resume` | `bot` (its id), `act` (`run`, `pause` or `resume`): written before the command is called: no proof it worked |
+| `decision.recorded` | `decision add`, `decision replace` | `repo` (absent: all), `what`, `why`, `replaces` (an earlier one's event). Never an approval |
+| `decision.withdrawn` | `decision withdraw` | `repo`, `decision` (its event) |
 
 ### Usage
 

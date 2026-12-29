@@ -1195,6 +1195,53 @@ fn the_brief_is_one_page() {
     assert!(!page.contains("o/s"), "{page}");
 }
 
+/// (cases many, none, failed-read)
+#[test]
+fn the_brief_and_the_lanes_task_have_what_the_owner_decided() {
+    let s = Setup::new(1);
+    let lane = || s.ok("lane", &["work", "get", "1"])["owner_decisions"].clone();
+    let add = |what: &str, on: &[&str]| {
+        let add = ["decision", "add", what, "--why", "y"];
+        s.ok("owner", &[&add[..], on].concat())["event_id"].to_string()
+    };
+    assert_eq!(lane(), Value::Null);
+    assert_eq!(s.brief()["owner_decided"], json!([]));
+    add("theirs", &["--repo", "o/s"]);
+    assert_eq!(lane(), Value::Null);
+    let first = add("d1", &["--repo", "O/R"]);
+    for n in 2..=12 {
+        add(&format!("d{n}"), &["--all-repos"]);
+    }
+    let shown = lane();
+    let newest = shown["newest"].as_array().unwrap();
+    assert_eq!((newest.len(), &shown["left_out"]), (10, &json!(2)));
+    assert_eq!(
+        (&newest[0]["what"], &newest[0]["why"]),
+        (&json!("d12"), &json!("y"))
+    );
+    let note = shown["note"].as_str().unwrap();
+    assert!(note.contains("never an approval"), "{note}");
+
+    let decided = s.brief()["owner_decided"].clone();
+    assert_eq!(decided.as_array().unwrap().len(), 12);
+    let last = decided[11].as_str().unwrap();
+    assert!(
+        last.starts_with(&first) && last.contains("d1  (why: y)"),
+        "{last}"
+    );
+    s.ok("owner", &["decision", "withdraw", &first]);
+    assert_eq!(s.brief()["owner_decided"].as_array().unwrap().len(), 11);
+    assert_eq!(lane()["left_out"], 1);
+
+    let conn = rusqlite::Connection::open(s.path("ledger.db")).unwrap();
+    let broken = "UPDATE events SET payload_json = '{' WHERE kind = 'decision.recorded'";
+    conn.execute(broken, []).unwrap();
+    for args in [&["work", "get", "1"][..], &["decision", "list"]] {
+        let out = s.command("lane", args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+    }
+}
+
 #[test]
 fn the_brief_shows_a_lanes_recorded_step_and_only_a_next_action_that_waits() {
     let s = Setup::new(1);

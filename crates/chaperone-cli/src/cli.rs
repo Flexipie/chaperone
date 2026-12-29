@@ -3,6 +3,7 @@
 mod attention;
 mod bots;
 mod check;
+mod decision;
 mod evidence;
 mod finding;
 mod pipeline;
@@ -29,6 +30,7 @@ use crate::said;
 pub use attention::AttentionCmd;
 pub use bots::{BotArgs, BotsCmd};
 pub use check::{CheckCmd, OverturnKind, RunKind, WaiveKind};
+pub use decision::DecisionCmd;
 pub use evidence::EvidenceCmd;
 pub use finding::{FindingCmd, LabelArgs};
 pub use pipeline::PipelineCmd;
@@ -266,14 +268,16 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    #[command(subcommand)]
+    Decision(DecisionCmd),
     /// The one page of a repo an orchestrator starts from
     ///
     /// The one page an orchestrator starts from, of one repo: what waits for
     /// its judgement (each with the id `decide` takes), the owner's open
     /// questions, the lanes, which of them change the same files (by their
     /// newest diff check), the queue, the other machines' lanes and queues
-    /// as last read, the limits, what was chosen for the owner and the newest
-    /// decisions. At most 20 lines each, and how many more. First what the session before this one wrote
+    /// as last read, the limits, what the owner decided (`decision list`),
+    /// what was chosen for the owner and the newest decisions. At most 20 lines each, and how many more. First what the session before this one wrote
     /// of its chat with the owner (`summarize`), whole. Read-only
     Brief {
         /// owner/name or a path to its checkout
@@ -765,6 +769,12 @@ impl Cmd {
             Cmd::Spec(SpecCmd::Get { .. } | SpecCmd::List) => None,
             Cmd::Usage(UsageCmd::Report { .. }) => Some("usage report"),
             Cmd::Attention(AttentionCmd::Record { .. }) => Some("attention record"),
+            Cmd::Decision(cmd) => match cmd {
+                DecisionCmd::Add { .. } => Some("decision add"),
+                DecisionCmd::Replace { .. } => Some("decision replace"),
+                DecisionCmd::Withdraw { .. } => Some("decision withdraw"),
+                DecisionCmd::List { .. } => None,
+            },
             Cmd::Ask(_) => Some("ask"),
             Cmd::Answer { .. } => Some("answer"),
             Cmd::Orchestrate { .. } => Some("orchestrate"),

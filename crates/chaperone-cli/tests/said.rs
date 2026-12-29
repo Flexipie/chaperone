@@ -661,6 +661,9 @@ fn what_is_kept_for_the_owner_is_refused_without_words() {
         &["queue", "pause", "--orchestrator", "o/r"],
         &["work", "ready", "1", "--yes"],
         &["work", "rate", "1", "clean"],
+        &["decision", "add", "w", "--why", "y", "--all-repos"],
+        &["decision", "replace", "1", "w", "--why", "y"],
+        &["decision", "withdraw", "1"],
         &["finding", "overturn", &event, "a", "--reason", "r"],
         &["merge", "--work", "1"],
         &[
@@ -1126,4 +1129,52 @@ fn a_yes_turns_full_send_on_once() {
     let item = ["queue", "full-send", "on", "o/r#5"];
     chat.ok("lane", &["queue", "add", "o/r#5"]);
     chat.refused(&item, "queue 5 and send it", older);
+}
+
+/// (cases approves-nothing, old-yes)
+#[test]
+fn a_decision_of_the_owners_approves_nothing() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let add = [
+        "decision",
+        "add",
+        "merge it",
+        "--why",
+        "merge o/r#11, yes",
+        "--repo",
+        "o/r",
+    ];
+    chat.types("merge it", OLD);
+    let first = chat.said(&add, "merge it");
+    let said = &first["payload"]["said"];
+    assert_eq!(
+        (&said["words"], &said["chat"]),
+        (&json!("merge it"), &json!("chat"))
+    );
+    let id = first["event_id"].to_string();
+    let older = "before there was this to approve";
+    chat.refused(&add, "merge it", older);
+
+    chat.refused(&APPROVE, "merge it", older);
+    let merge = ["merge", "--work", "1"];
+    chat.refused(&merge, "merge it", older);
+    for command in [&APPROVE[..], &merge] {
+        chat.opens_nothing(command, &id, "is not one this session asked");
+        let (ok, why) = chat.lane(command);
+        assert!(!ok && why.contains("--said"), "{why}");
+    }
+    assert_eq!(chat.approvals(), 0);
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    assert!(!ledger.merge_approved(1, "o/r#11", SHA).unwrap());
+
+    let withdraw = ["decision", "withdraw", &id];
+    let replace = ["decision", "replace", &id, "wait", "--why", "y"];
+    chat.refused(&withdraw, "merge it", older);
+    chat.refused(&replace, "merge it", older);
+    let at = chat.later();
+    chat.types("wait with it", &at);
+    let second = chat.said(&replace, "wait with it")["event_id"].to_string();
+    chat.takes_an_answer(&["decision", "withdraw", &second]);
+    chat.takes_an_answer(&add);
 }

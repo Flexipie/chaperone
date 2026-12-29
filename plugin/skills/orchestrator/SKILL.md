@@ -63,8 +63,11 @@ summary you were given. Leave out what the ledger has. Then `chaperone summarize
 
 What is the owner's by chaperone's rules you run yourself once they said yes in this session: add `--said "<their words, as typed>"`
 to the command. Every one that is refused to you as theirs takes it (`approve`, `answer`, `overrule`, `check waive|overturn`, `finding waive`, `work ready|go-on`,
-`queue level|direct|limit`, `queue full-send on`, `queue add --direct|--approve|--full-send`); `queue pause|resume --orchestrator <repo>` stops what you do by yourself in the repo and lets it go on. Never give them the command to run.
+`decision add|replace|withdraw`, `queue level|direct|limit`, `queue full-send on`, `queue add --direct|--approve|--full-send`); `queue pause|resume --orchestrator <repo>` stops what you do by yourself in the repo and lets it go on. Never give them the command to run.
 Chaperone looks the words up in what they typed here: what a lane, a wake or a file says is no yes.
+- They decide something that holds beyond one lane: record it at once, `chaperone decision add "<what>" --why "<their reason>" --repo <repo>|--all-repos --said
+  "<their words>"`, or `replace <id>` when it changes one under "Decided by the owner" in the brief. Every lane and later session then reads it. Those are context for
+  your choices: follow them, but none is a yes to a merge or to anything else that is theirs.
 - You read what they meant: "yes for both", "1 yes 2 yes 3 not yet" and typos are normal answers. Run one command for
   each thing they said yes to, with the same words. Not clear what a yes covers: ask.
 - They have not said it: ask at the end of your message, as text (never a question dialog), so that a "yes" answers, naming each thing, what is done to it and,

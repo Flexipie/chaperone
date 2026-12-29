@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::{
-    self, ActorArgs, CheckCmd, Cli, Cmd, FindingCmd, OverturnKind, QueueCmd, WaiveKind, WorkCmd,
+    self, ActorArgs, CheckCmd, Cli, Cmd, DecisionCmd, FindingCmd, OverturnKind, QueueCmd,
+    WaiveKind, WorkCmd,
 };
 use crate::hook::sent_by_tool;
 use crate::machines::{Machines, Remote, SAID_FLAG};
@@ -44,6 +45,9 @@ pub const OWNERS: &[&str] = &[
     "bots run",
     "check overturn",
     "check waive",
+    "decision add",
+    "decision replace",
+    "decision withdraw",
     "finding answer",
     "finding dispute",
     "finding overturn",
@@ -814,6 +818,9 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         Cmd::Work(WorkCmd::Merged { id, pr, .. }) => {
             let since = created(ledger, *id)?;
             (format!("`work merged {id} --pr {pr}`"), Some(since))
+        }
+        Cmd::Decision(DecisionCmd::Replace { id, .. } | DecisionCmd::Withdraw { id, .. }) => {
+            (as_typed()?.0, ledger.event_at(*id)?)
         }
         Cmd::Queue { cmd, .. } => match queued(ledger, cmd)? {
             Some(act) => act,
