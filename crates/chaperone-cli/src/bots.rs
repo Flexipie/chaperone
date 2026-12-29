@@ -168,7 +168,6 @@ pub fn start(ledger: &Ledger, machines: &Machines, actor: &Actor) -> Result<Valu
             && !not_read.contains_key(text(r, "repo"))
     };
     let rows = own(ledger, machines)?;
-    // The other machines and GitHub are asked only then.
     if rows.iter().any(due) {
         let (rows, _) = all(ledger, machines, true)?;
         let here = |r: &&Value| r["machine"] == *machines.machine && r["waits"].is_null();
