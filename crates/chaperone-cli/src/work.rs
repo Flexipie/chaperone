@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use crate::checks::refuse;
 use crate::cleanup;
 use crate::cli::{ActorArgs, WorkCmd};
+use crate::decision;
 use crate::explain;
 use crate::holds;
 use crate::lane_settings;
@@ -314,6 +315,7 @@ pub fn run(ledger: &Ledger, db: &Path, cmd: WorkCmd, meta: &mut Meta) -> Result<
                 None => None,
             };
             let mut item = value(got)?;
+            item["owner_decisions"] = decision::of_lane(ledger, id)?;
             item["slice"] = value(slice)?;
             let text = review::source_text(ledger, id)?;
             item["issue_text"] = match (&text["error"], &text["title"]) {

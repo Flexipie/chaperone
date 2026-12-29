@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
+use crate::decision;
 use crate::high_risk;
 use crate::holds;
 use crate::inbox::{
@@ -91,6 +92,7 @@ struct Brief {
     /// Nothing here is this one's to judge.
     elsewhere: Vec<String>,
     limits: Vec<String>,
+    owner_decided: Vec<String>,
     choices: Vec<String>,
     decisions: Vec<String>,
 }
@@ -410,6 +412,7 @@ fn read(
         queue_is_ours,
         elsewhere: elsewhere(repo, others),
         limits,
+        owner_decided: Vec::new(),
         choices: Vec::new(),
         decisions,
     })
@@ -532,6 +535,8 @@ pub fn brief(
     let agents = agent_rows().ok();
     let mut brief = read(ledger, &resolve_repo(repo)?, &others, agents.as_deref())?;
     brief.same_files = same_files(ledger, db, &brief.repo)?;
+    let decided = ledger.owner_decisions(Some(&brief.repo), false)?;
+    brief.owner_decided = decided.iter().map(decision::line).collect();
     let choices = ledger.choices(Some(&brief.repo), usize::MAX >> 1)?;
     let choices = choices.iter().map(|c| Ok(line(&choice_row(c)?, "")));
     brief.choices = choices.collect::<Result<_, CliError>>()?;
@@ -553,6 +558,10 @@ pub fn brief(
         ("Queue", brief.queue),
         ("On other machines", brief.elsewhere),
         ("Limits", brief.limits),
+        (
+            "Decided by the owner, context and no approval",
+            brief.owner_decided,
+        ),
         ("Chosen for the owner", brief.choices),
         ("Newest decisions", brief.decisions),
     ] {
@@ -1553,6 +1562,7 @@ fn tell_lane(
         note: Some(what.chars().take(NOTE_CHARS).collect()),
         ask: Some(AskInput {
             recommendation: "what the answer says".into(),
+            checked: None,
             options: Vec::new(),
             blocks: "the lane".into(),
             link: None,

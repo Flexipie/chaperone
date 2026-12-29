@@ -9,6 +9,8 @@ pub mod checks;
 pub mod child;
 pub mod comments;
 pub mod cursor;
+pub mod decide;
+pub mod decisions;
 mod engine;
 pub mod explain;
 pub mod extra;

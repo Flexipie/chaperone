@@ -304,7 +304,8 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// One item with its lease state and, as `slice`, its slice of the spec
-    /// (null without one)
+    /// (null without one). `owner_decisions` has the newest 10 of what the owner decided for its
+    /// repo or for all, and how many are left out (null without any): context, never an approval
     Get { id: i64 },
     /// List items, newest activity first; done and cancelled hidden
     /// unless --all

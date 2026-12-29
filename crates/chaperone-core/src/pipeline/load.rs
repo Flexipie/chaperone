@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 
 use super::hash::{canonical_string, semantic_hash};
 use super::{
-    Check, Cli, EVENTS, FACTS, Gate, Literal, Operand, Pipeline, PipelineError, Pred,
-    REQUIRED_TRANSITIONS, Runner, Transition,
+    Check, Cli, FACTS, Gate, Literal, Pipeline, PipelineError, Pred, REQUIRED_TRANSITIONS, Runner,
+    Transition,
 };
 
 #[derive(Deserialize)]
@@ -306,15 +306,7 @@ fn parse_pred(g: &RawGate, limits: &BTreeMap<String, i64>) -> Result<Pred, Pipel
         },
         "eq" => Pred::Eq {
             field: a.str("field")?,
-            value: a.operand()?,
-        },
-        "lte" => Pred::Lte {
-            field: a.str("field")?,
-            value: a.int()?,
-        },
-        "gt" => Pred::Gt {
-            field: a.str("field")?,
-            value: a.int()?,
+            value: a.literal()?,
         },
         "sha_same_commit" => {
             let (left, right) = (a.str("left")?, a.str("right")?);
@@ -332,24 +324,6 @@ fn parse_pred(g: &RawGate, limits: &BTreeMap<String, i64>) -> Result<Pred, Pipel
                 max_len,
             }
         }
-        "one_of" => Pred::OneOf {
-            field: a.str("field")?,
-            values: a
-                .list("values")?
-                .into_iter()
-                .map(|v| a.literal(v))
-                .collect::<Result<_, _>>()?,
-        },
-        "plan_check_matches_lane" => Pred::PlanCheckMatchesLane {
-            reasons: a.strs("reasons")?,
-        },
-        "quality_gate_matches_lane" => Pred::QualityGateMatchesLane {
-            reasons: a.strs("reasons")?,
-        },
-        "event_before" => Pred::EventBefore {
-            earlier: a.event("earlier")?,
-            later: a.event("later")?,
-        },
         "all" => Pred::All(a.strs("of")?),
         "any" => Pred::Any(a.strs("of")?),
         "not" => Pred::Not(a.str("of")?),
@@ -409,8 +383,8 @@ impl Args<'_> {
             .collect()
     }
 
-    fn literal(&self, value: Value) -> Result<Literal, PipelineError> {
-        match value {
+    fn literal(&mut self) -> Result<Literal, PipelineError> {
+        match self.take("value")? {
             Value::Boolean(b) => Ok(Literal::Bool(b)),
             Value::Integer(i) => Ok(Literal::Int(i)),
             Value::String(s) => Ok(Literal::Str(s)),
@@ -427,44 +401,6 @@ impl Args<'_> {
                 gate: self.gate.into(),
                 limit: name,
             })
-    }
-
-    /// The time fact path of a known event.
-    fn event(&mut self, key: &str) -> Result<String, PipelineError> {
-        let event = self.str(key)?;
-        match EVENTS.iter().find(|(name, _)| *name == event) {
-            Some((_, path)) => Ok((*path).into()),
-            None => Err(PipelineError::UnknownEvent {
-                gate: self.gate.into(),
-                event,
-            }),
-        }
-    }
-
-    /// Exactly one of `value`, `value_from` or `limit`.
-    fn operand(&mut self) -> Result<Operand, PipelineError> {
-        let given = ["value", "value_from", "limit"]
-            .iter()
-            .filter(|k| self.table.contains_key(**k))
-            .count();
-        if given != 1 {
-            return Err(self.bad("give exactly one of value, value_from or limit".into()));
-        }
-        if let Some(v) = self.table.remove("value") {
-            return Ok(Operand::Literal(self.literal(v)?));
-        }
-        if self.table.contains_key("value_from") {
-            return Ok(Operand::Fact(self.str("value_from")?));
-        }
-        Ok(Operand::Literal(Literal::Int(self.limit("limit")?)))
-    }
-
-    /// Exactly one of an integer `value` or `limit`.
-    fn int(&mut self) -> Result<i64, PipelineError> {
-        match self.operand()? {
-            Operand::Literal(Literal::Int(i)) => Ok(i),
-            _ => Err(self.bad("value must be an integer or a limit".into())),
-        }
     }
 
     fn done(self) -> Result<(), PipelineError> {

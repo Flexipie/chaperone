@@ -22,11 +22,11 @@ pub use self::handoff::{
 pub use self::lane_page::{GateRow, Gates, LanePage, LaneStory, Plan, Question};
 pub use self::lanes::LaneRow;
 pub(crate) use self::lanes::first_claim;
-pub(crate) use self::merge_page::unread_reviews;
 pub use self::merge_page::{
     CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WHY,
     WORDING, deploy_order,
 };
+pub(crate) use self::merge_page::{judged, unread_reviews};
 pub use self::step::{
     CI_MINS, CONFLICTS, CiWait, EMPTY_MINS, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAIT_MINS,
     WAITS_FOR_CI, may_wait_for_ci, step_name, waits_for,
@@ -1607,7 +1607,9 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         | OrchestratorOverruled
         | SessionHeld
         | BotAsked
-        | FullSendSwitched => return None,
+        | FullSendSwitched
+        | DecisionRecorded
+        | DecisionWithdrawn => return None,
     })
 }
 

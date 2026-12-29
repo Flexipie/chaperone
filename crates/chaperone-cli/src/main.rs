@@ -7,6 +7,7 @@ mod checks;
 mod cleanup;
 mod cli;
 mod counts;
+mod decision;
 mod entry;
 mod eval;
 mod evidence;
@@ -348,6 +349,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             orchestrate::wake_now(&open(&path)?, &path, &machines, &repo, turn_ended)?;
             Ok(Outcome::Written)
         }
+        Cmd::Decision(cmd) => decision::run(&open(&path)?, cmd),
         Cmd::Brief { repo, json } => {
             let machines = Machines::load(&path)?;
             orchestrate::brief(&open(&path)?, &path, &machines, repo, json)
@@ -387,6 +389,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             merged_since,
             work,
             daily,
+            rows,
             scan_reverts,
             actor,
         } => {
@@ -396,7 +399,19 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             };
             let ledger = open(&path)?;
             if daily {
-                return Ok(Outcome::One(ledger.daily(&ledger.now()?)??));
+                let now = ledger.now()?;
+                let mut prs = ledger.merged_prs(&now)?;
+                if rows {
+                    return work::items(prs);
+                }
+                let machines = Machines::load(&path)?;
+                let read = machines.add(&mut prs, machines.ask(machines::DAILY, false));
+                meta.source_freshness = read.map(|m| json!({ "machines": m }));
+                return Ok(Outcome::One(ledger.daily(
+                    &now,
+                    &machines.machine,
+                    prs,
+                )??));
             }
             if scan_reverts {
                 let lanes = ledger.stats(&cohort, false)??;

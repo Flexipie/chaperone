@@ -31,7 +31,8 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 - **Success:** one `{ok: true, data, meta}` on stdout.
 - **Failure:** one `{ok: false, error: {code, message, retryable, details}, meta}` on stderr.
 - **`meta`:** `{cli_version, schema_version, source_freshness}`. `schema_version` is the ledger's `PRAGMA user_version`.
-  `source_freshness` is null but on the commands marked with it, `inbox` and `queue list` only when they read another machine.
+  `source_freshness` is null but on the commands marked with it, `inbox`, `queue list` and `stats --daily` only when they
+  read another machine.
 - Text output (`lane`, `report` and the like without `--format` or `--json`) and `--help` are for people and are not part
   of the contract. Nor is the terminal UI that `chaperone` opens with no command.
 

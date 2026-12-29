@@ -18,7 +18,7 @@ use super::data::{
     REPOS, age, checks_itself, count, lasted, local, now, short, str, until, with_key, works,
 };
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
-use crate::inbox::span;
+use crate::inbox::{decide, span};
 use crate::lane::{COUNTED, spent, started, symbol};
 use crate::lanes::MERGING;
 use crate::orchestrate::ago;
@@ -630,11 +630,12 @@ impl Ui<'_> {
     fn item(&self, app: &App, row: &Value, width: usize) -> Vec<Line<'static>> {
         let lane = lane_id(row).and_then(|l| app.lane(l));
         let brief = lane.map_or(&Value::Null, |l| &l["handoff"]["handoff"]["brief"]);
+        let decide = decide(row);
         let mut out = Prose::new(width);
         if row["group"] == "queue" || row["group"] == "repo" {
             out.field("Repo", str(row, "repo"));
             out.field("Task", str(row, "key"));
-        } else if app.page.is_none() {
+        } else if app.page.is_none() && row["decide"].is_null() {
             let title = lane.map_or(str(row, "title"), |l| str(l, "title"));
             out.field("Lane", &format!("{}  {title}", key(row)));
         }
@@ -642,27 +643,35 @@ impl Ui<'_> {
             let text = format!("{}, read {} ago", str(row, "machine"), span(secs));
             out.field("Machine", &text);
         }
+        if let Some(d) = &decide {
+            let label = if row["to"] == "orchestrator" {
+                "Asks orch."
+            } else {
+                "Asks"
+            };
+            out.strong(label, &d.asks);
+            for (label, text) in [
+                ("Where", &d.place),
+                ("Why", &d.why),
+                ("Checked", &d.checked),
+                ("A yes", &d.yes),
+                ("Advice", &d.advice),
+            ] {
+                out.field(label, text);
+            }
+        }
         match str(row, "group") {
             "question" => {
-                let label = if row["to"] == "orchestrator" {
-                    "Asks orch."
-                } else {
-                    "Asks"
-                };
-                out.field("Why", str(row, "cause"));
-                out.strong(label, str(row, "question"));
-                out.field("Recommends", str(row, "recommendation"));
                 for (i, option) in row["options"].as_array().into_iter().flatten().enumerate() {
                     let label = if i == 0 { "Options" } else { "" };
                     out.field(label, &format!("- {}", option.as_str().unwrap_or_default()));
                 }
-                out.field("Blocks", str(row, "blocks"));
-                out.field("Yes runs", str(row, "act"));
-                out.field("Link", str(row, "link"));
                 out.field("Answer", str(&row["answer"], "text"));
             }
             "ready" => {
-                out.field("PR", str(row, "pr"));
+                if decide.is_none() {
+                    out.field("PR", str(row, "pr"));
+                }
                 if row["state"] == MERGING {
                     out.strong("Merges", str(row, "says"));
                 }

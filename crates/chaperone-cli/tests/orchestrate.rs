@@ -249,7 +249,7 @@ impl Setup {
         let to = format!("--to={to}");
         let reason = format!("--reason=question.{reason}");
         let ask = ["ask", "--work", work, &to, &reason, "Cut it?"];
-        let more = ["--recommend=yes", "--blocks=the export"];
+        let more = ["--recommend=yes", "--checked=c", "--blocks=the export"];
         self.ok("lane", &[&ask[..], &more].concat())["event_id"].to_string()
     }
 
@@ -411,10 +411,9 @@ impl Setup {
         assert_eq!(sections[0]["name"], "Why this exists");
         let page = sections.iter().find(|s| s["name"] == "Merge order");
         let page = page.map_or("", |s| s["rows"][0]["text"].as_str().unwrap());
-        let start = format!("ready  o/r#{work}  o/r#9{work}");
+        let start = format!("ready  o/r#{work}  Merge o/r#9{work}, \"t\"?");
         let inbox = self.inbox();
         let row = inbox.lines().find_map(|l| l.strip_prefix(&start)).unwrap();
-        let row = row.strip_suffix("  (t)").unwrap();
         assert_eq!(row.trim_start(), page);
         page.into()
     }
@@ -749,7 +748,11 @@ fn a_question_the_orchestrator_asks_the_owner_stays_theirs() {
         "--to=owner",
         "--reason=question.scope",
     ];
-    let ask = [&ask[..], &["CSV too?", "--recommend=yes", "--blocks=all"]].concat();
+    let ask = [
+        &ask[..],
+        &["CSV too?", "--recommend=yes", "--checked=c", "--blocks=all"],
+    ]
+    .concat();
     let id = s.ok(&s.holder(), &ask)["event_id"].to_string();
     let why = s.refused(&s.holder(), &["answer", &id, "Yes.", "--why", "w"]);
     assert!(why.contains("the owner's"), "{why}");
@@ -762,7 +765,7 @@ fn a_question_with_a_command_is_the_owners_while_an_orchestrator_runs() {
     let plain = s.ask("1", "owner", "scope");
     for to in ["owner", "orchestrator"] {
         let ask = ["ask", "--work=1", "--to", to, "--reason=question.scope"];
-        let rest = ["Four?", "--recommend=yes", "--blocks=all"];
+        let rest = ["Four?", "--recommend=yes", "--checked=c", "--blocks=all"];
         let command = ["--", "queue", "limit", "4"];
         let id = s.ok("lane", &[&ask[..], &rest, &command].concat())["event_id"].take();
         let row = |id: &Value| {
@@ -914,7 +917,11 @@ fn a_choice_on_a_queued_item_is_overruled_before_its_lane_starts() {
             "--to=orchestrator",
             "--reason=question.product",
         ];
-        let ask = [&ask[..], &[question, "--recommend=yes", "--blocks=all"]].concat();
+        let ask = [
+            &ask[..],
+            &[question, "--recommend=yes", "--checked=c", "--blocks=all"],
+        ]
+        .concat();
         let asked = s.ok(&s.holder(), &ask)["event_id"].to_string();
         let answer = ["answer", &asked, choice, "--why", "smaller"];
         s.ok(&s.holder(), &answer)["event_id"].to_string()
@@ -956,7 +963,11 @@ fn a_ready_lane_with_an_overruled_choice_is_not_to_merge_until_a_new_handoff_or_
             "--to=orchestrator",
             "--reason=question.product",
         ];
-        let ask = [&ask[..], &[question, "--recommend=yes", "--blocks=all"]].concat();
+        let ask = [
+            &ask[..],
+            &[question, "--recommend=yes", "--checked=c", "--blocks=all"],
+        ]
+        .concat();
         let asked = s.ok("lane", &ask)["event_id"].to_string();
         let answer = ["answer", &asked, "Cut it.", "--why", "w"];
         let id = s.ok(&s.holder(), &answer)["event_id"].to_string();
@@ -1094,7 +1105,7 @@ fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
     refused(&s.holder(), "has no plan");
     let ask = |reason: &str, question: &str| {
         let args = ["ask", "--key", "o/r#1", "--to=owner", reason, question];
-        let more = ["--recommend=yes", "--blocks=the export"];
+        let more = ["--recommend=yes", "--checked=c", "--blocks=the export"];
         s.command(&s.holder(), &[&args[..], &more].concat())
             .output()
             .unwrap()
@@ -1193,6 +1204,54 @@ fn the_brief_is_one_page() {
     let more = "and 2 more: --json lists them";
     assert!(queue.ends_with(more), "{queue}");
     assert!(!page.contains("o/s"), "{page}");
+}
+
+/// (cases many, none, failed-read)
+#[test]
+fn the_brief_and_the_lanes_task_have_what_the_owner_decided() {
+    let s = Setup::new(1);
+    let lane = || s.ok("lane", &["work", "get", "1"])["owner_decisions"].clone();
+    let add = |what: &str, on: &[&str]| {
+        let add = ["decision", "add", what, "--why", "y"];
+        s.ok("owner", &[&add[..], on].concat())["event_id"].to_string()
+    };
+    assert_eq!(lane(), Value::Null);
+    assert_eq!(s.brief()["owner_decided"], json!([]));
+    add("theirs", &["--repo", "o/s"]);
+    assert_eq!(lane(), Value::Null);
+    let first = add("d1", &["--repo", "O/R"]);
+    for n in 2..=12 {
+        add(&format!("d{n}"), &["--all-repos"]);
+    }
+    let shown = lane();
+    let newest = shown["newest"].as_array().unwrap();
+    assert_eq!((newest.len(), &shown["left_out"]), (10, &json!(2)));
+    assert_eq!(
+        (&newest[0]["what"], &newest[0]["why"]),
+        (&json!("d12"), &json!("y"))
+    );
+    let note = shown["note"].as_str().unwrap();
+    assert!(note.contains("never an approval"), "{note}");
+    assert!(note.contains("list --repo o/r`"), "{note}");
+
+    let decided = s.brief()["owner_decided"].clone();
+    assert_eq!(decided.as_array().unwrap().len(), 12);
+    let last = decided[11].as_str().unwrap();
+    assert!(
+        last.starts_with(&first) && last.contains("d1  (why: y)"),
+        "{last}"
+    );
+    s.ok("owner", &["decision", "withdraw", &first]);
+    assert_eq!(s.brief()["owner_decided"].as_array().unwrap().len(), 11);
+    assert_eq!(lane()["left_out"], 1);
+
+    let conn = rusqlite::Connection::open(s.path("ledger.db")).unwrap();
+    let broken = "UPDATE events SET payload_json = '{' WHERE kind = 'decision.recorded'";
+    conn.execute(broken, []).unwrap();
+    for args in [&["work", "get", "1"][..], &["decision", "list"]] {
+        let out = s.command("lane", args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+    }
 }
 
 #[test]
@@ -2704,7 +2763,11 @@ fn a_paused_orchestrator_does_nothing_by_itself_until_it_is_resumed() {
     let why = "the owner paused o/r's orchestrator";
     let about = format!("question:{a}");
     let ask = ["ask", "--work=1", "--to=owner", "--reason=question.scope"];
-    let ask = [&ask[..], &["Cut it?", "--recommend=yes", "--blocks=all"]].concat();
+    let ask = [
+        &ask[..],
+        &["Cut it?", "--recommend=yes", "--checked=c", "--blocks=all"],
+    ]
+    .concat();
     for args in [
         &["answer", &a, "Yes."][..],
         &["decide", &about, "--why", "w"],
@@ -3623,7 +3686,7 @@ fn a_lanes_questions_are_the_orchestrators_while_full_send_is_on() {
     let risk = s.ask("1", "owner", "verdict_no");
     let one_way = s.ask("1", "owner", "one_way");
     let ask = ["ask", "--work=1", "--to=owner", "--reason=question.size"];
-    let rest = ["Four?", "--recommend=yes", "--blocks=all"];
+    let rest = ["Four?", "--recommend=yes", "--checked=c", "--blocks=all"];
     let command = ["--", "queue", "limit", "4"];
     let command = s.ok("lane", &[&ask[..], &rest, &command].concat())["event_id"].to_string();
     let judged = |id: &str| s.judge().contains(&format!("question:{id}"));

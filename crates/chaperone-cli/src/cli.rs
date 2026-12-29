@@ -3,6 +3,7 @@
 mod attention;
 mod bots;
 mod check;
+mod decision;
 mod evidence;
 mod finding;
 mod pipeline;
@@ -29,6 +30,7 @@ use crate::said;
 pub use attention::AttentionCmd;
 pub use bots::{BotArgs, BotsCmd};
 pub use check::{CheckCmd, OverturnKind, RunKind, WaiveKind};
+pub use decision::DecisionCmd;
 pub use evidence::EvidenceCmd;
 pub use finding::{FindingCmd, LabelArgs};
 pub use pipeline::PipelineCmd;
@@ -190,7 +192,9 @@ pub enum Cmd {
     Ask(AskArgs),
     /// What needs you, across repos and machines
     ///
-    /// What needs you, across repos, one line each: open questions, answers
+    /// What needs you, across repos, one line each, under an open question and a PR ready to
+    /// merge an indented line for each of where, why, what was checked, what a yes does and the
+    /// advice: open questions, answers
     /// their lane has not read yet, lanes ready to merge, lanes blocked or
     /// stopped, what `queue run` does not start until you act and orchestrators
     /// nothing wakes, then the newest choices orchestrators made for you
@@ -265,14 +269,16 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    #[command(subcommand)]
+    Decision(DecisionCmd),
     /// The one page of a repo an orchestrator starts from
     ///
     /// The one page an orchestrator starts from, of one repo: what waits for
     /// its judgement (each with the id `decide` takes), the owner's open
     /// questions, the lanes, which of them change the same files (by their
     /// newest diff check), the queue, the other machines' lanes and queues
-    /// as last read, the limits, what was chosen for the owner and the newest
-    /// decisions. At most 20 lines each, and how many more. First what the session before this one wrote
+    /// as last read, the limits, what the owner decided (`decision list`),
+    /// what was chosen for the owner and the newest decisions. At most 20 lines each, and how many more. First what the session before this one wrote
     /// of its chat with the owner (`summarize`), whole. Read-only
     Brief {
         /// owner/name or a path to its checkout
@@ -387,9 +393,13 @@ pub enum Cmd {
         /// days beside the 7 before: how many, how many without the owner stepping
         /// in, the median hours from claim to merge and the mean of new tokens
         /// (not from the cache) a PR, each with its lanes; `prs` says by what the
-        /// owner stepped in
+        /// owner stepped in. Over every machine in machines.toml, of another one as
+        /// last read: `meta.source_freshness` has the age and why one was not read
         #[arg(long, group = "cohort", conflicts_with = "scan_reverts")]
         daily: bool,
+        /// This machine's merged PRs alone, for another machine's `--daily`
+        #[arg(long, hide = true, requires = "daily")]
+        rows: bool,
         /// First record each revert of a merged lane's PR on its repo's
         /// default branch (gh api), so `reverts` is known
         #[arg(long)]
@@ -764,6 +774,12 @@ impl Cmd {
             Cmd::Spec(SpecCmd::Get { .. } | SpecCmd::List) => None,
             Cmd::Usage(UsageCmd::Report { .. }) => Some("usage report"),
             Cmd::Attention(AttentionCmd::Record { .. }) => Some("attention record"),
+            Cmd::Decision(cmd) => match cmd {
+                DecisionCmd::Add { .. } => Some("decision add"),
+                DecisionCmd::Replace { .. } => Some("decision replace"),
+                DecisionCmd::Withdraw { .. } => Some("decision withdraw"),
+                DecisionCmd::List { .. } => None,
+            },
             Cmd::Ask(_) => Some("ask"),
             Cmd::Answer { .. } => Some("answer"),
             Cmd::Orchestrate { .. } => Some("orchestrate"),
@@ -885,6 +901,9 @@ pub struct AskArgs {
     /// The answer you recommend, and why
     #[arg(long)]
     pub recommend: String,
+    /// What you checked before you asked, and what it showed. A question to the owner, or with a command, needs it
+    #[arg(long)]
+    pub checked: Option<String>,
     /// One possible answer (repeat the flag for more): give them where there
     /// are any to choose from
     #[arg(long)]

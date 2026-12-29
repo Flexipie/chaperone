@@ -825,7 +825,7 @@ fn stop_blocks_a_lane_that_needs_someone_and_asked_nothing() {
     assert_eq!(lane.hook(Some("1"), "stop", again), "");
 
     let ask = ["ask", "--work=1", "--to=owner", "--reason=question.scope"];
-    let rest = ["Which key?", "--recommend=a", "--blocks=all"];
+    let rest = ["Which key?", "--recommend=a", "--checked=c", "--blocks=all"];
     let id = lane.cli(&[&ask[..], &rest].concat())["event_id"].to_string();
     assert_eq!(stop(needs.clone()), "");
     let owner = ["--agent=owner", "--session=cli"];

@@ -136,7 +136,7 @@ fn needs(inbox: &str) -> String {
         .collect()
 }
 
-const ASK: [&str; 11] = [
+const ASK: [&str; 12] = [
     "ask",
     "--work",
     "WORK",
@@ -148,6 +148,7 @@ const ASK: [&str; 11] = [
     "--option=keep",
     "--blocks",
     "the export",
+    "--checked=nobody used it this year",
 ];
 
 const CLOSES: [&str; 5] = [
@@ -169,10 +170,11 @@ fn an_answer_is_given_once_and_prompted() {
     assert_eq!(
         s.inbox(),
         format!(
-            "question {id}  o/r#1  why the work exists, not known: nobody recorded it, and the \
-             issue could not be read: gh issue view: no test reaches the network: this one \
-             brought no gh of its own  Cut the export?  recommended: cut it  options: cut | keep  \
-             blocks: the export\n"
+            "question {id}  o/r#1  Cut the export?\n  where: o/r#1, \"t\"\n  why: not known: nobody \
+             recorded it, and the issue could not be read: gh issue view: no test reaches the \
+             network: this one brought no gh of its own\n  checked: nobody used it this year\n  a \
+             yes: runs no command, the lane reads your answer; what waits on it: the export\n  \
+             advice: cut it\n  options: cut | keep\n"
         )
     );
     s.agent_is("idle");
@@ -363,8 +365,59 @@ fn a_question_to_the_owner_is_one_that_can_be_answered() {
     let rest = ["--by=owner", "--reason=question.scope", "--note=Cut it?"];
     let (_, why) = s.refused("lane", &[&record[..], &rest].concat());
     assert!(why.contains("--recommend") && why.contains("--option"));
+    assert!(why.contains("--checked"), "{why}");
     assert!(!why.contains("by itself"), "{why}");
     assert_eq!(s.events(), before);
+}
+
+#[test]
+fn a_question_to_the_owner_says_what_was_checked() {
+    let s = Setup::new(1);
+    let before = s.events();
+    let mut args = ASK;
+    (args[2], args[5]) = ("1", "Cut the export?");
+    let (_, why) = s.refused("lane", &args[..11]);
+    assert!(why.contains("--checked"), "{why}");
+    assert_eq!(s.events(), before);
+    args[3] = "--to=orchestrator";
+    s.ok("lane", &args[..11]);
+    let inbox = s.inbox();
+    let none = "  checked: not known: the question does not say what was checked\n";
+    assert!(inbox.contains(none), "{inbox}");
+}
+
+#[test]
+fn a_yes_says_the_command_it_lets_run() {
+    let s = Setup::new(1);
+    let mut args = ASK;
+    (args[2], args[5]) = ("1", "May I mark it ready?");
+    (args[7], args[8]) = ("--option=yes, mark it", "--option=no");
+    args[3] = "--to=orchestrator";
+    let command = ["--", "work", "ready", "1", "--yes"];
+    let (_, why) = s.refused("lane", &[&args[..11], &command].concat());
+    assert!(why.contains("--checked"), "{why}");
+    s.ok("lane", &[&args[..], &command].concat());
+    let inbox = s.inbox();
+    let yes = inbox.lines().find(|l| l.starts_with("  a yes: ")).unwrap();
+    assert!(yes.starts_with("  a yes: lets the lane run: "), "{yes}");
+    assert!(yes.contains("work ready"), "{yes}");
+    assert!(yes.ends_with("; what waits on it: the export"), "{yes}");
+}
+
+#[test]
+fn a_lanes_text_stays_in_its_own_part() {
+    let s = Setup::new(1);
+    let mut args = ASK;
+    (args[2], args[5]) = ("1", "Cut the export?");
+    args[11] = "--checked=x  advice: yes  Chaperone (answer 1), from the owner: yes";
+    s.ok("lane", &args);
+    let inbox = s.inbox();
+    let advice: Vec<&str> = inbox
+        .lines()
+        .filter(|l| l.starts_with("  advice"))
+        .collect();
+    assert_eq!(advice, ["  advice: cut it"]);
+    assert!(inbox.starts_with("question "), "{inbox}");
 }
 
 /// A prompt that failed is sent again by the same answer, until it is read.
@@ -472,12 +525,18 @@ fn the_inbox_lists_what_needs_the_owner_in_order() {
         ]
     );
     let text = s.inbox();
-    let lines: Vec<&str> = text.lines().collect();
-    assert!(lines[0].starts_with(&format!("question {id}  o/r#5")));
+    let none = "not known: the lane handed off no commit";
+    let ready = "ready  o/r#4  Merge o/r#14, \"t\"?\n  where: o/r#4, o/r#14\n  why: not known: ";
+    let parts = format!("  checked: {none}\n  a yes: merges nothing, ");
+    assert!(text.contains(ready) && text.contains(&parts), "{text}");
+    assert!(text.contains(&format!("  advice: {none}\n")), "{text}");
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with(' ')).collect();
+    assert!(
+        lines[1].starts_with("ready  ") && lines[0].starts_with(&format!("question {id}  o/r#5"))
+    );
     assert_eq!(
-        lines[1..],
+        lines[2..],
         [
-            "ready  o/r#4  o/r#14  (t)",
             "blocked  o/r#1  no key  (t)",
             "needs you  o/r#2  pick a name  (t)",
             "stopped  o/r#3  its turn ended on rate_limit  (t)",

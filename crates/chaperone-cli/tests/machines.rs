@@ -13,12 +13,13 @@ use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
 const BOTH: &str = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'host'\n";
-const ASK: [&str; 6] = [
+const ASK: [&str; 7] = [
     "ask",
     "--work=1",
     "--to=owner",
     "--reason=question.scope",
     "--recommend=x",
+    "--checked=c",
     "--blocks=all",
 ];
 
@@ -159,7 +160,17 @@ impl Setup {
     }
 }
 
-const WHY: &str = "why the work exists, not known: nobody recorded it, and the issue could not be \
+fn until(what: &str, done: &dyn Fn() -> bool) {
+    for _ in 0..300 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("never: {what}");
+}
+
+const WHY: &str = "not known: nobody recorded it, and the issue could not be \
     read: gh issue view:";
 
 /// Both ledgers give the question the same id. The text reaches the server's
@@ -169,15 +180,22 @@ fn an_answer_goes_to_the_ledger_that_asked() {
     let s = Setup::new(BOTH);
     let id = s.ask("laptop", "Here?");
     assert_eq!(s.ask("server", "There?"), id);
-    assert_eq!(
-        s.inbox(),
+    let inbox = s.inbox();
+    let part = |key: &str| {
         format!(
-            "question {id}  o/laptop#1  {WHY}  Here?  recommended: x  blocks: all\n\
-             question server:{id}  o/server#1  {WHY}  There?  recommended: x  blocks: all\n\
-             not looked after  o/laptop  at off, timer never ran\n\
-             not looked after  server:o/server  at off, timer never ran\n"
+            "\n  checked: c\n  a yes: runs no command, the lane reads your answer; what waits on it: \
+             all\n  advice: x\n{key}"
         )
-    );
+    };
+    for said in [
+        format!("question {id}  o/laptop#1  Here?\n  where: o/laptop#1, \"t\"\n  why: {WHY}"),
+        format!("question server:{id}  o/server#1  There?\n  where: o/server#1, "),
+        part("question server:"),
+        part("not looked after  o/laptop  at off, timer never ran\n"),
+        "not looked after  server:o/server  at off, timer never ran\n".into(),
+    ] {
+        assert!(inbox.contains(&said), "{said}\n{inbox}");
+    }
     let (there, text) = (format!("server:{id}"), "it's $HOME; `id` \"ok\"");
     let out = s.run("laptop", "owner", &["answer", &there, text]);
     assert!(out.status.success(), "{out:?}");
@@ -235,10 +253,7 @@ fn an_unreachable_machine_shows_its_last_rows_and_takes_no_answer() {
         out["data"]["items"].as_array().unwrap().len()
     };
     assert_eq!((in_repo("O/Server"), in_repo("o/else")), (1, 0));
-    assert!(
-        s.inbox()
-            .contains("There?  recommended: x  blocks: all  (under 1m old)")
-    );
+    assert!(s.inbox().contains("There?  (under 1m old)\n  where: "));
     let there = format!("server:{id}");
     let (exit, code, _) = s.refused(&["answer", &there, "Yes."]);
     assert_eq!((exit, code.as_str()), (5, "runtime_unavailable"));
@@ -453,15 +468,6 @@ fn a_hanging_machine_does_not_delay_a_list() {
         let out = s.run("laptop", "owner", &["inbox"]);
         String::from_utf8(out.stdout).unwrap()
     };
-    let until = |what: &str, done: &dyn Fn() -> bool| {
-        for _ in 0..300 {
-            if done() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        panic!("never: {what}");
-    };
     let first = inbox();
     assert!(
         first.starts_with("last read  server  it was never read"),
@@ -473,7 +479,7 @@ fn a_hanging_machine_does_not_delay_a_list() {
     assert_eq!(s.calls(), 1);
     std::fs::remove_file(s.path("hang")).unwrap();
     until("its rows", &|| {
-        inbox().contains("There?  recommended: x  blocks: all  (under 1m old)")
+        inbox().contains("There?  (under 1m old)\n  where: ")
     });
 }
 
@@ -964,6 +970,7 @@ fn an_answer_for_a_lane_there_is_the_owners_only_when_they_typed_it_here() {
         ];
         let rest = [
             "--recommend=yes",
+            "--checked=c",
             "--blocks=all",
             "--",
             "queue",
@@ -1521,6 +1528,55 @@ fn merged_lanes(s: &Setup, machine: &str, day: &str, minutes_to_merge: &[i64]) {
                 .unwrap();
         }
     }
+}
+
+/// The merged lanes, the PRs and the server's `source_freshness`.
+fn daily(s: &Setup) -> (Value, Value, Value) {
+    let mut out = s.on("laptop", &["stats", "--daily"]);
+    let read = out["meta"]["source_freshness"]["machines"]["server"].take();
+    let data = &mut out["data"];
+    let lanes = data["total"]["week"]["now"]["merged"]["lanes"].take();
+    (lanes, data["prs"].take(), read)
+}
+
+#[test]
+fn the_daily_numbers_keep_those_last_read_of_a_machine_and_wait_for_none() {
+    let s = Setup::new(BOTH);
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    let sql = "SELECT date('now', '-2 days')";
+    let day: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
+    merged_lanes(&s, "laptop", &day, &[10]);
+    merged_lanes(&s, "server", &day, &[20, 30]);
+    std::fs::write(s.path("hang"), "").unwrap();
+    let (lanes, _, read) = daily(&s);
+    assert_eq!(lanes, json!([2]));
+    assert_eq!(
+        read,
+        json!({"status": "kept", "error": null, "age_secs": null})
+    );
+    std::fs::remove_file(s.path("hang")).unwrap();
+    let all = json!([2, "server:2", "server:3"]);
+    until("its numbers", &|| daily(&s).0 == all);
+
+    s.down(true);
+    until("why it was not read", &|| daily(&s).2["status"] == "error");
+    let (lanes, prs, read) = daily(&s);
+    assert_eq!(lanes, all);
+    assert!(read["error"].as_str().unwrap().contains("no route"));
+    assert!(read["age_secs"].is_u64() && prs[1]["age_secs"].is_u64());
+    assert_eq!(
+        [&prs[0]["machine"], &prs[1]["machine"]],
+        ["laptop", "server"]
+    );
+
+    s.down(false);
+    let usage = r#"{"ok": false, "error": {"code": "usage", "message": "unexpected --rows"}}"#;
+    s.script("server/chaperone", &format!("echo '{usage}' >&2; exit 2"));
+    until("that it is too old", &|| {
+        let why = daily(&s).2["error"].take();
+        why == "server: unexpected --rows"
+    });
+    assert_eq!(daily(&s).0, all);
 }
 
 fn report(s: &Setup) -> (Value, String) {

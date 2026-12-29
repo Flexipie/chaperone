@@ -127,7 +127,7 @@ impl Machine {
         let lines = String::from_utf8(out.stdout).unwrap();
         let lines = lines.lines().filter(|l| {
             let orchestrator = ["looked after  ", "not looked after  ", "not woken  "];
-            !orchestrator.iter().any(|state| l.starts_with(state))
+            !l.starts_with("  ") && !orchestrator.iter().any(|state| l.starts_with(state))
         });
         lines.map(String::from).collect()
     }

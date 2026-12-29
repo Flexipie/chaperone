@@ -122,6 +122,7 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
         note: Some("which?".into()),
         ask: Some(chaperone_core::checks::AskInput {
             recommendation: "blue".into(),
+            checked: Some("the code".into()),
             options: Vec::new(),
             blocks: "all".into(),
             link: None,
@@ -3075,23 +3076,42 @@ fn the_bots_fit_80_columns_and_a_tiny_screen_and_one_that_never_ran() {
 }
 
 #[test]
-fn a_question_starts_with_why_the_work_exists() {
-    let mut asked = question(1, "keep it?");
-    let line = |row: &Value| crate::inbox::line(row, "");
-    let older = line(&asked);
-    assert!(older.starts_with("question 10  o/r#1  keep it?"), "{older}");
-    asked["cause"] = json!("stored: \"Ann lost a draft.\"");
-    let shown = line(&asked);
-    let why = "question 10  o/r#1  why the work exists, stored: \"Ann lost a draft.\"  keep it?";
-    assert!(shown.starts_with(why), "{shown}");
+fn an_item_for_the_owner_shows_its_six_parts() {
+    let parts = json!({"asks": "keep it?", "where": "o/r#1, a draft", "why": "Ann lost a draft",
+        "checked": "the log", "yes": "runs no command", "advice": "keep", "by_hand": []});
+    let labels = ["Asks", "Where", "Why", "Checked", "A yes", "Advice"];
+    let fields = ["asks", "where", "why", "checked", "yes", "advice"];
+    for mut row in [question(1, "keep it?"), ready(1)] {
+        row["decide"] = parts.clone();
+        let lines = screen(&mut app(vec![row], vec![]), 100, 30);
+        let at = labels.iter().zip(fields).map(|(label, field)| {
+            let said = format!("{label:<12}{}", parts[field].as_str().unwrap());
+            let at = lines.iter().position(|l| l.contains(&said));
+            at.unwrap_or_else(|| panic!("{said}: {lines:#?}"))
+        });
+        assert!(at.collect::<Vec<_>>().is_sorted(), "{lines:#?}");
+    }
+}
 
-    let lines = screen(&mut app(vec![asked], vec![]), 100, 30);
-    let at = |label: &str, text: &str| {
-        let mut lines = lines.iter();
-        lines.position(|l| l.contains(label) && l.contains(text))
-    };
-    let why = at("Why ", "stored: \"Ann lost a draft.\"");
-    assert!(why.is_some() && why < at("Asks ", "keep it?"), "{lines:#?}");
+#[test]
+fn an_item_of_an_older_chaperone_says_what_it_does_not_know() {
+    let mut asked = question(1, "keep it?");
+    asked["recommendation"] = json!("keep");
+    let shown = screen(&mut app(vec![asked], vec![]), 100, 30).join("\n");
+    let none = "not known: an older chaperone wrote this item";
+    for said in [
+        "Asks        keep it?".to_string(),
+        format!("Checked     {none}"),
+        format!("A yes       {none}"),
+        "Advice      keep".into(),
+    ] {
+        assert!(shown.contains(&said), "{said}: {shown}");
+    }
+    let shown = screen(&mut app(vec![ready(1)], vec![]), 100, 30).join("\n");
+    assert!(
+        shown.contains("Merge o/r#9, \"t\"?") && shown.contains(none),
+        "{shown}"
+    );
 }
 
 fn sent(mut row: Value) -> Value {

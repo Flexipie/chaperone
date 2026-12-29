@@ -12,7 +12,7 @@ One row in `events`. The log is the truth, and every other table is a fold of it
 | --- | --- | --- |
 | `id` | integer | Log order. Assigned by the write, never reused. |
 | `kind` | text | One of the M1 kinds below. A reserved kind is refused. |
-| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `bot.asked`, `dossier.noted`, `backlog.prioritised`, the `usage.reported` of a review no lane ran and the `full_send.switched` of a queued issue. |
+| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `bot.asked`, `decision.*`, `dossier.noted`, `backlog.prioritised`, the `usage.reported` of a review no lane ran and the `full_send.switched` of a queued issue. |
 | `spec_id` | integer, nullable | On `spec.*`, and on `lane.created` with `--spec`. |
 | `actor` | `{agent, session}` | From `--agent` and `--session`, or `DAISY_AGENT` and `DAISY_SESSION`. |
 | `idempotency_key` | text, nullable, unique | The same key and kind returns the stored event. A key of another kind is `invalid_input`. |
@@ -134,7 +134,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Type | What happened | Its fields |
 | --- | --- | --- |
-| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `link`, `act` (what a yes lets the lane run) |
+| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets the lane run) |
 | `answered` | Its answer; the first stands | `answers` (the `asked` event), and from `answer` `to_lane` (true), optional `why` (a choice made for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` event with the words) |
 | `read` | The answer reached the lane | `answers` |
 | `prompted` | A prompt reached the lane | `body` (from `hook prompt` only: the prompt on one line, at most 4000 characters) |
@@ -144,17 +144,12 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |
 | `settled`, `resumed` | A finished lane is done with what it was told, or works again | `after` (the event it was told by, or the `settled`), `commit` (the branch's head) |
 
-### Dossier
+### No longer used
 
-| Kind | Command | Payload |
+| Kind | Until | Payload |
 | --- | --- | --- |
-| `dossier.noted` | none since #311; nothing reads it | `key`, `note`, optional `links` (`{kind, ref}` each), `supersedes` |
-
-### Backlog
-
-| Kind | Command | Payload |
-| --- | --- | --- |
-| `backlog.prioritised` | none since #309; nothing reads it | `repo`, `order` (issue keys), `after` (the order it was built from, or null) |
+| `dossier.noted` | #311 | `key`, `note`, `links`, `supersedes` |
+| `backlog.prioritised` | #309 | `repo`, `order`, `after` |
 
 ### Queue
 
@@ -199,11 +194,13 @@ A repo's level is `auto` when its `queue.switched` is on, else `watch` when its
 
 A session's newest one stands.
 
-### Bots
+### Bots and decisions
 
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `bot.asked` | `bots pause`, `bots resume` | `bot` (its id), `act` (`pause` or `resume`) |
+| `decision.recorded` | `decision add`, `decision replace` | `repo` (absent: all), `what`, `why`, `replaces` (an id). No approval |
+| `decision.withdrawn` | `decision withdraw` | `repo`, `decision` (an id) |
 
 A bot's newest one stands.
 
@@ -222,7 +219,7 @@ A count the CLI did not give is null, never 0. Totals are sums over these events
 | `harness` | Session the harness ran (`origin` `harness`) | `phase` (`review`, `tidy` or `explain`; on old lanes also `plan` or `verdict`), `lens`, optional `account`, `pr` (`review pr` only, with no lane) |
 | `side` | Run of another CLI (`origin` `record`), none since #635 | |
 
-Events before #337 can hold `cost_usd`, which nothing reads. Codex events before #217 count the
+Codex events before #217 count the
 cache in `uncached_input`.
 
 ## `check.finished` payloads
