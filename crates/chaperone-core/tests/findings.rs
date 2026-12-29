@@ -1,7 +1,7 @@
 mod common;
 
 use chaperone_core::checks::{FindingMove, RECHECK_WAIVER, Recorded, SIZE_WAIVER};
-use chaperone_core::full_send::{FullSend, Waived};
+use chaperone_core::full_send::{Under, Waived};
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::pipeline::Fact;
 use chaperone_core::said::Said;
@@ -96,7 +96,7 @@ fn mv(
         head_sha: some(sha),
         waiver_kind: (to == "waived").then(|| "disproved".into()),
         waiver_ref: (to == "waived").then(|| "t.rs:1".into()),
-        full_send: None,
+        under: None,
     };
     l.finding_update(&actor(who), &input, false).unwrap()
 }
@@ -592,7 +592,7 @@ fn full_send_lets_only_the_orchestrator_waive_after_another_event_on_the_lane() 
             status: "waived".into(),
             reason: Some("rare".into()),
             waiver_kind: Some("accepted".into()),
-            full_send: ledger
+            under: ledger
                 .full_send_lets(&named(agent), lane, Waived::Finding(check, key))
                 .unwrap(),
             ..FindingMove::default()
@@ -641,7 +641,7 @@ fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
         switched.unwrap().unwrap();
         ledger.full_send_lets(&orchestrator, lane, SIZE).unwrap()
     };
-    let size = |on: Option<&FullSend>| {
+    let size = |on: Option<&Under>| {
         let (head, to) = ("abc1234", Some(900));
         let size = ledger.limit_waive_under(&orchestrator, lane, head, SIZE_WAIVER, to, "r", on);
         size.unwrap().map_err(|e| e.to_string())
@@ -654,7 +654,7 @@ fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
         status: "waived".into(),
         reason: Some("rare".into()),
         waiver_kind: Some("accepted".into()),
-        full_send: on.clone(),
+        under: on.clone(),
         ..FindingMove::default()
     };
     let finding = ledger.finding_update(&orchestrator, &input, false).unwrap();
@@ -674,7 +674,7 @@ fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
         "a reason lifts nothing"
     );
     let unread = FindingMove {
-        full_send: None,
+        under: None,
         ..input
     };
     let unread = ledger.finding_update(&orchestrator, &unread, false);
@@ -775,14 +775,14 @@ fn what_the_owner_took_back_is_theirs_and_an_older_binary_reads_no_waiver_as_a_c
     on.unwrap().unwrap();
     let finding = |key: &'static str| Waived::Finding(check, key);
     let lets = |what: Waived| ledger.full_send_lets(&o, lane, what).unwrap();
-    let mv = |who: &Actor, to: &str, on: Option<FullSend>| {
+    let mv = |who: &Actor, to: &str, on: Option<Under>| {
         let input = FindingMove {
             check_event_id: check,
             finding_key: "a".into(),
             status: to.into(),
             reason: Some("r".into()),
             waiver_kind: (to == "waived").then(|| "accepted".into()),
-            full_send: on,
+            under: on,
             ..FindingMove::default()
         };
         let done = ledger.finding_update(who, &input, false);

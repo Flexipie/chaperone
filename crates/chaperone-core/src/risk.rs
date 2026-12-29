@@ -2,7 +2,7 @@
 //! and what an orchestrator or a fresh agent may do on the lane at it.
 //! Who acts is as declared, like the session rules: a guard for honest agents.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -105,6 +105,27 @@ pub struct CarriedFrom {
     pub tier: Tier,
 }
 
+pub(crate) fn risk_in(conn: &Connection, work: i64, head: &str) -> Result<Risk, LedgerError> {
+    let stored: Option<Option<String>> = conn
+        .query_row(
+            "SELECT json_extract(payload_json, '$.risk') FROM events
+                  WHERE lane_id = ?1 AND kind = 'check.finished'
+                    AND json_extract(payload_json, '$.check') = 'diff'
+                    AND json_extract(payload_json, '$.producer.kind') = 'harness'
+                    AND substr(json_extract(payload_json, '$.head_sha'), 1, length(?2)) = ?2
+                  ORDER BY id DESC LIMIT 1",
+            params![work, head],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let risk = stored.flatten().and_then(|r| serde_json::from_str(&r).ok());
+    Ok(risk.unwrap_or_else(|| Risk {
+        tier: Tier::Medium,
+        why: format!("no tier measured: run `chaperone check run diff --work {work}`"),
+        orchestrator: Tier::Low,
+    }))
+}
+
 impl Ledger {
     /// Whether the actor is the owner, who has never held lane `work`: read
     /// as declared, as sessions are.
@@ -116,25 +137,7 @@ impl Ledger {
     /// prefix; empty, on any commit). With none, or one from before the
     /// tier, medium, and only low is the orchestrator's.
     pub fn risk(&self, work: i64, head: &str) -> Result<Risk, LedgerError> {
-        let stored: Option<Option<String>> = self
-            .conn()
-            .query_row(
-                "SELECT json_extract(payload_json, '$.risk') FROM events
-                  WHERE lane_id = ?1 AND kind = 'check.finished'
-                    AND json_extract(payload_json, '$.check') = 'diff'
-                    AND json_extract(payload_json, '$.producer.kind') = 'harness'
-                    AND substr(json_extract(payload_json, '$.head_sha'), 1, length(?2)) = ?2
-                  ORDER BY id DESC LIMIT 1",
-                params![work, head],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let risk = stored.flatten().and_then(|r| serde_json::from_str(&r).ok());
-        Ok(risk.unwrap_or_else(|| Risk {
-            tier: Tier::Medium,
-            why: format!("no tier measured: run `chaperone check run diff --work {work}`"),
-            orchestrator: Tier::Low,
-        }))
+        risk_in(self.conn(), work, head)
     }
 
     /// Why the actor, acting as `by`, may not do `what` on lane `work` at
