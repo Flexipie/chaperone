@@ -120,7 +120,7 @@ This guards honest agents: names and sessions are read as declared, and a proces
   `--asked` found the owner's words or another machine's chaperone makes the call (`CHAPERONE_LOCAL`).
 - **The owner's yes.** The commands with `--said` in their help are the owner's, whole or in part. An agent runs one on their
   yes: `--said` with their words as typed in its chat ([ADR 0577](decisions/0577-the-owners-yes-in-chat.md)), or `--asked`
-  with the question that had the command, unless the first word of the answer is "no". It then runs as `owner`, with every gate as it is. For another machine only
+  with the question that had the command, when the answer starts with yes, ok or approved and is no option but its yes. It then runs as `owner`, with every gate as it is. For another machine only
   `answer <machine>:<id> --said` does: the words are checked here, and that machine
   compares them with its question.
 - **A held lane.** `work update`, `work handoff` and its other writes take the pair with its live lease, else `conflict`.

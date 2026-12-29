@@ -11,6 +11,7 @@ use chaperone_core::checks::{
 };
 use chaperone_core::ledger::{Actor, EventKind, Ledger, LedgerError, Refusal};
 use chaperone_core::questions::{Answer, Question};
+use chaperone_core::queue::{approves, approving};
 use chaperone_core::risk::orchestrates;
 use chaperone_core::said::Said;
 use clap::parser::ValueSource;
@@ -373,10 +374,12 @@ fn yes<'a>(
     let text = |t: &str| flat(t).to_lowercase();
     let mut options = q.options.iter();
     let picked = options.find(|o| text(o) == text(&answer.text));
-    if picked.is_some_and(|o| !says_yes(o)) || starts_with(&answer.text, "no") {
+    if picked.is_some_and(|o| !says_yes(o)) || !approves(&answer.text) {
         return Err(format!(
-            "the owner answered question {id} with \"{}\"",
-            answer.text
+            "the owner answered question {id} with \"{}\": only its yes option, or an answer that \
+             starts with {}, lets the command run",
+            answer.text,
+            approving()
         ));
     }
     let older = |than: &Option<String>| than.as_ref().is_some_and(|at| answer.at <= *at);

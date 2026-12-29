@@ -401,6 +401,8 @@ fn a_yes_says_the_command_it_lets_run() {
     let yes = inbox.lines().find(|l| l.starts_with("  a yes: ")).unwrap();
     assert!(yes.starts_with("  a yes: lets the lane run: "), "{yes}");
     assert!(yes.contains("work ready"), "{yes}");
+    let words = "; an answer that does not start with yes or ok or approved runs nothing; ";
+    assert!(yes.contains(words), "{yes}");
     assert!(yes.ends_with("; what waits on it: the export"), "{yes}");
 }
 
