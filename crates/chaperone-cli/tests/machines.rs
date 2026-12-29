@@ -1919,7 +1919,12 @@ fn an_older_chaperone_there_stores_no_decision() {
     ] {
         let error = json!({"ok": false, "error": {"code": "usage", "message": message}});
         let error = error.to_string().replace('\'', "'\\''");
-        s.script("server/chaperone", &format!("echo '{error}' >&2; exit 2"));
+        let db = s.path("server/ledger.db").display().to_string();
+        let older = format!(
+            "case \"$*\" in *' add '*) echo '{error}' >&2; exit 2;; esac
+             exec '{BIN}' --db {db} \"$@\""
+        );
+        s.script("server/chaperone", &older);
         for why in [s.refused(&add).2, s.pass_on(&add, "tabs").unwrap_err().1] {
             assert!(why.contains("update chaperone on server"), "{why}");
             assert!(why.contains("nothing was stored"), "{why}");
@@ -1940,7 +1945,7 @@ fn the_owners_words_here_decide_there_once() {
     assert!(bare.contains("--said") && s.calls() == 0, "{bare}");
     let (_, why) = s.pass_on(&add("tabs"), "use spaces").unwrap_err();
     assert!(why.contains("no message the owner typed"), "{why}");
-    assert_eq!(s.calls(), 0);
+    assert!(!s.told_there().contains("'add'"), "{}", s.told_there());
 
     let first = s.pass_on(&add("tabs"), "use tabs").unwrap();
     let said = &first["payload"]["said"];
@@ -1966,7 +1971,7 @@ fn the_owners_words_here_decide_there_once() {
     let ended = "before a decision there was replaced or withdrawn";
     assert!(why.contains(ended), "{why}");
     let (_, why) = s.pass_on(&add("tabs"), "use tabs").unwrap_err();
-    assert!(why.contains("before there was this to approve"), "{why}");
+    assert!(why.contains(ended), "{why}");
     assert!(s.decided("server", &[]).0.is_empty());
 }
 
@@ -1991,5 +1996,61 @@ fn the_owners_answer_here_decides_there() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(s.decided("server", &[]).0.len(), 1);
     assert!(!run().status.success());
+    assert_eq!(s.decided("server", &[]).0.len(), 1);
+}
+
+#[test]
+fn old_words_bring_back_no_decision_that_ended_on_the_other_machine() {
+    let s = Setup::new(BOTH);
+    let own = ["decision", "add", "own", "--why=y", "--repo=o/laptop"];
+    let every = ["decision", "add", "every", "--why=y", "--all-repos"];
+    let ended = "before a decision there was replaced or withdrawn";
+    s.chat(&[(true, "ok", "2020-01-01T00:01:00.000Z")]);
+    let there = s.decide("laptop", &every[1..]);
+    s.decide("laptop", &["withdraw", &there]);
+    let (_, why) = s.pass_on(&own, "ok").unwrap_err();
+    assert!(why.contains(ended), "{why}");
+
+    let s = Setup::new(BOTH);
+    s.chat(&[(true, "ok", "2020-01-01T00:01:00.000Z")]);
+    let here = s.decide("laptop", &own[1..]);
+    let id = here.trim_start_matches("laptop:");
+    s.decide("laptop", &["withdraw", id]);
+    let (_, why) = s.pass_on(&every, "ok").unwrap_err();
+    assert!(why.contains(ended), "{why}");
+    s.chat(&[(true, "ok", TYPED)]);
+    s.down(true);
+    let (_, why) = s.pass_on(&own, "ok").unwrap_err();
+    assert!(why.contains("server not read: "), "{why}");
+    s.down(false);
+    s.pass_on(&own, "ok").unwrap();
+}
+
+/// `TYPED` is far ahead of the server's clock.
+#[test]
+fn one_yes_decides_there_once_whatever_the_clocks_say() {
+    let s = Setup::new(BOTH);
+    let add = ["decision", "add", "tabs", "--why=y", "--all-repos"];
+    s.chat(&[(true, "tabs", TYPED)]);
+    s.pass_on(&add, "tabs").unwrap();
+    let (_, why) = s.pass_on(&add, "tabs").unwrap_err();
+    assert!(why.contains("already used"), "{why}");
+    assert_eq!(s.decided("server", &[]).0.len(), 1);
+}
+
+#[test]
+fn a_decision_here_is_not_replaced_where_the_other_machine_would_miss_it() {
+    let s = Setup::new("machine = 'laptop'\n");
+    let old = s.decide("laptop", &["add", "tabs", "--why=y", "--all-repos"]);
+    let id = old.trim_start_matches("laptop:");
+    s.config("laptop", BOTH);
+    let (_, code, why) = s.refused(&["decision", "replace", id, "spaces", "--why=y"]);
+    assert!(
+        code == "invalid_input" && why.contains("decision add"),
+        "{why}"
+    );
+    s.decide("laptop", &["add", "spaces", "--why=y", "--all-repos"]);
+    s.decide("laptop", &["withdraw", id]);
+    assert_eq!(s.decided("laptop", &["--live"]).0.len(), 1);
     assert_eq!(s.decided("server", &[]).0.len(), 1);
 }

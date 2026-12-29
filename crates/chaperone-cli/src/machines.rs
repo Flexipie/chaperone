@@ -368,6 +368,10 @@ impl Remote {
             .map_err(|e| self.too_old(e, SAID_FLAG, "the owner's words, and nothing was answered"))
     }
 
+    pub fn name(&self) -> &str {
+        &self.machine
+    }
+
     /// `args` start with `decision` and its subcommand.
     pub fn decision(&self, args: &[String], said: Option<&Said>) -> Result<Value, CliError> {
         let unknown = ". The decision may not be stored: `chaperone decision list --live` shows \

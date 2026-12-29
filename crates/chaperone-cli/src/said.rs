@@ -220,7 +220,7 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
         };
     }
     if asked.checked {
-        let said = sent_here(&Ledger::open(db)?, cmd, &asked.typed)?;
+        let said = sent_here(&Ledger::open(db)?, db, cmd, &asked.typed)?;
         let _ = SPOKEN.set(said);
         return Ok(());
     }
@@ -235,10 +235,13 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     here(db, cmd)?;
     let ledger = Ledger::open(db)?;
     let there = decided_there(db, cmd)?;
-    let (act, machine) = match there {
+    let (mut act, machine) = match there {
         Some((act, machine)) => (act, Some(machine)),
         None => (act(&ledger, cmd, &asked.typed)?, None),
     };
+    if let Cmd::Decision(cmd) = cmd {
+        act.ended = decision::ended(&ledger, &Machines::load(db)?, cmd)?;
+    }
     // Its act names the commit, so the same one again is the same use.
     let used = match cmd {
         Cmd::Merge { .. } | Cmd::Approve { .. } => None,
@@ -264,7 +267,7 @@ pub fn passed_on() -> Option<&'static Said> {
 }
 
 /// The act of a decision another machine keeps, as that one names it, and this machine's name. When
-/// the words are too old is that one's to say: its ledger has what was decided there.
+/// the words were used is that one's to say: its ledger has what was decided there.
 fn decided_there(db: &Path, cmd: &Cmd) -> Result<Option<(Act, String)>, CliError> {
     let Cmd::Decision(cmd) = cmd else {
         return Ok(None);
@@ -305,15 +308,18 @@ fn asked_there(remote: &Remote, id: i64, text: &str) -> Result<Act, CliError> {
     ))
 }
 
-fn sent_here(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Said, CliError> {
+fn sent_here(ledger: &Ledger, db: &Path, cmd: &Cmd, typed: &str) -> Result<Said, CliError> {
     let no = |why: String| refuse(format!("{SAID_FLAG}: {why}, so nothing was done"));
     if !from_another() {
         return Err(no("only another machine's chaperone passes it".into()));
     }
     let said: Said = serde_json::from_reader(io::stdin()).map_err(|e| no(e.to_string()))?;
-    let act = act(ledger, cmd, typed)?;
+    let mut act = act(ledger, cmd, typed)?;
     if said.machine.is_none() || said.act != act.what {
         return Err(no(format!("the words are not for {}", act.what)));
+    }
+    if let Cmd::Decision(cmd) = cmd {
+        act.ended = decision::ended(ledger, &Machines::load(db)?, cmd)?;
     }
     // Two machines' clocks: no difference between them is allowed for (#682).
     if let Some(why) = act.too_old(&said.typed_at, said.message.as_deref()) {
@@ -321,6 +327,16 @@ fn sent_here(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Said, CliError> 
             Cmd::Answer { .. } => "the words are older than the question".into(),
             _ => format!("the owner typed that {why}"),
         }));
+    }
+    if let Cmd::Decision(_) = cmd {
+        // By the message or the question: the other machine's clock may be ahead of this one's.
+        let same = json!({"said.act": said.act, "said.machine": said.machine,
+            "said.message": said.message, "said.question": said.question});
+        if let Some(at) = ledger.last_at((EventKind::DecisionRecorded, None, same))? {
+            return Err(no(format!(
+                "the owner's yes was already used for this at {at}"
+            )));
+        }
     }
     Ok(said)
 }
@@ -888,24 +904,10 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         },
         _ => as_typed()?,
     };
-    let decides_on = match cmd {
-        Cmd::Decision(DecisionCmd::Add { repo, .. }) => {
-            Some(repo.clone().map(resolve_repo).transpose()?)
-        }
-        Cmd::Decision(DecisionCmd::Replace { id, .. }) => {
-            let mut all = ledger.owner_decisions(None, true)?.into_iter();
-            all.find(|d| d.id == id.1).map(|d| d.repo)
-        }
-        _ => None,
-    };
-    let ended = match decides_on {
-        Some(repo) => ledger.decisions_ended(repo.as_deref())?,
-        None => Vec::new(),
-    };
     Ok(Act {
         what,
         since,
-        ended,
+        ended: Vec::new(),
         one_way: false,
     })
 }

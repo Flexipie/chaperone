@@ -6,6 +6,7 @@ use chaperone_core::decisions::Holds;
 use chaperone_core::ledger::Ledger;
 use serde_json::{Value, json};
 
+use crate::checks::refuse;
 use crate::cli::{ActorArgs, DecisionCmd};
 use crate::inbox::span;
 use crate::machines::{Asked, DECISIONS, Machines, Remote, unread};
@@ -50,7 +51,19 @@ pub fn run(
             why,
             actor,
             ..
-        } => ledger.decision_record(&actor.or_owner()?, &what, &why, Holds::InPlaceOf(id))??,
+        } => {
+            let earlier = ledger.owner_decisions(None, false)?;
+            let earlier = earlier.iter().find(|d| d.id == id);
+            if let Some(keeper) = earlier.and_then(|d| machines.keeper(d.repo.as_deref())) {
+                return Err(refuse(format!(
+                    "decision {id} is in this machine's ledger, which {0} does not read, and {0} \
+                     keeps such decisions now: record the new one with `chaperone decision add`, \
+                     then withdraw {id}",
+                    keeper.name()
+                )));
+            }
+            ledger.decision_record(&actor.or_owner()?, &what, &why, Holds::InPlaceOf(id))??
+        }
         DecisionCmd::Withdraw {
             id: (_, id), actor, ..
         } => ledger.decision_withdraw(&actor.or_owner()?, id)??,
@@ -131,14 +144,52 @@ fn every(
     let own = ledger.owner_decisions(repo, over)?;
     let mut rows = own.iter().map(value).collect::<Result<Vec<_>, _>>()?;
     let read = machines.add(&mut rows, asked);
-    let ours = |d: &Value| match (d["repo"].as_str(), repo) {
-        (Some(of), Some(repo)) => of.eq_ignore_ascii_case(repo),
-        _ => true,
-    };
     let stands = |d: &Value| d["replaced_by"].is_null() && d["withdrawn_at"].is_null();
-    rows.retain(|d| ours(d) && (over || stands(d)));
+    rows.retain(|d| holds_for(d, repo) && (over || stands(d)));
     rows.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
     Ok((rows, read))
+}
+
+/// None: for any.
+fn holds_for(d: &Value, repo: Option<&str>) -> bool {
+    match (d["repo"].as_str(), repo) {
+        (Some(of), Some(repo)) => of.eq_ignore_ascii_case(repo),
+        _ => true,
+    }
+}
+
+/// When each decision that touches what `cmd` records ended, on any machine, and the owner's
+/// message it ended on. Refused when a machine cannot be read: words may be older than an ending there.
+pub fn ended(
+    ledger: &Ledger,
+    machines: &Machines,
+    cmd: &DecisionCmd,
+) -> Result<Vec<(String, Option<String>)>, CliError> {
+    if !matches!(cmd, DecisionCmd::Add { .. } | DecisionCmd::Replace { .. }) {
+        return Ok(Vec::new());
+    }
+    let (rows, read) = every(ledger, machines, machines.ask(DECISIONS, true), None, true)?;
+    let mut read = read.iter().flat_map(Value::as_object).flatten();
+    if let Some((name, why)) = read.find_map(|(name, fresh)| Some((name, unread(fresh)?))) {
+        return Err(refuse(format!(
+            "{name} not read: {why}. Whether the owner's words are older than a decision that ended \
+             there is not known, so nothing was stored"
+        )));
+    }
+    let repo = match cmd {
+        DecisionCmd::Add { repo, .. } => repo.clone().map(resolve_repo).transpose()?,
+        DecisionCmd::Replace { id: (on, id), .. } => {
+            let on = on.as_deref().unwrap_or(&machines.machine);
+            let earlier = rows.iter().find(|d| d["machine"] == on && d["id"] == *id);
+            earlier.and_then(|d| d["repo"].as_str()).map(String::from)
+        }
+        _ => None,
+    };
+    let text = |v: &Value| v.as_str().map(String::from);
+    let rows = rows.iter().filter(|d| holds_for(d, repo.as_deref()));
+    Ok(rows
+        .filter_map(|d| Some((text(&d["ended_at"])?, text(&d["ended_on"]))))
+        .collect())
 }
 
 /// First how each other machine was read, then a line for each decision.
