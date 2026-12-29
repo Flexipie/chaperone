@@ -74,7 +74,8 @@ pub enum CheckCmd {
     /// size cap of one whose change only makes sense whole. There the lane writes its own
     /// size reason (no --lines), which the owner can overturn. rounds, review,
     /// second-review, and --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept
-    /// (--lines) a size the lane gave its reason for, at any risk tier; with full send on, any of both
+    /// (--lines) a size the lane gave its reason for, at any risk tier; with full send on, any of both;
+    /// and one more recheck each time a fix is committed that no review is left to read
     Waive {
         kind: WaiveKind,
         #[arg(long)]
@@ -136,7 +137,8 @@ pub enum WaiveKind {
     /// The `review_attempts` cap on the commit the lane is on: its reviews count from here
     Review,
     /// One more recheck of a fix, once the lane's are used and a finding still blocks: on its
-    /// next commit, of the open findings alone (the orchestrator's once, and each with full send on, else the owner's)
+    /// next commit, of the open findings alone (the orchestrator's once, and each with full send on or of a fix
+    /// no review is left to read, else the owner's)
     Recheck,
     /// The answer of a second model on a high-risk change, when none gave one: it goes on
     /// without, until its next whole review. An agent needs the owner's words (--said, --asked)

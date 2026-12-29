@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::full_send::{self, FullSend, Waived};
+use crate::full_send::{self, Under, Waived};
 use crate::ledger::projection::{UNSETTLED, project};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
@@ -238,8 +238,8 @@ pub struct FindingMove {
     /// What backs a waiver: the commit and test, the file:line, the owner
     /// text or the follow-up issue. Required for `fixed` and `disproved`.
     pub waiver_ref: Option<String>,
-    /// The switch an orchestrator's waiver was allowed under.
-    pub full_send: Option<FullSend>,
+    /// What an orchestrator's waiver was allowed under.
+    pub under: Option<Under>,
 }
 
 /// Why a finding is waived. `fixed` and `disproved` name their proof;
@@ -524,7 +524,7 @@ impl Ledger {
         self.limit_waive_under(actor, work, head, (check, field), to, note, None)
     }
 
-    /// [`Ledger::limit_waive`] by an orchestrator while full send is `on`.
+    /// [`Ledger::limit_waive`] by an orchestrator, `under` what lets it.
     #[allow(clippy::too_many_arguments)]
     pub fn limit_waive_under(
         &self,
@@ -534,7 +534,7 @@ impl Ledger {
         (check, field): (&str, &str),
         to: Option<i64>,
         note: &str,
-        on: Option<&FullSend>,
+        under: Option<&Under>,
     ) -> Checked<Recorded> {
         if !one_line(note) {
             return invalid(format!(
@@ -554,10 +554,8 @@ impl Ledger {
         if let Some(to) = to {
             payload.rest.insert(field.into(), json!(to));
         }
-        if let Some(on) = on {
-            payload.rest.insert("full_send".into(), json!(on));
-        }
-        self.session_check_under(actor, work, payload, on, false)
+        payload.rest.extend(under.map(Under::field));
+        self.session_check_under(actor, work, payload, under, false)
     }
 
     /// The owner's overturn (#340) of lane `work`'s size reason: one
@@ -704,7 +702,7 @@ impl Ledger {
         actor: &Actor,
         work: i64,
         mut payload: Payload,
-        on: Option<&FullSend>,
+        under: Option<&Under>,
         dry_run: bool,
     ) -> Checked<Recorded> {
         payload.rest.insert(
@@ -730,9 +728,9 @@ impl Ledger {
         )?;
         let canonical =
             canonical_string(&json!({"work": work, "payload": stored, "after": latest}));
-        let of = on.map_or("", |_| WAIVED);
+        let of = under.map_or("", |_| WAIVED);
         let key = format!("{of}check:{:x}", Sha256::digest(canonical));
-        self.finish_check(actor, &key, work, payload, on, dry_run)
+        self.finish_check(actor, &key, work, payload, under, dry_run)
     }
 
     /// One `check.finished` the harness produced (`check run`), `ran`, with
@@ -1029,7 +1027,7 @@ impl Ledger {
         key: &str,
         work: i64,
         payload: Payload,
-        on: Option<&FullSend>,
+        under: Option<&Under>,
         dry_run: bool,
     ) -> Checked<Recorded> {
         let (applied, _) = self.apply_planned(
@@ -1045,8 +1043,8 @@ impl Ledger {
                     }));
                 }
                 let limit = Waived::Limit(payload.check.as_deref().unwrap_or_default());
-                if on.is_some()
-                    && let Err(refused) = full_send::unchanged(conn, actor, work, limit, on)?
+                if under.is_some()
+                    && let Err(refused) = full_send::unchanged(conn, actor, work, limit, under)?
                 {
                     return Ok(Err(refused));
                 }
@@ -1775,11 +1773,11 @@ impl Ledger {
         if let Some((field, value)) = extra {
             payload.rest.insert(field.into(), value.clone());
         }
-        let sent = input.full_send.as_ref();
+        let under = input.under.as_ref();
         // A retry is refused as waived already, so the time only tells one waiver from the next.
-        let key = match sent {
-            Some(on) => {
-                payload.rest.insert("full_send".into(), json!(on));
+        let key = match under {
+            Some(under) => {
+                payload.rest.extend([under.field()]);
                 let (event, finding) = (input.check_event_id, &input.finding_key);
                 Some(format!("{WAIVED}finding:{event}:{finding}:{}", self.now()?))
             }
@@ -1807,7 +1805,7 @@ impl Ledger {
                 };
                 let finding = Waived::Finding(input.check_event_id, &input.finding_key);
                 if input.status == "waived"
-                    && let Err(refused) = full_send::unchanged(conn, actor, id, finding, sent)?
+                    && let Err(refused) = full_send::unchanged(conn, actor, id, finding, under)?
                 {
                     return Ok(Err(refused));
                 }
