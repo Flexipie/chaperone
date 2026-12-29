@@ -1538,8 +1538,9 @@ impl App {
         }
         self.act(Act::Answer);
         if let Some(Dialog::Answer { text, at, .. }) = &mut self.dialog {
-            let mut options = row["options"].as_array().into_iter().flatten();
-            let takes_yes = options.any(|o| o.as_str().is_some_and(says_yes));
+            let options = row["options"].as_array().map_or(&[][..], Vec::as_slice);
+            let yeses = options.iter().filter(|o| o.as_str().is_some_and(says_yes));
+            let takes_yes = options.is_empty() || yeses.count() == 1;
             let said = match act {
                 Act::No => "no",
                 _ if takes_yes || !row["act"].is_null() => "yes",

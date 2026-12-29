@@ -2645,16 +2645,24 @@ fn y_and_n_on_a_question_fill_the_answer_in_and_enter_sends_it() {
     command["act"] = json!("delete the branch");
     let mut plain = choice.clone();
     plain["options"] = json!([]);
+    let mut start = plain.clone();
+    start["reason"] = json!("question.one_way");
+    start["recommendation"] = json!("start it, it is under the cap");
     let mut hold = choice.clone();
     hold["recommendation"] = json!("no: split it first");
     let mut plan = hold.clone();
     plan["options"] = json!(["Yes, start it", "no: what else"]);
+    let mut two = choice.clone();
+    two["options"] = json!(["yes, drop it", "yes, but keep a backup"]);
+    two["recommendation"] = json!("yes, but keep a backup");
     for (row, key, said) in [
         (&choice, 'y', "b, it is smaller"),
         (&choice, 'n', "no"),
         (&command, 'y', "yes"),
         (&command, 'n', "no"),
-        (&plain, 'y', "b, it is smaller"),
+        (&plain, 'y', "yes"),
+        (&start, 'y', "yes"),
+        (&two, 'y', "yes, but keep a backup"),
         (&hold, 'y', "no: split it first"),
         (&plan, 'y', "yes"),
     ] {
