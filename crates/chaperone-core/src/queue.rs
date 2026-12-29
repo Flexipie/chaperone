@@ -601,8 +601,13 @@ impl Ledger {
         exists(self.conn(), sql, [mark.event_key(key, added_at)])
     }
 
-    /// Whether the answer to `q` approves or holds a plan: its item is in the queue, and the
-    /// owner did not send it straight to a lane.
+    /// Whether an item starts without a plan: the owner sent it straight to a lane, or it is a
+    /// bot's run.
+    fn needs_no_plan(&self, key: &str, added_at: &str) -> Result<bool, LedgerError> {
+        Ok(bots::of_key(key).is_some() || self.marked_at(key, added_at, Mark::Direct)?)
+    }
+
+    /// Whether the answer to `q` approves or holds a plan: its item is in the queue and needs one.
     pub(crate) fn decides_plan(&self, q: &Question) -> Result<bool, LedgerError> {
         let sql = "SELECT key, added_at FROM queue_items WHERE key = ?1 COLLATE NOCASE";
         let queued: Option<(String, String)> = self
@@ -610,7 +615,7 @@ impl Ledger {
             .query_row(sql, [&q.key], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         Ok(match queued {
-            Some((key, at)) if asks_for_plan(q) => !self.marked_at(&key, &at, Mark::Direct)?,
+            Some((key, at)) if asks_for_plan(q) => !self.needs_no_plan(&key, &at)?,
             _ => false,
         })
     }
@@ -620,7 +625,7 @@ impl Ledger {
         item: &QueueItem,
         questions: &[Question],
     ) -> Result<Option<(&'static str, String)>, LedgerError> {
-        if self.marked(item, Mark::Direct)? || bots::of_key(&item.key).is_some() {
+        if self.needs_no_plan(&item.key, &item.added_at)? {
             return Ok(None);
         }
         let mut open = of_key(questions, &item.key).filter(|q| q.answer.is_none());
