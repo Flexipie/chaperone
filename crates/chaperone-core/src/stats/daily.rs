@@ -27,12 +27,28 @@ pub(super) struct Recorded {
 }
 
 struct Merged {
-    work: i64,
+    /// The machine, empty for this one, and the work id there.
+    lane: (String, i64),
     at: String,
     repo: String,
     hours: Option<f64>,
     tokens: Option<f64>,
     without_owner: bool,
+}
+
+impl Merged {
+    fn read(pr: &Value, here: &str) -> Merged {
+        let text = |k: &str| pr[k].as_str();
+        let there = text("machine").filter(|m| *m != here).unwrap_or_default();
+        Merged {
+            lane: (there.into(), pr["work_id"].as_i64().unwrap_or_default()),
+            at: text("merged_at").unwrap_or_default().into(),
+            repo: text("repo").unwrap_or(UNKNOWN).into(),
+            hours: pr["start_to_merge_h"].as_f64(),
+            tokens: pr["new_tokens"].as_f64(),
+            without_owner: pr["stepped_in"].as_array().is_some_and(Vec::is_empty),
+        }
+    }
 }
 
 fn is_owner(agent: Option<&str>) -> bool {
@@ -85,28 +101,17 @@ impl Ev {
 }
 
 impl Ledger {
-    /// The last 14 local days at `now`, today and the last 7 days each beside the time before
-    /// until the same hour, and the PRs merged in them.
-    pub fn daily(&self, now: &str) -> Checked<Value> {
+    /// Each PR merged in the last 15 days at `now`: a day more than [`Ledger::daily`] shows, as
+    /// another machine's local days begin at another hour.
+    pub fn merged_prs(&self, now: &str) -> Result<Vec<Value>, LedgerError> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;
-        let sql = "SELECT date(?1, 'localtime'),
-            strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'localtime', '-1 day', 'utc'),
-            strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'localtime', '-7 days', 'utc')";
-        let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
-        let (today, day_ago, week_ago): (String, String, String) =
-            tx.query_row(sql, [now], read)?;
-        let days = match self.local_days(Some(&today), DAYS - 1)? {
-            Ok(days) => days,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
-        let start = |back: usize| days[DAYS - 1 - back].1.as_str();
-        let (first, end) = (start(DAYS - 1), days[DAYS].1.as_str());
-
-        let (mut merged, mut prs) = (Vec::new(), Vec::new());
+        let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1, ?2)";
+        let first: String =
+            tx.query_row(sql, [now, &format!("-{} days", DAYS + 1)], |r| r.get(0))?;
+        let mut prs = Vec::new();
         for lane in &self.load(MERGED_SINCE, &first)? {
-            let at = lane.merged_at().filter(|at| (first..end).contains(at));
-            let Some(at) = at else {
+            let Some(at) = lane.merged_at() else {
                 continue;
             };
             let hours = lane.row().claim_to_merge_h;
@@ -115,24 +120,37 @@ impl Ledger {
                 let spent = lane.new_tokens.get(&merge.round);
                 let tokens = spent.map(|n| *n as f64 / same_round.count() as f64);
                 let mut row = named(&tx, lane)?;
-                let stepped_in = self.stepped_in(lane.id, merge)?;
-                merged.push(Merged {
-                    work: lane.id,
-                    at: at.into(),
-                    repo: row["repo"].as_str().unwrap_or(UNKNOWN).into(),
-                    hours,
-                    tokens,
-                    without_owner: stepped_in.is_empty(),
-                });
                 row["pr"] = json!(pr);
                 row["merged_at"] = json!(at);
                 row["start_to_merge_h"] = json!(hours);
                 row["new_tokens"] = json!(tokens.map(|n| n.round() as i64));
-                row["stepped_in"] = json!(stepped_in);
+                row["stepped_in"] = json!(self.stepped_in(lane.id, merge)?);
                 prs.push(row);
             }
         }
+        Ok(prs)
+    }
+
+    /// The last 14 local days at `now`, today and the last 7 days each beside the time before
+    /// until the same hour, and those of `prs` merged in them: the [`Ledger::merged_prs`] of any
+    /// machine, each row with its `machine`. `here` is this one's name.
+    pub fn daily(&self, now: &str, here: &str, mut prs: Vec<Value>) -> Checked<Value> {
+        let sql = "SELECT date(?1, 'localtime'),
+            strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'localtime', '-1 day', 'utc'),
+            strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'localtime', '-7 days', 'utc')";
+        let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+        let (today, day_ago, week_ago): (String, String, String) =
+            self.conn().query_row(sql, [now], read)?;
+        let days = match self.local_days(Some(&today), DAYS - 1)? {
+            Ok(days) => days,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let start = |back: usize| days[DAYS - 1 - back].1.as_str();
+        let (first, end) = (start(DAYS - 1), days[DAYS].1.as_str());
+
+        prs.retain(|p| (p["merged_at"].as_str()).is_some_and(|at| (first..end).contains(&at)));
         prs.sort_by(|a, b| a["merged_at"].as_str().cmp(&b["merged_at"].as_str()));
+        let merged: Vec<Merged> = prs.iter().map(|p| Merged::read(p, here)).collect();
 
         let numbers = |of: &[&Merged]| {
             let each = days.windows(2).map(|day| {
@@ -188,7 +206,12 @@ fn period(of: &[&Merged], start: &str, end: &str) -> Value {
     let of = of.iter().filter(|m| (start..end).contains(&&*m.at));
     let of: Vec<&Merged> = of.copied().collect();
     let number = |value: Value, of: &[&Merged]| {
-        let lanes: BTreeSet<i64> = of.iter().map(|m| m.work).collect();
+        let lanes: BTreeSet<_> = of.iter().map(|m| &m.lane).collect();
+        let id = |(there, work): &(String, i64)| match there.as_str() {
+            "" => json!(work),
+            there => json!(format!("{there}:{work}")),
+        };
+        let lanes: Vec<Value> = lanes.into_iter().map(id).collect();
         json!({"value": value, "lanes": lanes})
     };
     let known = |f: &dyn Fn(&Merged) -> bool| -> Vec<&Merged> {
@@ -197,8 +220,8 @@ fn period(of: &[&Merged], start: &str, end: &str) -> Value {
     let without = known(&|m| m.without_owner);
     let timed = known(&|m| m.hours.is_some());
     // Once a lane, as `stats` takes its median.
-    let hours: BTreeMap<i64, f64> = (timed.iter())
-        .filter_map(|m| Some((m.work, m.hours?)))
+    let hours: BTreeMap<_, f64> = (timed.iter())
+        .filter_map(|m| Some((&m.lane, m.hours?)))
         .collect();
     let counted = known(&|m| m.tokens.is_some());
     let tokens: f64 = counted.iter().filter_map(|m| m.tokens).sum();
