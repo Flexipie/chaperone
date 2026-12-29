@@ -75,6 +75,8 @@ enum Terminal {
 /// A machine's rows and its `source_freshness` entry.
 type Read = (Vec<Value>, Value);
 
+type HandedOff = (Option<String>, Vec<(String, String)>);
+
 /// What is kept of a machine's rows, by name, and the command that reads them.
 pub type View<'a> = (&'a str, &'a [&'a str]);
 pub const INBOX: View = ("inbox", &["inbox", "--json"]);
@@ -466,10 +468,52 @@ impl Remote {
         self.call(&args, READ_TIMEOUT, "")
     }
 
-    pub fn merge(&self, args: &[String]) -> Result<Value, CliError> {
+    pub fn merge(&self, args: &[String], said: Option<&Said>) -> Result<Value, CliError> {
         let unknown = ". Whether it merged is not known. Run the same merge again: that is safe, \
                        a PR already merged is only recorded";
-        self.call(args, MERGE_TIMEOUT, unknown)
+        self.owners(args, said, MERGE_TIMEOUT, unknown)
+    }
+
+    pub fn approve(&self, args: &[String], said: Option<&Said>) -> Result<Value, CliError> {
+        let unknown = ". Whether it is approved is not known. Run the same again: that is safe";
+        self.owners(args, said, WRITE_TIMEOUT, unknown)
+    }
+
+    fn owners(
+        &self,
+        args: &[String],
+        said: Option<&Said>,
+        limit: Duration,
+        unknown: &str,
+    ) -> Result<Value, CliError> {
+        let Some(said) = said else {
+            return self.call(args, limit, unknown);
+        };
+        let args = [args, &[SAID_FLAG.into()]].concat();
+        let input = json!(said).to_string();
+        let done = self.call_fed(&args, None, Some(input.as_bytes()), limit, unknown);
+        done.map_err(|e| self.too_old(e, SAID_FLAG, "the owner's words, and nothing was done"))
+    }
+
+    /// The PR of item `work` there, and each commit it handed off with the time, oldest first.
+    pub fn handed_off(&self, work: i64) -> Result<HandedOff, CliError> {
+        let read = |what: &str| {
+            let args = ["work".into(), what.into(), work.to_string()];
+            self.call(&args, READ_TIMEOUT, "")
+        };
+        let pr = read("get")?["pr_ref"].as_str().map(String::from);
+        let rows = read("handoffs")?["items"].take();
+        let Value::Array(rows) = rows else {
+            return Err(invalid(format!(
+                "{}: no handoffs in its answer",
+                self.machine
+            )));
+        };
+        let commit = |row: &Value| {
+            let text = |v: &Value| v.as_str().map(String::from);
+            Some((text(&row["handoff"]["commit"])?, text(&row["created_at"])?))
+        };
+        Ok((pr, rows.iter().filter_map(commit).collect()))
     }
 
     /// `suite offer` or `suite record` there, with `input` on stdin. Either is safe to run again.
@@ -604,12 +648,12 @@ impl Remote {
     }
 }
 
-/// Less the issue's title and text, which [`Remote::queue_add`] sends on stdin.
+/// Less what goes on stdin: the issue's title and text ([`Remote::queue_add`]) and the owner's words.
 pub fn argv() -> Vec<String> {
     let (mut args, mut words) = (Vec::new(), std::env::args().skip(1));
     while let Some(word) = words.next() {
         match word.split_once('=').map_or(&*word, |(flag, _)| flag) {
-            "--db" | "--machine" | "--format" | "--title" => {
+            "--db" | "--machine" | "--format" | "--title" | "--said" => {
                 drop((!word.contains('=')).then(|| words.next()))
             }
             STDIN_FLAG => {}

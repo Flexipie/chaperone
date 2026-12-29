@@ -438,7 +438,7 @@ fn another_machine_cannot_read_this_chat() {
     let chat = Chat::new();
     let toml = "this = \"laptop\"\n[server]\nssh = \"server\"\n";
     std::fs::write(chat.path("machines.toml"), toml).unwrap();
-    let there = [&APPROVE[..], &["--machine", "server"]].concat();
+    let there = ["queue", "--machine", "server", "limit", "2"];
     chat.refused(&there, "yes", "another machine cannot read");
 }
 

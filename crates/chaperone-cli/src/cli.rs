@@ -624,6 +624,8 @@ pub enum Cmd {
         /// kept in the ledger. The owner's only
         #[arg(long, value_name = "WHY")]
         despite_threads: Option<String>,
+        #[arg(long, hide = true)]
+        said_stdin: bool,
         #[command(flatten)]
         by: ByArgs,
         #[command(flatten)]
@@ -646,6 +648,8 @@ pub enum Cmd {
         /// The commit you approve (default: the lane's handoff head)
         #[arg(long)]
         head: Option<String>,
+        #[arg(long, hide = true)]
+        said_stdin: bool,
     },
     #[command(subcommand, hide = true)]
     Pipeline(PipelineCmd),
