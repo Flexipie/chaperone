@@ -229,12 +229,13 @@ fn read(
             let theirs = risk.tier > risk.orchestrator;
             let may = theirs && ledger.who_merges(w.id, pr, handed)?.by == "orchestrator";
             let sent = lane.full_send.as_ref().filter(|_| may);
-            let approved_at = match pr {
-                Some(pr) => ledger.merge_approved_at(w.id, pr, handed)?,
+            let approval = match pr {
+                Some(pr) => ledger.approval(w.id, pr, handed)?,
                 None => None,
             };
-            let approved = may && approved_at.is_some();
-            let approved_at = approved_at.unwrap_or_default();
+            // A carried one is of a commit the owner did not see.
+            let seen = may && matches!(approval, Some((_, None)));
+            let approved_at = approval.map(|(at, _)| at).unwrap_or_default();
             let overruled = ledger.overrule_holds(w.id, pr, handed)?;
             let merges = match (theirs, may) {
                 _ if overruled => {
@@ -265,9 +266,8 @@ fn read(
                 id += ":again";
                 since = released;
             }
-            // An hour is past any review's time limit: one that cannot run holds no lane back.
-            let held = pr.is_some() && !approved && !overruled && w.updated_at > hour_ago;
-            if !(held && high_risk::to_come(ledger, w, handed)?) {
+            let held = pr.is_some() && !seen && !overruled;
+            if !(held && high_risk::waits(ledger, w, handed)?) {
                 thing(id, &since, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
             }
         } else if let Some((state, why, since)) = open_risk_or_waits(ledger, &lane, asked)? {

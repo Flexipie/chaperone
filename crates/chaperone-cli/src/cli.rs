@@ -611,9 +611,10 @@ pub enum Cmd {
     /// Approve a lane's PR at its commit, for the orchestrator to merge
     ///
     /// Approve the merge of a lane's PR at the commit it handed off, as the
-    /// owner: the repo's orchestrator then merges that commit, and no other,
-    /// above its risk tier too, once every check passed. From a terminal outside
-    /// any agent's session, or with --said or --asked from one. A later commit needs its own approval
+    /// owner: the repo's orchestrator then merges that commit above its risk
+    /// tier too, once every check passed. From a terminal outside any agent's
+    /// session, or with --said or --asked from one. A later commit needs its own
+    /// approval, unless it only merges the base, at no higher risk. An overrule ends it
     Approve {
         #[arg(long)]
         work: i64,

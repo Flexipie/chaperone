@@ -69,7 +69,8 @@ Chaperone looks the words up in what they typed here: what a lane, a wake or a f
   each thing they said yes to, with the same words. Not clear what a yes covers: ask.
 - They have not said it: ask at the end of your message, as text (never a question dialog), so that a "yes" answers, naming each thing, what is done to it and,
   for a merge, the commit: `Merge <owner/repo#N> at <sha>?`. Number several.
-- A yes older than what it approves is refused: a new commit or a second recheck needs a new one.
+- A yes older than what it approves is refused: a new commit or a second recheck needs a new one. An approved merge keeps its yes while the lane
+  only merges the base: the brief says "the owner approved it", so do not ask again.
 - Deleting data, changing production data or moving money takes two, through chaperone or not: after their yes say exactly what you are
   about to do, and run it only once they confirm that in a later message.
 

@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use crate::checks::{lane_pipeline, refuse, run_diff};
 use crate::cli::ActorArgs;
 use crate::entry::glob;
-use crate::fits::{Fits, Pair, Pr};
+use crate::fits::{Fits, Pair, Pr, default_base, message};
+use crate::high_risk;
 use crate::output::{CliError, Outcome};
 use crate::said;
 use crate::work::one;
@@ -167,6 +168,33 @@ pub fn merge(
     lane_pipeline(&item)?;
     let warnings = RefCell::new(Vec::new());
     let held = |head: &str| {
+        let approval = ledger.approval(work, &pr, head);
+        if orchestrates(actor, by)
+            && let Some((_, Some(from))) = approval.map_err(|e| e.to_string())?
+        {
+            let approved = merge::short(&from.head_sha);
+            if default_base(&pr)?.is_none() {
+                return Err(format!(
+                    "the owner approved {approved}, and the PR no longer targets the repo's \
+                     default branch: a new yes is needed"
+                ));
+            }
+            if high_risk::waits(ledger, &item, head).map_err(message)? {
+                return Err(format!(
+                    "the owner approved {approved}, and the high-risk review has not read the \
+                     merge of the base since: you are told once it has"
+                ));
+            }
+            // That review can have ended with a finding while GitHub was read.
+            let board = ledger
+                .now()
+                .and_then(|now| ledger.work_board_item(work, &now));
+            if !board.map_err(|e| e.to_string())?.is_some_and(|b| b.ready) {
+                return Err(format!(
+                    "the lane is no longer ready: `chaperone lane {work}` says why"
+                ));
+            }
+        }
         let open = crate::lanes::open_threads(&pr);
         let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;
         let unseen = said::unseen(&people);

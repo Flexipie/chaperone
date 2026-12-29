@@ -52,6 +52,7 @@ use crate::cli::{
     WaiveKind,
 };
 use crate::entry::glob;
+use crate::fits::default_base;
 use crate::high_risk;
 use crate::machines::ran_on;
 use crate::merge::risk;
@@ -2170,7 +2171,8 @@ pub(crate) fn run_diff(
             let decides_ci = |path: &str| found.as_ref().is_some_and(|f| f.decides_ci(path));
             if !cut
                 && !own.split_terminator('\0').any(decides_ci)
-                && remerge(&wt, &from, &merged, &input.head)?.is_some_and(|diff| diff.is_empty())
+                && remerge(&wt, &from, &merged, &input.head, NO_CONTEXT)?
+                    .is_some_and(|diff| diff.is_empty())
             {
                 let left = json!({"from": from, "jobs": jobs});
                 input.fields.insert("tests_left_to_ci".into(), left);
@@ -2193,7 +2195,44 @@ pub(crate) fn run_diff(
         let before = before.map(|sha| ("smoke_failed_before".into(), json!(sha)));
         input.fields.extend(before);
     }
-    one(ledger.check_run(actor, &input)??)
+    let ran = ledger.check_run(actor, &input)??;
+    if let Some(pr) = &item.pr_ref {
+        carry_approval(ledger, db, &wt, &base, (work, pr), &input.head, actor)?;
+    }
+    one(ran)
+}
+
+/// The owner's approval of an earlier commit holds for `head` when only the default branch was
+/// merged since, as GitHub has it: the lane can point its PR at a branch of its own. What cannot
+/// be read carries none.
+fn carry_approval(
+    ledger: &Ledger,
+    db: &Path,
+    wt: &Path,
+    base: &str,
+    (work, pr): (i64, &str),
+    head: &str,
+    actor: &Actor,
+) -> Result<(), CliError> {
+    let found = ledger.approvals_to_carry(work, pr, head)?;
+    if found.is_empty() || !git::BASES.contains(&base) {
+        return Ok(());
+    }
+    let Ok(Some(tip)) = default_base(pr) else {
+        return Ok(());
+    };
+    let Ok(base) = merge_base(wt, &tip, head) else {
+        return Ok(());
+    };
+    for from in found {
+        let since = (&*base, head);
+        let diff = merged_again(db, wt, work, &from.head_sha, since, WHOLE_FILES);
+        if matches!(diff, Ok(Some(diff)) if keeps_both_sides(&diff)) {
+            ledger.carry_approval(actor, (work, pr), head, &from)??;
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// A diff that fails or is cut changes some.
@@ -3136,12 +3175,21 @@ pub(crate) fn since(
 }
 
 fn base_merge(dir: &Path, last: &str, base: &str, head: &str) -> Result<bool, CliError> {
-    Ok(remerge(dir, last, base, head)?.is_some_and(|diff| only_resolves(&diff)))
+    Ok(remerge(dir, last, base, head, NO_CONTEXT)?.is_some_and(|diff| only_resolves(&diff)))
 }
+
+const NO_CONTEXT: &str = "-U0";
+const WHOLE_FILES: &str = "-U1000000000";
 
 /// None for a diff git cannot make (before 2.35) or that is cut. Read from the commits alone,
 /// never the lane's word.
-fn remerge(dir: &Path, last: &str, base: &str, head: &str) -> Result<Option<String>, CliError> {
+fn remerge(
+    dir: &Path,
+    last: &str,
+    base: &str,
+    head: &str,
+    context: &str,
+) -> Result<Option<String>, CliError> {
     if !ancestor(dir, last, head) || ancestor(dir, base, last) {
         return Ok(None);
     }
@@ -3153,11 +3201,14 @@ fn remerge(dir: &Path, last: &str, base: &str, head: &str) -> Result<Option<Stri
     if cut || own.lines().any(|l| l.split(' ').count() != 3) {
         return Ok(None);
     }
+    // With diff3 in the user's config a resolution that puts the old lines back adds none.
     let args = [
+        "-c",
+        "merge.conflictStyle=merge",
         "log",
         "--remerge-diff",
         "--format=",
-        "-U0",
+        context,
         "--inter-hunk-context=0",
         "--no-color",
         "--no-ext-diff",
@@ -3185,6 +3236,64 @@ fn only_resolves(diff: &str) -> bool {
         let mut hunks = file.split("\n@@ ").skip(1).peekable();
         hunks.peek().is_some() && hunks.all(|h| h.lines().any(marker))
     })
+}
+
+/// Stricter than [`only_resolves`], on a [`WHOLE_FILES`] diff: a line goes only from inside a
+/// conflict, and all that went from it, no more and no less, are added again there.
+fn keeps_both_sides(diff: &str) -> bool {
+    let files = format!("\n{diff}");
+    files.split("\ndiff --git ").skip(1).all(|file| {
+        let mut hunks = file.split("\n@@ ");
+        let same_mode = hunks
+            .next()
+            .is_some_and(|header| !header.contains(" mode "));
+        let lines: Vec<_> = hunks.flat_map(|h| h.split('\n').skip(1)).collect();
+        same_mode && !lines.is_empty() && conflicts_only(&lines)
+    })
+}
+
+fn conflicts_only(lines: &[&str]) -> bool {
+    let (mut inside, mut may_add) = (false, false);
+    // Of one conflict: git can show a line added before it shows it cut.
+    let (mut cut, mut added) = (Vec::new(), Vec::new());
+    let settled = |cut: &mut Vec<&str>, added: &mut Vec<&str>| {
+        cut.sort_unstable();
+        added.sort_unstable();
+        let same = cut == added;
+        cut.clear();
+        added.clear();
+        same
+    };
+    for line in lines {
+        let ends = |l: &str| l.starts_with(">>>>>>> ");
+        let fine = match line.split_at_checked(1) {
+            Some(("-", l)) if inside => {
+                inside = !ends(l);
+                if inside && l != "=======" {
+                    cut.push(l);
+                }
+                true
+            }
+            Some(("-", l)) => {
+                (inside, may_add) = (true, true);
+                l.starts_with("<<<<<<< ") && settled(&mut cut, &mut added)
+            }
+            Some(("+", l)) => {
+                added.push(l);
+                may_add
+            }
+            Some((" ", l)) if inside => !ends(l) && l != "=======",
+            Some((" ", _)) => {
+                may_add = false;
+                true
+            }
+            _ => true,
+        };
+        if !fine {
+            return false;
+        }
+    }
+    !inside && settled(&mut cut, &mut added)
 }
 
 /// Whether `globs` name each file of a diff made without renames.
@@ -3301,9 +3410,26 @@ pub(crate) fn extra_lenses(
     Ok((needed, not_needed))
 }
 
+/// [`remerge`] in the harness's checkout: the lane's clone may have a merge driver that hides a
+/// conflict.
+fn merged_again(
+    db: &Path,
+    wt: &Path,
+    work: i64,
+    last: &str,
+    (base, head): (&str, &str),
+    context: &str,
+) -> Result<Option<String>, CliError> {
+    if !ancestor(wt, last, head) || ancestor(wt, base, last) {
+        return Ok(None);
+    }
+    let name = format!("lane-{work}");
+    let checkout = lane_checkout(db, wt, &name, head, Instant::now() + CHECKOUT_TIMEOUT)?;
+    remerge(&checkout.dir, last, base, head, context)
+}
+
 /// A merge of the base that is clean, or conflicts only in files `[generated]` names, keeps the
-/// reviewed `patch_id`. Merged again in the harness's
-/// checkout: the lane's clone may have a merge driver that hides a conflict.
+/// reviewed `patch_id`.
 fn insert_patch_id(
     ledger: &Ledger,
     db: &Path,
@@ -3315,15 +3441,12 @@ fn insert_patch_id(
     let base = merge_base(wt, base, &head)?;
     if let Some((last, id)) = ledger.reviewed_patch(work)? {
         let merged = || -> Result<bool, CliError> {
-            if !ancestor(wt, &last, &head) || ancestor(wt, &base, &last) {
+            let Some(diff) = merged_again(db, wt, work, &last, (&base, &head), NO_CONTEXT)? else {
                 return Ok(false);
-            }
-            let name = format!("lane-{work}");
-            let checkout = lane_checkout(db, wt, &name, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
-            let diff = remerge(&checkout.dir, &last, &base, &head)?;
+            };
             let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
             let generated = found.map_or_else(Vec::new, |f| f.generated);
-            Ok(diff.is_some_and(|diff| only_resolves(&diff) && only_in(&diff, &generated)))
+            Ok(only_resolves(&diff) && only_in(&diff, &generated))
         };
         if last == head || merged()? {
             input.fields.insert("patch_id".into(), json!(id));
@@ -4496,6 +4619,55 @@ mod tests {
             matches!(refused, Err(CliError::Refused(Refusal::InvalidInput(_)))),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_resolution_keeps_exactly_its_conflicts_lines() {
+        let file = |header: &str, hunks: &[&str]| {
+            let hunks = hunks.iter().map(|h| format!("\n@@ -1 +1 @@ x\n{h}"));
+            format!(
+                "diff --git a/f b/f\n{header}index 1..2{}\n",
+                hunks.collect::<String>()
+            )
+        };
+        let sides = "-<<<<<<< a (l)\n-L\n-=======";
+        let both = file("", &["-<<<<<<< a (l)", "-=======", "->>>>>>> b (m)"]);
+        let moved = file("", &[sides, "->>>>>>> b (m)\n+L"]);
+        let early = file(
+            "",
+            &["-<<<<<<< a (l)\n+M\n L\n-=======\n-M\n->>>>>>> b (m)"],
+        );
+        for fine in ["", &both, &moved, &early, &format!("{both}{moved}")] {
+            assert!(keeps_both_sides(fine), "{fine}");
+        }
+        for changed in [
+            file("", &[]),
+            file("", &["-gone"]),
+            file("", &["+new"]),
+            file("", &["-old\n-<<<<<<< a (l)\n-=======\n->>>>>>> b (m)"]),
+            file("", &[sides, "->>>>>>> b (m)"]),
+            file("", &["-<<<<<<< a (l)", "-=======\n-M\n->>>>>>> b (m)"]),
+            file("", &[sides, "-L\n->>>>>>> b (m)\n+L"]),
+            file("", &[sides, "->>>>>>> b (m)"]) + &both,
+            file("", &[sides, "->>>>>>> b (m)\n+L\n+L"]),
+            file("", &[sides, "->>>>>>> b (m)\n+L\r"]),
+            file("", &[sides, "->>>>>>> b (m)\n+======="]),
+            file("", &[sides]),
+            file("", &[sides, "->>>>>>> b (m)\n kept\n+L"]),
+            file("", &["-<<<<<<< a (l)\n L\n =======\n->>>>>>> b (m)"]),
+            file(
+                "",
+                &["-<<<<<<< a (l)\n >>>>>>> b (m)\n-kept\n->>>>>>> b (m)"],
+            ),
+            file("", &[sides, "->>>>>>> b (m)\n+L", "-after"]),
+            file(
+                "old mode 100644\nnew mode 100755\n",
+                &[sides, "->>>>>>> b (m)\n+L"],
+            ),
+            both.clone() + &file("", &["+new"]),
+        ] {
+            assert!(!keeps_both_sides(&changed), "{changed}");
+        }
     }
 
     #[test]
