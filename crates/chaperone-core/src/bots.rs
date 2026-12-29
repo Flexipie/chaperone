@@ -32,12 +32,12 @@ pub fn named(id: &str) -> Result<&'static Bot, Refusal> {
     })
 }
 
-/// `bot/<id>-<yymmddhhmmss>/<owner>/<repo>#1`, `at` in UTC. The owner's `spawn` takes it as an
+/// `bot/<id>-<yymmddhhmmssmmm>/<owner>/<repo>#1`, `at` in UTC. The owner's `spawn` takes it as an
 /// issue's key, and names the lane by its first 40 characters after `bot/`: the time is among them
 /// however long the repo's name is.
 pub fn run_key(repo: &str, bot: &Bot, at: &str) -> String {
     let digits: String = at.chars().filter(char::is_ascii_digit).collect();
-    format!("{SOURCE}/{}-{}/{repo}#1", bot.id, &digits[2..14])
+    format!("{SOURCE}/{}-{}/{repo}#1", bot.id, &digits[2..17])
 }
 
 /// The bot's id in the key of a run, in any case: `spawn` uppercases a key for some trackers.
@@ -45,7 +45,7 @@ pub fn of_key(key: &str) -> Option<&str> {
     let (source, rest) = key.trim().strip_suffix("#1")?.split_once('/')?;
     let (run, repo) = rest.split_once('/')?;
     let (id, at) = run.rsplit_once('-')?;
-    let timed = at.len() == 12 && at.chars().all(|c| c.is_ascii_digit());
+    let timed = at.len() == 15 && at.chars().all(|c| c.is_ascii_digit());
     (source.eq_ignore_ascii_case(SOURCE) && timed && repo_slug_ok(repo) && !id.is_empty())
         .then_some(id)
 }

@@ -171,7 +171,7 @@ fn a_run_is_an_ordinary_lane_with_the_task_chaperone_ships() {
 #[test]
 fn nothing_but_bots_run_makes_a_run() {
     let s = Setup::new();
-    let key = "bot/checks-261201010101/o/r#1";
+    let key = "bot/checks-261201010101001/o/r#1";
     for source in ["github", "linear", "issue", "bot", "manual"] {
         let create = ["work", "create", "--title=t", "--source", source];
         let who = ["--agent=lane", "--session=w"];

@@ -2892,6 +2892,38 @@ fn a_bot_with_no_repo_at_auto_is_listed_and_does_not_run() {
 }
 
 #[test]
+fn a_bots_run_is_shown_by_its_own_name_and_never_as_issue_1() {
+    let runs = ["checks-261229112739354", "checks-261229112740354"];
+    let key = |run: &str| format!("bot/{run}/o/r#1");
+    let mut waits = queued(&key(runs[0]), None);
+    waits["title"] = json!("Turn a rule");
+    let mut works = lane(1, "Turn a rule", "working");
+    works["key"] = json!(key(runs[1]));
+    let mut asks = question(1, "keep it?");
+    asks["key"] = json!(key(runs[1]));
+    let mut app = queue(vec![waits], 0);
+    let shown = screen(&mut app, 160, 40).join("\n");
+    assert!(
+        shown.contains(runs[0]) && shown.contains("Turn a rule"),
+        "{shown}"
+    );
+    assert!(!shown.contains(" r#1"), "{shown}");
+    let mut app = home(vec![asks], vec![works]);
+    for tab in [Tab::Home, Tab::Inbox, Tab::Lanes] {
+        app.tab = tab;
+        for width in [80, 160] {
+            let shown = screen(&mut app, width, 40).join("\n");
+            assert!(shown.contains("checks-2612"), "{tab:?} {width}: {shown}");
+            assert!(!shown.contains(" r#1"), "{tab:?} {width}: {shown}");
+        }
+    }
+    app.tab = Tab::Inbox;
+    press(&mut app, KeyCode::Char('a'));
+    let shown = screen(&mut app, 100, 30).join("\n");
+    assert!(shown.contains(&format!("Answer {}", runs[1])), "{shown}");
+}
+
+#[test]
 fn a_failed_read_of_the_bots_here_keeps_them_and_says_why() {
     let mut old = bot("laptop", "sweep", false);
     old["at"] = json!(super::data::now() - 180);

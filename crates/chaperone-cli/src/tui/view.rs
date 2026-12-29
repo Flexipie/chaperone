@@ -2916,6 +2916,12 @@ fn grouped(rows: &[&Value], name: impl Fn(&Value) -> String) -> Vec<Entry> {
     entries
 }
 
+/// `checks-<time>` of a bot run's key.
+fn bot_run(key: &str) -> Option<&str> {
+    of_key(key)?;
+    key.split('/').nth(1)
+}
+
 /// `chaperone#490` for `Flexipie/chaperone#490`, a tracker key as it is.
 fn key_of(row: &Value) -> String {
     let key = match (str(row, "key"), str(row, "repo")) {
@@ -2925,6 +2931,9 @@ fn key_of(row: &Value) -> String {
         ("", repo) if row["work_id"].is_null() => repo,
         (key, _) => key,
     };
+    if let Some(run) = bot_run(key) {
+        return run.into();
+    }
     match key.rsplit_once('/') {
         Some((_, name)) => name.into(),
         None if key.is_empty() => format!("work {}", row["work_id"]),
@@ -2977,10 +2986,8 @@ fn read_at(read: &Value) -> String {
 
 fn lane_key(row: &Value) -> &str {
     let key = str(row, "key");
-    if of_key(key).is_some() {
-        return key.split('/').nth(1).unwrap_or(key);
-    }
-    key.find('#').map_or(key, |at| &key[at..])
+    let number = || key.find('#').map_or(key, |at| &key[at..]);
+    bot_run(key).unwrap_or_else(number)
 }
 
 fn since(app: &App, row: &Value) -> String {
