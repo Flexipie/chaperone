@@ -42,17 +42,18 @@ impl Ui<'_> {
             self.middle(area, &reading(app));
             return 0;
         }
-        let (sign, says) = foot(app);
+        let width = usize::from(area.width).saturating_sub(4);
+        let item = app
+            .needs()
+            .first()
+            .map_or(1, |row| self.need(app, row, width, 1).len() + 1);
+        // Beside the item, a lane, the heads of both parts and what is between them.
+        let spare = usize::from(area.height.saturating_sub(3 + 3 * gap)).saturating_sub(item);
+        let (sign, says) = foot(app, width, spare.clamp(1, 3));
         let style = match sign {
             " " => self.theme.grey(),
             _ => Style::new(),
         };
-        let most = if gap == 0 && !app.needs().is_empty() {
-            1
-        } else {
-            3
-        };
-        let says = lines(&says, usize::from(area.width).saturating_sub(4), most);
         let height = (says.len() as u16).min(area.height);
         area.height -= height;
         let below = Rect {
@@ -139,7 +140,10 @@ impl Ui<'_> {
         let ago = old.map(|secs| format!(" as of {} ago", span(secs as u64)));
         says.extend(ago.map(Span::raw));
         if let Some(why) = &app.daily_error {
-            says.extend(["  ! ".fg(BAD), clean(&format!("not read: {why}")).into()]);
+            says.extend([
+                format!("  {WRONG} ").fg(BAD),
+                clean(&format!("not read: {why}")).into(),
+            ]);
         }
         for (spans, line) in [row, says].into_iter().zip(area.rows()) {
             self.line(line, spans);
@@ -389,7 +393,7 @@ fn waited(app: &App) -> String {
         Some(at) => format!("oldest waits {}", age(&at)),
         None if !needs.is_empty() => String::new(),
         None if app.read().values().all(|r| read_whole(r)) => "all clear".into(),
-        None => "! not all read".into(),
+        None => format!("{WRONG} not all read"),
     }
 }
 
@@ -449,22 +453,26 @@ fn does(app: &App, row: &Value) -> String {
 }
 
 /// How the queue, the accounts and the machines are: more words only for what is wrong.
-fn foot(app: &App) -> (&'static str, String) {
-    let mut wrong = Vec::new();
+/// Where the words do not fit in `most` lines, it names all that is wrong.
+fn foot(app: &App, width: usize, most: usize) -> (&'static str, Vec<String>) {
+    let mut wrong: Vec<(String, String)> = Vec::new();
     for machine in app.all_machines() {
         let (symbol, says) = machine_says(app, machine);
         if symbol.content != " " {
-            wrong.push(format!("{}: {says}", app.machine_name(machine)));
+            let name = app.machine_name(machine).to_string();
+            wrong.push((name.clone(), format!("{name}: {says}")));
         }
     }
     for row in app.plans.iter().flatten() {
         let ((symbol, _), [name, says, resets, _]) = account(app, row);
         if symbol == WRONG || row["read_at"].is_null() {
-            wrong.push(format!("{name}: {says} {resets}").trim_end().into());
+            let says = format!("{name}: {says} {resets}");
+            wrong.push((name.to_string(), says.trim_end().into()));
         }
     }
     if app.plans_error.is_some() {
-        wrong.push("the accounts were not read, 4 says why".into());
+        let says = "the accounts were not read, 4 says why";
+        wrong.push(("accounts".into(), says.into()));
     }
     if let Some(bots) = &app.bots_line {
         let unread = bots["unread"].as_object().into_iter().flatten();
@@ -472,19 +480,32 @@ fn foot(app: &App) -> (&'static str, String) {
         let unread = unread.map(|(name, _)| &**name).filter(|n| *n != "GitHub");
         let unread: Vec<&str> = unread.collect();
         if bots["failed"] != 0 {
-            wrong.push(format!("bots: {} failed, 6 shows them", bots["failed"]));
+            let says = format!("bots: {} failed, 6 shows them", bots["failed"]);
+            wrong.push(("bots".into(), says));
         }
         if !unread.is_empty() {
-            wrong.push(format!("bots not read: {}", unread.join(", ")));
+            let says = format!("bots not read: {}", unread.join(", "));
+            wrong.push(("bots not read".into(), says));
         }
     }
     let queued = app.count(Tab::Queue);
-    match wrong.is_empty() {
-        true if app.plans.is_none() => (" ", format!("{queued} queued. Machines are fine")),
-        true => (
-            " ",
-            format!("{queued} queued. Accounts and machines are fine"),
-        ),
-        false => (WRONG, format!("{queued} queued. {}", wrong.join(". "))),
+    if wrong.is_empty() {
+        let fine = match app.plans.is_none() {
+            true => "Machines are fine",
+            false => "Accounts and machines are fine",
+        };
+        return (" ", lines(&format!("{queued} queued. {fine}"), width, most));
     }
+    let (names, says): (Vec<_>, Vec<_>) = wrong.into_iter().unzip();
+    let whole = format!("{queued} queued. {}", says.join(". "));
+    let whole = lines(&whole, width, usize::MAX);
+    if whole.len() <= most {
+        return (WRONG, whole);
+    }
+    let short = format!(
+        "{queued} queued. {} wrong: {}",
+        names.len(),
+        names.join(", ")
+    );
+    (WRONG, lines(&short, width, most))
 }

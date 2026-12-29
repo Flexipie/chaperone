@@ -28,6 +28,9 @@ pub const WRONG: &str = "!";
 pub const WAITS: &str = "·";
 pub const IDLE: &str = "○";
 pub const NEXT: &str = "▸";
+/// A quarter or less is left.
+pub const LOW: &str = "▾";
+pub const FULL: &str = "●";
 pub const PAUSED: &str = "‖";
 /// Full send is on.
 pub const SENT: &str = "»";
@@ -62,7 +65,7 @@ pub fn large(text: &str) -> [String; 3] {
 /// A lane's five steps: those before `at` are done, `at` is under way.
 pub fn dots(at: usize) -> [Span<'static>; 5] {
     [0, 1, 2, 3, 4].map(|step| match step.cmp(&at) {
-        Ordering::Less => "●".fg(GOOD),
+        Ordering::Less => FULL.fg(GOOD),
         Ordering::Equal => "◐".fg(ACCENT),
         Ordering::Greater => "○".into(),
     })

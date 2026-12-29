@@ -18,8 +18,8 @@ use super::data::{
     REPOS, age, checks_itself, count, lasted, local, now, short, str, until, with_key, works,
 };
 use super::theme::{
-    ACCENT, ASKS, BAD, BAR, BOLD, DIM, DONE, GOOD, IDLE, NEEDS, NEXT, PAUSED, SENT, Theme, WAITS,
-    WRONG, spinner,
+    ACCENT, ASKS, BAD, BAR, BOLD, DIM, DONE, FULL, GOOD, IDLE, LOW, NEEDS, NEXT, PAUSED, SENT,
+    Theme, WAITS, WRONG, spinner,
 };
 use chaperone_core::decide::Decide;
 
@@ -262,7 +262,10 @@ impl Ui<'_> {
         }
         let state = match &app.stale {
             Some((why, since)) => {
-                let text = format!("! rows are {}s old: {why} ", since.elapsed().as_secs());
+                let text = format!(
+                    "{WRONG} rows are {}s old: {why} ",
+                    since.elapsed().as_secs()
+                );
                 Span::raw(cut(&clean(&text), area.right().saturating_sub(x).into()))
             }
             None => {
@@ -271,7 +274,7 @@ impl Ui<'_> {
                     text += &format!(", {name} {}", read_at(read));
                 }
                 if app.read().values().any(|r| r["error"].is_string()) {
-                    text.insert_str(0, "! ");
+                    text.insert_str(0, &format!("{WRONG} "));
                 }
                 let room = area.right().saturating_sub(x + 1);
                 Span::raw(cut(&clean(&text), room.into()) + " ")
@@ -1073,7 +1076,7 @@ impl Ui<'_> {
             let room = width.saturating_sub(names + 7).max(8);
             if let Some(why) = failed {
                 for (i, line) in wrap(&clean(why), room).into_iter().enumerate() {
-                    let mark = if i == 0 { "! " } else { "  " };
+                    let mark = format!("{} ", if i == 0 { WRONG } else { " " });
                     let first = std::mem::replace(&mut first, Span::raw(" ".repeat(names)));
                     out.push(Line::from(vec![
                         "   ".into(),
@@ -1478,7 +1481,7 @@ impl Ui<'_> {
                     (IDLE, Color::Reset, "idle, or not known"),
                     (NEXT, GOOD, "starts next"),
                     (WAITS, Color::Reset, "waits for something else"),
-                    ("▾", NEEDS, "a quarter or less is left"),
+                    (LOW, NEEDS, "a quarter or less is left"),
                     (SENT, Color::Reset, "full send is on"),
                 ];
                 for two in symbols.chunks(2) {
@@ -1527,7 +1530,7 @@ impl Ui<'_> {
                             picks.push((out.0.len(), i));
                             let (symbol, what) = match app.level(repo, machine) {
                                 Some(Level::Auto) => {
-                                    ("●".fg(GOOD), "auto: lanes start by themselves")
+                                    (FULL.fg(GOOD), "auto: lanes start by themselves")
                                 }
                                 Some(Level::Watch) => (IDLE.fg(GOOD), "watch: its items wait"),
                                 Some(Level::Off) => (Span::raw(IDLE), "off: its items wait"),
@@ -1817,7 +1820,10 @@ impl Ui<'_> {
                 .into_iter()
                 .enumerate();
             out.0.extend(lines.map(|(i, l)| {
-                Line::from(vec![if i == 0 { "! " } else { "  " }.fg(BAD), l.into()])
+                Line::from(vec![
+                    format!("{} ", if i == 0 { WRONG } else { " " }).fg(BAD),
+                    l.into(),
+                ])
             }));
         }
         let height = (out.0.len() as u16 + 4).min(area.height);
@@ -1902,7 +1908,7 @@ fn account_name(row: &Value) -> String {
 fn left_mark(left: f64) -> (&'static str, Style) {
     match left {
         ..=10.0 => (WRONG, Style::new().fg(BAD)),
-        ..=25.0 => ("▾", Style::new().fg(NEEDS)),
+        ..=25.0 => (LOW, Style::new().fg(NEEDS)),
         _ => (" ", Style::new().fg(ACCENT)),
     }
 }
@@ -2469,8 +2475,8 @@ fn pointer(on: bool) -> Span<'static> {
 fn issue_line(new: &New, issue: &Issue, at: usize, width: usize) -> Line<'static> {
     let marked = new.marked.contains(&issue.key);
     let (mark, style) = match (marked, issue.taken) {
-        (true, _) => ("✓ ".fg(GOOD), BOLD),
-        (_, Some(_)) => ("· ".into(), Style::new()),
+        (true, _) => (format!("{DONE} ").fg(GOOD), BOLD),
+        (_, Some(_)) => (format!("{WAITS} ").into(), Style::new()),
         _ => ("  ".into(), Style::new()),
     };
     let number = issue
