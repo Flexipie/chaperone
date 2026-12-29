@@ -111,7 +111,8 @@ tests = ["crates/*/tests/**"]
 # high whatever this says. `orchestrator` is the highest tier an orchestrator may merge or waive
 # (low without it). Above it, it merges only a commit the owner approved (`chaperone approve`) or
 # a lane with full send on (`chaperone queue full-send`; neither where it is none), and waives nothing
-# but on a lane with full send on (where it is none, no finding on a high-risk lane). A source file in `high` that is renamed or split is renamed here too (#556).
+# but on a lane with full send on (where it is none, no finding on a high-risk lane), and a finding whose fix
+# no review is left to read (not where it is none, #832). A source file in `high` that is renamed or split is renamed here too (#556).
 # `merge_page.rs` is there for `unread_reviews`, by which a merge is refused.
 [risk]
 low = [

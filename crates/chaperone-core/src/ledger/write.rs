@@ -17,7 +17,7 @@ use crate::checks::{
     sha_ok,
 };
 use crate::engine;
-use crate::full_send::{self, Waived};
+use crate::full_send::{self, UNREAD_FIX, Waived};
 use crate::orchestrators;
 use crate::pipeline::{REQUIRED_TRANSITIONS, Route};
 use crate::queue;
@@ -1074,10 +1074,11 @@ fn waiver(tx: &Connection, lane_id: i64, actor: &Actor, p: &Payload, to: &str) -
         return Ok(Ok(()));
     }
     // The orchestrator wants the lane through, so it is never the only judge (#235), unless the
-    // owner turned full send on (#792).
+    // owner turned full send on (#792) or no review is left to read the fix (#832).
     let key = p.finding_key.as_deref().unwrap_or_default();
     let finding = Waived::Finding(p.check_event_id.unwrap_or_default(), key);
-    if full_send::lets(tx, actor, lane_id, finding)?.is_some() {
+    let fix = p.rest.get(UNREAD_FIX);
+    if full_send::countersigned(tx, actor, lane_id, finding, fix)? {
         return Ok(Ok(()));
     }
     let session = actor.session.as_deref().unwrap_or_default();
