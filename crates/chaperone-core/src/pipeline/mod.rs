@@ -23,14 +23,6 @@ pub(crate) use hash::canonical_string;
 /// Transition ids the host calls by name. A document without them does not load.
 pub const REQUIRED_TRANSITIONS: &[&str] = &["handoff"];
 
-/// Event names `event_before` may compare, with the fact path that carries
-/// each one's time. Any other name would make the gate vacuously pass, so it
-/// is a load error. Widen it when the projection times more events.
-pub const EVENTS: &[(&str, &str)] = &[
-    ("pr.opened", "pr.opened_at"),
-    ("quality_gate", "quality_gate.at"),
-];
-
 #[derive(Debug, Clone)]
 pub struct Pipeline {
     pub id: String,
@@ -96,9 +88,8 @@ pub struct Gate {
 
 /// A host predicate with its arguments resolved: limits are numbers here.
 /// Fields are fact paths. An absent fact denies, and so does `not` over a
-/// gate that read an absent fact. Two read absence on purpose: `present`
-/// is false on it (so `not(present)` holds), and `event_before` holds when
-/// the later event is absent.
+/// gate that read an absent fact. Only `present` reads absence on purpose: it
+/// is false on it (so `not(present)` holds).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pred {
     Present {
@@ -106,15 +97,7 @@ pub enum Pred {
     },
     Eq {
         field: String,
-        value: Operand,
-    },
-    Lte {
-        field: String,
-        value: i64,
-    },
-    Gt {
-        field: String,
-        value: i64,
+        value: Literal,
     },
     /// `sha_same_commit`: the shorter of the two is a prefix of the longer.
     ShaPrefixEq {
@@ -122,21 +105,6 @@ pub enum Pred {
         right: String,
         min_len: i64,
         max_len: i64,
-    },
-    OneOf {
-        field: String,
-        values: Vec<Literal>,
-    },
-    PlanCheckMatchesLane {
-        reasons: Vec<String>,
-    },
-    QualityGateMatchesLane {
-        reasons: Vec<String>,
-    },
-    /// The time fact paths of the two events (from [`EVENTS`]).
-    EventBefore {
-        earlier: String,
-        later: String,
     },
     All(Vec<String>),
     Any(Vec<String>),
@@ -147,37 +115,12 @@ impl Pred {
     /// The fact paths this predicate itself reads, in the order a denial
     /// lists them. A combinator reads none: its members do.
     pub(crate) fn fact_paths(&self) -> Vec<String> {
-        let lane = |check: &str| {
-            let (outcome, reason) = (format!("{check}.outcome"), format!("{check}.reason"));
-            vec![outcome, "lane.changes_code".into(), reason]
-        };
         match self {
-            Pred::Present { field }
-            | Pred::Lte { field, .. }
-            | Pred::Gt { field, .. }
-            | Pred::OneOf { field, .. }
-            | Pred::Eq {
-                field,
-                value: Operand::Literal(_),
-            } => vec![field.clone()],
-            Pred::Eq {
-                field,
-                value: Operand::Fact(other),
-            } => vec![field.clone(), other.clone()],
+            Pred::Present { field } | Pred::Eq { field, .. } => vec![field.clone()],
             Pred::ShaPrefixEq { left, right, .. } => vec![left.clone(), right.clone()],
-            Pred::EventBefore { earlier, later } => vec![earlier.clone(), later.clone()],
-            Pred::PlanCheckMatchesLane { .. } => lane("plan_check"),
-            Pred::QualityGateMatchesLane { .. } => lane("quality_gate"),
             Pred::All(_) | Pred::Any(_) | Pred::Not(_) => Vec::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Operand {
-    Literal(Literal),
-    /// Another fact path (`value_from`).
-    Fact(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -622,15 +565,9 @@ args = { left = "a", right = "b", min_limit = "lo", max_limit = "hi" }"#,
                 "{min}..{max}: {e}"
             );
         }
-        let e = load_err(r#"value = 1 }"#, r#"limit = "m" }"#);
+        let unknown = sha(7, 40).replace(r#"min_limit = "lo""#, r#"min_limit = "m""#);
+        let e = Pipeline::load(&unknown).unwrap_err();
         assert!(matches!(e, PipelineError::UnknownLimit { .. }), "{e}");
-        let e = load_err(
-            r#"fn = "eq"
-args = { field = "x", value = 1 }"#,
-            r#"fn = "event_before"
-args = { earlier = "quality_gate", later = "pr.opend" }"#,
-        );
-        assert!(matches!(e, PipelineError::UnknownEvent { .. }), "{e}");
     }
 
     #[test]
@@ -747,24 +684,9 @@ args = { field = "verdict.decision", value = "yes" }"#;
                 r#"field = "x.y""#.to_string(),
             ),
             (
-                "lte",
-                r#"field = "review.local_rounds", value = 3"#.into(),
-                r#"field = "x.y", value = 3"#.into(),
-            ),
-            (
-                "gt",
-                r#"field = "review.local_rounds", value = 0"#.into(),
-                r#"field = "x.y", value = 0"#.into(),
-            ),
-            (
-                "one_of",
-                r#"field = "verdict.decision", values = ["yes"]"#.into(),
-                r#"field = "x.y", values = ["yes"]"#.into(),
-            ),
-            (
                 "eq",
-                r#"field = "verdict.sha", value_from = "commit.sha""#.into(),
-                r#"field = "verdict.sha", value_from = "x.y""#.into(),
+                r#"field = "verdict.decision", value = "no""#.into(),
+                r#"field = "x.y", value = "no""#.into(),
             ),
             (
                 "sha_same_commit",
@@ -776,29 +698,13 @@ args = { field = "verdict.decision", value = "yes" }"#;
                 format!(r#"left = "verdict.sha", right = "commit.sha", {limits}"#),
                 format!(r#"left = "x.y", right = "commit.sha", {limits}"#),
             ),
-            (
-                "plan_check_matches_lane",
-                r#"reasons = ["no-code"]"#.into(),
-                String::new(),
-            ),
-            (
-                "event_before",
-                r#"earlier = "quality_gate", later = "pr.opened""#.into(),
-                String::new(),
-            ),
         ] {
             gate(func, &good).unwrap_or_else(|e| panic!("{func}: {e}"));
-            if !bad.is_empty() {
-                let e = gate(func, &bad).unwrap_err().to_string();
-                assert_eq!(
-                    e, "gate a reads x.y, a fact the projection never sets",
-                    "{func}"
-                );
-            }
-        }
-        // The paths the fixed-path fns read are the projection's too.
-        for (_, path) in EVENTS {
-            assert!(FACTS.contains(path), "{path}");
+            let e = gate(func, &bad).unwrap_err().to_string();
+            assert_eq!(
+                e, "gate a reads x.y, a fact the projection never sets",
+                "{func}"
+            );
         }
     }
 
@@ -808,13 +714,6 @@ args = { field = "verdict.decision", value = "yes" }"#;
         assert_eq!(
             err("verdict.decision", "diff.code_lines"),
             "gate a reads diff.code_lines, a fact the projection never sets"
-        );
-        assert_eq!(
-            err(
-                r#"args = { field = "verdict.decision", value = "yes" }"#,
-                r#"args = { field = "verdict.sha", value_from = "head.sha" }"#
-            ),
-            "gate a reads head.sha, a fact the projection never sets"
         );
         assert_eq!(
             err(r#"runner = "lens""#, r#"runner = "lense""#),
