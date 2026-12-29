@@ -2,7 +2,7 @@ Numbers of merged lanes: time, tokens, checks, attention
 
 R11's lane and cohort numbers, read from the ledger: claim to merge, tokens, peak context, attention, checks and the verdict on the merged head. A number nothing records yet is null, and `missing` names what it needs
 
-Usage: chaperone stats [OPTIONS] <--merged-since <MERGED_SINCE>|--work <WORK>>
+Usage: chaperone stats [OPTIONS] <--merged-since <MERGED_SINCE>|--work <WORK>|--daily>
 
 Options:
       --db <DB>
@@ -19,6 +19,9 @@ Options:
 
       --work <WORK>
           These work items (repeat the flag for more)
+
+      --daily
+          Instead, per repo and in total, the PRs merged on each of the last 14 local days, today beside yesterday until the same hour, and the last 7 days beside the 7 before: how many, how many without the owner stepping in, the median hours from claim to merge and the mean of new tokens (not from the cache) a PR, each with its lanes; `prs` says by what the owner stepped in
 
       --scan-reverts
           First record each revert of a merged lane's PR on its repo's default branch (gh api), so `reverts` is known

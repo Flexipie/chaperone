@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::{ExtraReviewer, Lane, UNKNOWN};
 use crate::checks::FITS;
 use crate::ledger::{Checked, Ledger, LedgerError, Refusal, check_schema, running_check};
+use crate::queue::LANE_REPO;
 use crate::work::IS_HANDOFF;
 
 const SILENT_MINS: f64 = 30.0;
@@ -75,19 +76,32 @@ fn day_of(conn: &Connection, start: &str, end: &str) -> Result<Option<Day>, Ledg
 impl Ledger {
     /// UTC midnights bounding a local day (default today) and the seven days before it.
     pub fn report_ends(&self, day: Option<&str>) -> Checked<(String, Vec<String>)> {
-        let sql = "SELECT d, strftime('%Y-%m-%dT%H:%M:%fZ', d, n.value || ' days', 'utc'),
+        Ok(self.local_days(day, 7)?.map(|days| {
+            let ends = days.iter().map(|d| d.1.clone()).collect();
+            (days[7].0.clone(), ends)
+        }))
+    }
+
+    /// `day` (default today), the `back` days before it and the one after, each local day with
+    /// the UTC time it starts.
+    pub(super) fn local_days(
+        &self,
+        day: Option<&str>,
+        back: usize,
+    ) -> Checked<Vec<(String, String)>> {
+        let sql = "SELECT date(d, n.value || ' days'), strftime('%Y-%m-%dT%H:%M:%fZ', d, n.value || ' days', 'utc'),
                 julianday(d, 'utc') <= julianday('now')
             FROM (SELECT coalesce(?1, date('now', 'localtime')) AS d),
-                 json_each('[-7, -6, -5, -4, -3, -2, -1, 0, 1]') n
+                 json_each(?2) n
             WHERE date(d) IS d ORDER BY n.value";
         let mut stmt = self.conn().prepare(sql)?;
-        let rows = stmt.query_map([day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let around: Vec<i64> = (-(back as i64)..=1).collect();
+        let rows = stmt.query_map(params![day, json!(around).to_string()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
         let rows: Vec<(String, String, bool)> = rows.collect::<Result<_, _>>()?;
         let why = match rows.first() {
-            Some((day, _, true)) => {
-                let day = day.clone();
-                return Ok(Ok((day, rows.into_iter().map(|r| r.1).collect())));
-            }
+            Some((.., true)) => return Ok(Ok(rows.into_iter().map(|r| (r.0, r.1)).collect())),
             Some(_) => "has not begun",
             None => "is not a day as YYYY-MM-DD",
         };
@@ -130,20 +144,10 @@ impl Ledger {
             let Some((_, claimed)) = lane.claimed.as_ref().filter(|(at, _)| *at < day.end) else {
                 continue;
             };
-            let mut row = tx.query_row(
-                "SELECT source_id, repo_slug FROM lanes WHERE id = ?1",
-                [lane.id],
-                |r| {
-                    let (key, repo): (Option<String>, Option<String>) = (r.get(0)?, r.get(1)?);
-                    Ok(json!({"work_id": lane.id, "key": key, "repo": repo, "title": lane.title}))
-                },
-            )?;
+            let mut row = named(tx, lane)?;
             let did = activity(tx, lane, day)?;
             let silences = did.silences(*claimed, day.until);
             let mins = |(from, to): &(f64, f64)| minutes(*from, *to);
-
-            let last = lane.merged.values().map(|m| m.1.as_str()).max();
-            let in_day = last.is_some_and(|at| (&*day.start..&*day.end).contains(&at));
 
             let quiet = silences.iter().filter(|s| s.1 > day.from);
             let quiet = quiet.max_by(|a, b| mins(a).total_cmp(&mins(b)));
@@ -163,7 +167,8 @@ impl Ledger {
                 row["send_back_rounds"] = json!(did.send_back_rounds);
                 many.push((Reverse(rounds), row));
             }
-            if in_day && lane.row().merged {
+            let merged_at = lane.merged_at();
+            if merged_at.is_some_and(|at| (&*day.start..&*day.end).contains(&at)) {
                 let ready = lane.ready.values().copied().reduce(f64::min);
                 let took = |from: Option<f64>, to: Option<f64>| {
                     Some(minutes(from?, to?)).filter(|took| *took >= 0.0)
@@ -204,6 +209,14 @@ impl Ledger {
         report["many_rounds"] = worst_first(many);
         Ok(report)
     }
+}
+
+pub(super) fn named(conn: &Connection, lane: &Lane) -> Result<Value, LedgerError> {
+    let sql = format!("SELECT source_id, {LANE_REPO} FROM lanes WHERE id = ?1");
+    Ok(conn.query_row(&sql, [lane.id], |r| {
+        let (key, repo): (Option<String>, Option<String>) = (r.get(0)?, r.get(1)?);
+        Ok(json!({"work_id": lane.id, "key": key, "repo": repo, "title": lane.title}))
+    })?)
 }
 
 fn queued_at(conn: &Connection, lane: i64) -> Result<Option<f64>, LedgerError> {

@@ -79,7 +79,7 @@ pub struct Before {
 pub(crate) const WAIVED: &str = "full_send:waived:";
 
 /// What an orchestrator chose for the owner: an answer with its `why`, or a waiver while full send
-/// was on.
+/// was on or of a fix no review was left to read.
 #[derive(Clone, Debug, Serialize)]
 pub struct Choice {
     pub id: i64,

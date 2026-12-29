@@ -11,6 +11,7 @@ that is because git tracks the file, `session_flags` (a list of `claude` argumen
 variables) make the session light instead. Give both at every start, also with `--resume`: Claude Code does not keep them.
 A server `mcp_servers` names is defined by the repo's `.mcp.json` or the caller's own `.claude.json`; the warning names one that is not.
 The user's own skills and plugins stay on there, whatever `plugins` and `skills` name; a plugin's tool servers do not.
+`next`, on a claim that is no renewal, outside a lane's or orchestrator's session, says that a session open before it is started again.
 
 `work update`: write, `--dry-run`. `--status` takes the statuses of the contract.
 

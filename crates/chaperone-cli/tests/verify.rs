@@ -9,7 +9,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use chaperone_core::ledger::lock_lane;
+use chaperone_core::checks::{FindingMove, RECHECK_WAIVER};
+use chaperone_core::full_send::{Under, UnreadFix, Waived};
+use chaperone_core::ledger::{Actor, Applied, EventKind, Mutation, lock_lane};
 use chaperone_core::review;
 use common::boxes;
 use common::git_with as git;
@@ -832,6 +834,22 @@ fn a_plan_check_reads_the_cases() {
     assert_eq!(lane.events("payload_json->>'check' = 'plan'"), 0);
     let (code, out) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
     assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_stored_plan_is_told_what_was_read_of_it_and_the_states_the_profile_names() {
+    let lane = claimed_on(clean(), "[cases]\ncatalogue = [\"CAT one\"]\n");
+    let out = lane.plan("the cases: a deleted record\n");
+    assert_eq!(out["catalogue"], json!(["CAT one"]), "{out}");
+    let next = out["next"].as_str().unwrap();
+    assert!(
+        next.starts_with("read 0 case line(s) and no size line"),
+        "{next}"
+    );
+
+    let lane = claimed_on(clean(), "");
+    let whole = "case a (test): x\nEstimated added code lines: 9\n";
+    assert_eq!(lane.plan(whole)["next"], Value::Null);
 }
 
 /// `CHAPERONE_PROFILE` set to a file that is missing, does not load or is
@@ -6022,25 +6040,33 @@ fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
             &[("test", "FAILURE"), ("lint", "")],
             json!({}),
             0,
-            &["CI is red: test", "FAIL it_broke"],
+            &["CI is red: test", "FAIL it_broke", "verify with `--ci-fix`"],
         ),
         (
             &[("test", "")],
             json!({"mergeable": "CONFLICTING"}),
             0,
-            &["conflicts with its base", "never a rebase", "verify again"],
+            &[
+                "conflicts with its base",
+                "never a rebase",
+                "verify again",
+                "go on from here",
+            ],
         ),
         (
             &[("test", "")],
             json!({"state": "CLOSED"}),
             0,
-            &["was closed"],
+            &["was closed", "; ask the owner."],
         ),
         (
             &[("test", "")],
             json!({}),
             60,
-            &["not done after 60 minutes: test not finished"],
+            &[
+                "not done after 60 minutes: test not finished",
+                "verify again to wait once more",
+            ],
         ),
     ];
     for (checks, change, mins, says) in cases {
@@ -6692,6 +6718,7 @@ fn a_known_flake_is_rerun_once_before_its_lane_is_woken() {
         told[0].contains("CI is red: lint; known flakes were rerun once on it: lint"),
         "{told:?}"
     );
+    assert!(told[0].contains("one that failed again"), "{told:?}");
     assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
     assert_eq!(
         lane.queue_run(),
@@ -6814,8 +6841,56 @@ fn a_flake_that_cannot_be_read_or_rerun_wakes_the_lane_with_why() {
         told.contains("not rerun: gh run rerun: no rights"),
         "{told}"
     );
+    assert!(
+        told.contains("; a known flake not rerun on this commit gets one `gh run rerun"),
+        "{told}"
+    );
     assert_eq!(lane.queue_run(), "");
     assert_eq!(lane.gh_calls("run rerun"), 1);
+}
+
+#[test]
+fn a_green_verify_names_the_outside_review_where_the_repo_has_one() {
+    for (profile, daisy, named) in [
+        ("[review]\ndaisy = true\n", BIN, true),
+        ("[review]\ndaisy = true\n", "/nonexistent/daisy-cli", false),
+        ("[review]\ndaisy = false\n", BIN, false),
+    ] {
+        let lane = tail_lane_on(profile);
+        lane.words();
+        lane.smoke();
+        std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+        let args = ["verify", "--work", "1", "--hand-off"];
+        let (_, out) = lane.run_env("lane", &args, &[("CHAPERONE_DAISY_CLI", daisy)]);
+        let handed = &out["hand_off"];
+        assert_eq!(handed["did"], "waits for CI", "{out}");
+        let said = handed["outside_review"].as_str().unwrap_or_default();
+        assert_eq!(said.contains("reviews wait --pr o/r#7"), named, "{out}");
+    }
+}
+
+#[test]
+fn a_pr_opened_by_hand_without_a_timer_names_the_outside_review_too() {
+    let lane = tail_lane_on("[review]\ndaisy = true\n");
+    lane.words();
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    std::fs::write(lane.dir.path().join("bin/timer"), "inactive\n").unwrap();
+    let (code, err) = lane.run("lane", &["verify", "--work", "1", "--hand-off"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("chaperone pr open"),
+        "{err}"
+    );
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let open = ["pr", "open", "--work", "1"];
+    let (code, out) = lane.run_env("lane", &open, &[("CHAPERONE_DAISY_CLI", BIN)]);
+    assert_eq!(code, 0, "{out}");
+    let said = out["outside_review"].as_str().unwrap_or_default();
+    assert!(said.contains("reviews wait --pr o/r#7"), "{out}");
 }
 
 #[test]
@@ -7384,7 +7459,8 @@ fn nobody_starts_a_high_risk_review_by_hand_on_a_commit_not_handed_off() {
 
 #[test]
 fn a_high_risk_recheck_with_no_answer_says_so_and_then_waits_for_the_owner() {
-    let (lane, _) = with_a_risk();
+    let (lane, f) = with_a_risk();
+    lane.orchestrated();
     commit_lib(&lane, "a\nb\nfixed\n");
     lane.smoke();
     for _ in 0..2 {
@@ -7399,6 +7475,10 @@ fn a_high_risk_recheck_with_no_answer_says_so_and_then_waits_for_the_owner() {
         why.contains("no recheck is left") && why.contains("the owner decides"),
         "{out}"
     );
+    assert!(!why.contains("commit its fix"), "{why}");
+    let (code, out) = lane.stands(&f, "it is fixed");
+    assert_ne!(code, 0, "rechecks are left: {out}");
+    assert_eq!(lane.high("x")["status"], "open");
 }
 
 #[test]
@@ -7454,34 +7534,10 @@ fn a_granted_recheck_counts_for_the_high_risk_review() {
         );
     };
     theirs(none_left(&lane.verify()));
-    let db = rusqlite::Connection::open(&lane.db).unwrap();
-    db.execute_batch(
-        "UPDATE lanes SET repo_slug = 'o/r';
-         INSERT INTO orchestrators (repo, path, max_context, session)
-           VALUES ('o/r', '/', 1000, 'orchestrator')",
-    )
-    .unwrap();
-    let gh = lane.dir.path().join("bin/gh");
-    let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
-    let tip = format!(
-        "case \"$*\" in *defaultBranchRef*|*qualifiedName*) \
-         echo main $(git -C {wt:?} rev-parse refs/remotes/origin/main); exit;; esac\n",
-        wt = lane.wt
-    );
-    common::program(&gh, tip + &was);
-    // `queue resume` would start another session in the lease.
-    let paused = |on: bool| {
-        let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
-        let owner = chaperone_core::ledger::Actor {
-            agent: Some("owner".into()),
-            session: Some("cli".into()),
-        };
-        let done = ledger.orchestrator_pause(&owner, "o/r", on, false);
-        done.unwrap().unwrap();
-    };
-    paused(true);
+    lane.orchestrated();
+    lane.paused(true);
     theirs(none_left(&lane.verify()));
-    paused(false);
+    lane.paused(false);
     let why = none_left(&lane.verify());
     let asks = why.contains("the orchestrator decides")
         && why.contains("--to owner")
@@ -7673,4 +7729,364 @@ fn a_lane_taken_over_while_the_high_risk_review_ran_is_told_too() {
     lane.high_risk_ends(1);
     let next = lane.row()["next_action"].to_string();
     assert!(next.contains("fix or disprove the 1 finding(s)"), "{next}");
+}
+
+fn ledger_of(lane: &Lane) -> chaperone_core::ledger::Ledger {
+    chaperone_core::ledger::Ledger::open(&lane.db).unwrap()
+}
+
+fn actor(agent: &str, session: &str) -> Actor {
+    Actor {
+        agent: Some(agent.into()),
+        session: Some(session.into()),
+    }
+}
+
+impl Lane {
+    /// Session `orchestrator` holds the lease of the lane's repo.
+    fn orchestrated(&self) {
+        let db = rusqlite::Connection::open(&self.db).unwrap();
+        db.execute_batch(
+            "UPDATE lanes SET repo_slug = 'o/r';
+             INSERT INTO orchestrators (repo, path, max_context, session)
+               VALUES ('o/r', '/', 1000, 'orchestrator')",
+        )
+        .unwrap();
+        let gh = self.dir.path().join("bin/gh");
+        let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+        let tip = format!(
+            "case \"$*\" in *defaultBranchRef*|*qualifiedName*) \
+             echo main $(git -C {wt:?} rev-parse refs/remotes/origin/main); exit;; esac\n",
+            wt = self.wt
+        );
+        common::program(&gh, tip + &was);
+    }
+
+    /// `queue resume` would start another session in the lease.
+    fn paused(&self, on: bool) {
+        let done = ledger_of(self).orchestrator_pause(&actor("owner", "cli"), "o/r", on, false);
+        done.unwrap().unwrap();
+    }
+
+    /// `verify` with no recheck left: who decides.
+    fn decides(&self) -> &'static str {
+        let out = self.verify();
+        let why = out["stopped"]["why"].to_string();
+        assert!(why.contains("no recheck is left"), "{out}");
+        let orchestrators = why.contains("the orchestrator decides");
+        let to = ["--to owner", "--to orchestrator"][usize::from(orchestrators)];
+        assert!(why.contains(to), "{why}");
+        ["owner", "orchestrator"][usize::from(orchestrators)]
+    }
+
+    /// Commits `files` with a smoke of the commit.
+    fn next(&self, files: &[(&str, &[u8])]) {
+        for (path, bytes) in files {
+            std::fs::write(self.wt.join(path), bytes).unwrap();
+        }
+        let paths: Vec<_> = files.iter().map(|(path, _)| *path).collect();
+        git(&self.wt, &[&["add"], &paths[..]].concat(), &[]);
+        git(&self.wt, &["commit", "-qm", "c"], &[]);
+        self.smoke();
+        std::fs::remove_file(self.wt.join("smoke.sh")).unwrap();
+    }
+
+    /// `finding waive` of `f` by the orchestrator, for `reason`.
+    fn stands(&self, f: &Value, reason: &str) -> (i32, Value) {
+        let event = f["check_event_id"].to_string();
+        let key = f["finding_key"].as_str().unwrap();
+        let args = ["finding", "waive", &event, key, "--kind", "accepted"];
+        self.run(
+            "orchestrator",
+            &[&args[..], &["--reason", reason, "--by", "orchestrator"]].concat(),
+        )
+    }
+
+    fn grant(&self) -> (i32, Value) {
+        let args = ["check", "waive", "recheck", "--work", "1", "--reason", "r"];
+        self.run("orchestrator", &args)
+    }
+
+    fn refused(&self, f: &Value) {
+        // An overrule wakes the orchestrator beside this, which writes events of the repo.
+        let waived = "payload_json->>'$.status' = 'waived'
+            OR payload_json->>'$.check' = 'recheck_waiver'";
+        let before = self.events(waived);
+        for (code, out) in [self.stands(f, "it is fixed"), self.grant()] {
+            assert_ne!(code, 0, "{out}");
+        }
+        assert_eq!(self.events(waived), before, "a refusal waives nothing");
+    }
+}
+
+/// A high-risk lane whose review raised a blocker `title` on lib.rs, which its rechecks, all used, left
+/// open on the commit it is on. Its repo has an orchestrator.
+fn out_of_rechecks(title: &str, rules: &str) -> (Lane, Value) {
+    let lane = tail_lane_on(rules);
+    let runs = seconded(lean("no", risk(title), json!([])), json!([]));
+    script(&lane, &runs);
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["check"], "review", "{out}");
+    let f = titled(&lane, title);
+    for n in 1..=3 {
+        match n {
+            1 | 2 => recheck_raising(&lane, &runs, &[(&f, "open")], json!([]), "no"),
+            _ => recheck(&lane, &runs, std::slice::from_ref(&f), "open", "no"),
+        }
+        lane.next(&[("lib.rs", format!("a\nb\n{n}\n").as_bytes())]);
+        lane.verify();
+        assert_eq!(lane.prompts(RECHECK).len(), n);
+    }
+    let (code, out) = lane.run(
+        "owner",
+        &["check", "waive", "recheck", "--work", "1", "--reason", "r"],
+    );
+    assert_eq!(code, 0, "{out}");
+    lane.next(&[("lib.rs", b"a\nb\n4\n")]);
+    lane.verify();
+    assert_eq!(lane.prompts(RECHECK).len(), 4);
+    lane.orchestrated();
+    (lane, f)
+}
+
+const FIX: &[(&str, &[u8])] = &[("lib.rs", b"a\nb\nfixed\n")];
+
+/// (cases recheck-granted, overrule-recheck, not-orchestrated)
+#[test]
+fn the_orchestrator_grants_a_recheck_of_a_fix_no_review_is_left_to_read() {
+    let (lane, f) = out_of_rechecks("x", HIGH);
+    lane.next(FIX);
+    assert_eq!(lane.decides(), "orchestrator");
+    lane.paused(true);
+    assert_eq!(lane.decides(), "owner");
+    lane.paused(false);
+    let (code, granted) = lane.grant();
+    assert_eq!(code, 0, "{granted}");
+    assert_eq!(granted["payload"]["unread_fix"]["head"], lane.head());
+    let again = lane.grant();
+    assert!(again.1.to_string().contains("needs no grant"), "{again:?}");
+    lane.verify();
+    assert_eq!(lane.prompts(RECHECK).len(), 5);
+    lane.refused(&f);
+
+    let id = granted["event_id"].to_string();
+    let (code, out) = lane.run("owner", &["overrule", &id, "No more."]);
+    assert_eq!(code, 0, "{out}");
+    lane.next(&[("lib.rs", b"a\nb\nfixed again\n")]);
+    lane.verify();
+    assert_eq!(lane.prompts(RECHECK).len(), 5, "the one that ran is used");
+    let (code, out) = lane.grant();
+    assert!(
+        code == 1 && out.to_string().contains("the owner's now"),
+        "{out}"
+    );
+}
+
+/// (cases fix-stands, overrule-stand, lane-itself, moved-meanwhile)
+#[test]
+fn the_orchestrator_lets_a_fix_no_review_read_stand_until_the_owner_overrules_it() {
+    let (lane, f) = out_of_rechecks("x", HIGH);
+    lane.next(FIX);
+    assert_eq!(lane.decides(), "orchestrator");
+    let ledger = ledger_of(&lane);
+    let event = f["check_event_id"].as_i64().unwrap();
+    let key = f["finding_key"].as_str().unwrap();
+    let what = Waived::Finding(event, key);
+    let lets = |session: &str| {
+        let who = actor("orchestrator", session);
+        ledger.unread_fix_lets(&who, 1, what).unwrap()
+    };
+    assert_eq!((lets("lane"), lets("other")), (None, None));
+    let read = lets("orchestrator").unwrap();
+    let moved = UnreadFix {
+        read: "0".repeat(40),
+        ..read
+    };
+    let input = FindingMove {
+        check_event_id: event,
+        finding_key: key.into(),
+        status: "waived".into(),
+        reason: Some("r".into()),
+        waiver_kind: Some("accepted".into()),
+        under: Some(Under::UnreadFix(moved)),
+        ..FindingMove::default()
+    };
+    let late = ledger.finding_update(&actor("orchestrator", "orchestrator"), &input, false);
+    let late = late.unwrap().unwrap_err().to_string();
+    assert!(late.contains("changed meanwhile"), "{late}");
+    let orchestrator = actor("orchestrator", "orchestrator");
+    let recheck = Waived::Limit(RECHECK_WAIVER.0);
+    let granted = ledger.unread_fix_lets(&orchestrator, 1, recheck).unwrap();
+    let granted = granted.map(Under::UnreadFix);
+    lane.paused(true);
+    let paused = ledger.limit_waive_under(
+        &orchestrator,
+        1,
+        &lane.head(),
+        RECHECK_WAIVER,
+        None,
+        "r",
+        granted.as_ref(),
+    );
+    let paused = paused.unwrap().map(|_| ()).unwrap_err().to_string();
+    assert!(paused.contains("changed meanwhile"), "{paused}");
+    lane.paused(false);
+
+    let (code, waived) = lane.stands(&f, "the new line answers it");
+    assert_eq!(code, 0, "{waived}");
+    assert_eq!(titled(&lane, "x")["blocks"], false);
+    let mut inbox = Command::new(BIN);
+    let path = format!(
+        "{}:{}",
+        lane.dir.path().join("bin").display(),
+        common::path()
+    );
+    let inbox = inbox.arg("--db").arg(&lane.db).env("PATH", path);
+    let inbox = inbox.args(["inbox", "--json"]).output().unwrap();
+    let inbox: Value = serde_json::from_slice(&inbox.stdout).unwrap();
+    let rows = inbox["data"]["items"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["group"] == "choice").unwrap();
+    assert_eq!(row["why"], "the new line answers it");
+    assert_eq!(row["id"], waived["event_id"]);
+    assert_eq!(lane.verify()["stopped"]["check"], "verdict");
+    let (code, out) = lane.handoff();
+    assert_eq!(code, 0, "{out}");
+
+    let id = waived["event_id"].to_string();
+    let (code, out) = lane.run("owner", &["overrule", &id, "Take the line out."]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(titled(&lane, "x")["blocks"], true);
+    assert_eq!(lane.decides(), "owner");
+    lane.refused(&f);
+}
+
+/// (cases no-fix, words-only, base-merge-only, failed-git)
+#[test]
+fn a_finding_with_no_fix_committed_stays_the_owners() {
+    let (lane, f) = out_of_rechecks("x", HIGH);
+    let ask = [
+        "ask",
+        "--work",
+        "1",
+        "--to",
+        "orchestrator",
+        "--reason",
+        "question.verdict_no",
+        "The fix is committed and the owner agreed, may it stay?",
+        "--recommend",
+        "yes, waive it",
+        "--blocks",
+        "ready",
+    ];
+    let (code, out) = lane.run("lane", &ask);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(lane.decides(), "owner");
+    lane.refused(&f);
+    lane.next(&[("other.rs", b"o\n")]);
+    assert_eq!(lane.decides(), "owner", "another file");
+    lane.refused(&f);
+    lane.next(&[("lib.rs", b"a\nb\n4\n/// done\n/*\ndone\n*/\n")]);
+    assert_eq!(lane.decides(), "owner", "only comments");
+    lane.refused(&f);
+    lane.next(FIX);
+    lane.next(&[("lib.rs", b"a\nb\n4\n")]);
+    assert_eq!(lane.decides(), "owner", "taken out again");
+    lane.refused(&f);
+    merge_main(&lane, "lib2.rs");
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    assert_eq!(lane.decides(), "owner", "a merge of the base");
+    lane.refused(&f);
+    let big = "x\n".repeat(3 << 20);
+    lane.next(&[FIX[0], ("big.lock", big.as_bytes())]);
+    assert_eq!(lane.decides(), "orchestrator", "beside a large file");
+    git(&lane.wt, &["reset", "-q", "--hard", "HEAD^"], &[]);
+    lane.refused(&f);
+    git(&lane.wt, &["reset", "-q", "--hard", "ORIG_HEAD"], &[]);
+    let still = lane.head();
+    lane.next(&[("lib.rs", b"a\nb\n4\n")]);
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    git(
+        &lane.wt,
+        &["commit", "-qam", "m"],
+        &[("lib.rs", b"top\na\n")],
+    );
+    git(
+        &lane.wt,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &[],
+    );
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    assert_eq!(
+        lane.decides(),
+        "owner",
+        "the base changed the file, the fix is out"
+    );
+    lane.refused(&f);
+    git(
+        &lane.wt,
+        &["update-ref", "refs/remotes/origin/main", "HEAD~3"],
+        &[],
+    );
+    lane.refused(&f);
+    git(&lane.wt, &["reset", "-q", "--hard", &still], &[]);
+    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    assert_eq!(
+        lane.decides(),
+        "orchestrator",
+        "the fix beside the base's change"
+    );
+    std::fs::rename(&lane.wt, lane.dir.path().join("gone")).unwrap();
+    lane.refused(&f);
+}
+
+/// (cases owner-finding, none-tier, failing-tests)
+#[test]
+fn what_stays_the_owners_does_so_with_a_fix_no_review_read() {
+    let none = "[risk]\nhigh = [\"lib.rs\"]\norchestrator = \"none\"\n";
+    for (title, rules) in [("Owner: drops a table", HIGH), ("x", none)] {
+        let (lane, f) = out_of_rechecks(title, rules);
+        lane.next(FIX);
+        assert_eq!(lane.decides(), "owner", "{title}");
+        lane.refused(&f);
+    }
+    let (lane, f) = out_of_rechecks("x", HIGH);
+    lane.next(FIX);
+    assert_eq!(lane.decides(), "orchestrator");
+    let ledger = ledger_of(&lane);
+    let apply = |payload: Value| {
+        let event = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(payload).unwrap(),
+        };
+        let at = ledger.now().unwrap();
+        let applied = ledger.apply(&actor("h", "h"), None, &at, event);
+        assert!(matches!(applied.unwrap(), Applied::Committed(_)));
+        ledger.newest_event().unwrap()
+    };
+    let unread = |event: i64, key: &str| {
+        let fix = ledger.unread_fix(1, Waived::Finding(event, key));
+        fix.unwrap().is_some()
+    };
+    let here = json!({"finding_key": "y", "severity": "risk", "title": "y", "body": "b", "path": "lib.rs"});
+    let raised = apply(
+        json!({"check": "review", "outcome": "ran", "head_sha": lane.head(),
+        "complete": true, "verdict_from": 1, "producer": {"kind": "harness"}, "findings": [here]}),
+    );
+    assert!(!unread(raised, "y"), "raised on this very commit");
+    let x = f["check_event_id"].as_i64().unwrap();
+    assert!(unread(x, f["finding_key"].as_str().unwrap()));
+    let failed = json!({"check": "tests", "outcome": "ran", "head_sha": lane.head(),
+        "result": "fail", "producer": {"kind": "harness"}});
+    apply(failed);
+    lane.refused(&f);
 }

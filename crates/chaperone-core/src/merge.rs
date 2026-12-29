@@ -418,8 +418,9 @@ pub fn finish(
         let key = item.source_key.clone();
         let key = key.unwrap_or_else(|| format!("work {work}"));
         let prompt = format!(
-            "Owner ({from}): merged {pr} as {sha} (work merged recorded). Hand off {key} done \
-             the /ship way."
+            "Owner ({from}): merged {pr} as {sha} (work merged recorded). Hand off {key} \
+             `done`: `ready` false, the ready handoff's `commit`, `next_action` `done: merged as \
+             {sha}`."
         );
         let told = match &item.agent {
             Some(agent) => prompt_agent(herdr, agent, &prompt),
