@@ -301,9 +301,10 @@ fn answer(
                      \"<their words>\"`."
                 )
             } else if starts(&["chaperone", "verify"]) {
-                let ask = ask_words(&ledger, work).ok()??;
+                let ask = ask_words(&ledger, work).ok()?.unwrap_or_default();
+                let context = format!("Commit nothing until verify ends. {ask}");
                 return Some(json!({"hookSpecificOutput": {
-                    "hookEventName": "PreToolUse", "additionalContext": ask}}));
+                    "hookEventName": "PreToolUse", "additionalContext": context.trim_end()}}));
             } else {
                 return None;
             };
@@ -501,7 +502,7 @@ fn verify_waits(prompt: &str, work: i64) -> Option<bool> {
 }
 
 /// A profile that cannot be read counts as one that asks for the review: the turn is not blocked.
-fn starts_review(item: &WorkItem) -> bool {
+pub(crate) fn starts_review(item: &WorkItem) -> bool {
     let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
     let deadline = Instant::now() + PROFILE_DEADLINE;
     daisy_here() && outside_review(Path::new("git"), wt, deadline).unwrap_or(true)

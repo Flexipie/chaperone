@@ -180,7 +180,8 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert_eq!(out, done);
     let told = format!(
         "agent prompt lane Owner (chaperone merge): merged o/r#1 as {sha} (work merged \
-         recorded). Hand off work 1 done the /ship way.\n"
+         recorded). Hand off work 1 `done`: `ready` false, the ready handoff's `commit`, \
+         `next_action` `done: merged as {sha}`.\n"
     );
     assert_eq!(std::fs::read_to_string(&herdr_log).unwrap(), told);
     fake_herdr(1);
@@ -636,7 +637,8 @@ fn sweep_merged_records_what_github_merged() {
     assert_ne!(run("o", &["work", "get", "2"]).1["status"], "done");
     let told = format!(
         "agent prompt lane-2 Owner (chaperone work sweep-merged): merged o/r#2 as {sha} (work \
-         merged recorded). Hand off work 2 done the /ship way.\n"
+         merged recorded). Hand off work 2 `done`: `ready` false, the ready handoff's `commit`, \
+         `next_action` `done: merged as {sha}`.\n"
     );
     assert_eq!(std::fs::read_to_string(&herdr_log).unwrap(), told);
     let events_2 = events(2);

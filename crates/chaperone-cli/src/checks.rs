@@ -367,7 +367,7 @@ pub fn verify(
 ) -> Result<Outcome, CliError> {
     if let Some(why) = tail.as_ref().and_then(|_| timer::missing()) {
         return Err(refuse(format!(
-            "--hand-off is `queue run`'s to finish: {why}"
+            "--hand-off is `queue run`'s to finish: {why}. Without it: verify, then {BY_HAND}"
         )));
     }
     let since = ledger.newest_event()?;
@@ -559,7 +559,8 @@ pub fn verify(
                 };
                 let why = format!(
                     "the verdict is not yes; the lane's reviews are spent: open the PR and hand \
-                     off ready, which lists what is still open{next}{unjudged}"
+                     off ready, which lists what is still open (the words' `merge_case` says why it \
+                     may stay): {BY_HAND}{next}{unjudged}"
                 );
                 spent_no = Some(json!({"check": check, "why": why}));
                 String::new()
@@ -690,6 +691,8 @@ const NITS: &str = "fix each of the `nits`, or keep it where it is wrong, and la
                     finding label <event> <key> --outcome fixed --commit <sha> --reason <what>`, \
                     or `--outcome wrong|intentional --reason <why it is wrong>`";
 const KEPT: &str = "Tidy-kept";
+const BY_HAND: &str = "`chaperone pr open`, `gh pr checks <n> --watch` in the background, and once \
+                       that is green a ready `chaperone work handoff` (its --help has the form)";
 const RULE_FILES: [&str; 8] = [
     ":(glob)**/AGENTS.md",
     ":(glob)**/CLAUDE.md",

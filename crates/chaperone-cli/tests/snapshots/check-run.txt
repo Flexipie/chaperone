@@ -22,7 +22,7 @@ Options:
           
 
       --file <FILE>
-          The plan file, for plan only: regular UTF-8 text of at most 64 KiB
+          The plan file, for plan only: regular UTF-8 text of at most 64 KiB. Each state or input the change must survive is a line `case <id> (test)`, `case <id> (run)`, which the smoke shows by printing a line that is just `case <id>`, or `case <id> (hand: <why neither can>)`; its size is a line `Estimated added code lines: <n>`
 
       --format <FORMAT>
           Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key

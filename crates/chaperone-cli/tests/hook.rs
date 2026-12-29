@@ -280,11 +280,15 @@ fn pre_bash_denies_what_the_binary_owns() {
 }
 
 #[test]
-fn verify_asks_for_the_lanes_words_until_they_are_stored() {
+fn verify_asks_for_no_commit_and_for_the_lanes_words_until_they_are_stored() {
     let lane = Lane::new();
     let verify = json!({"tool_input": {"command": "chaperone verify --work 1 --smoke s.sh"}});
     let out = &lane.json("pre-bash", verify.clone())["hookSpecificOutput"];
     let ask = out["additionalContext"].as_str().unwrap();
+    assert!(
+        ask.starts_with("Commit nothing until verify ends. "),
+        "{ask}"
+    );
     assert!(ask.contains("chaperone work words 1 "), "{ask}");
     assert_eq!(out["permissionDecision"], Value::Null);
 
@@ -292,7 +296,9 @@ fn verify_asks_for_the_lanes_words_until_they_are_stored() {
     let words = json!({"summary": "s", "brief": {"goal": "g", "merge_case": "m"}});
     std::fs::write(&file, words.to_string()).unwrap();
     lane.cli(&["work", "words", "1", file.to_str().unwrap()]);
-    assert_eq!(lane.hook(Some("1"), "pre-bash", verify), "");
+    let out = lane.json("pre-bash", verify);
+    let context = &out["hookSpecificOutput"]["additionalContext"];
+    assert_eq!(context, "Commit nothing until verify ends.");
 }
 
 #[test]

@@ -260,6 +260,11 @@ impl Lane {
         assert_eq!(out["status"], "claimed");
         let warning = out["settings_warning"].as_str().unwrap_or_default();
         assert!(warning.contains(why), "{out}");
+        assert_eq!(
+            out["next"],
+            Value::Null,
+            "a new start would load the same tools"
+        );
     }
 }
 
@@ -275,7 +280,11 @@ fn a_claim_leaves_the_lanes_session_what_the_repo_ships() {
         lane.at("wt").to_str().unwrap(),
     ]);
     assert_eq!(lane.settings("wt"), None);
-    assert_eq!(lane.claim("wt")["settings_warning"], Value::Null);
+    let first = lane.claim("wt");
+    assert_eq!(first["settings_warning"], Value::Null);
+    let next = first["next"].as_str().unwrap();
+    assert!(next.contains("start `claude` again"), "{next}");
+    assert_eq!(lane.claim("wt")["next"], Value::Null, "renewed");
     let want = json!({
         "allowedMcpServers": [{"serverName": "repo-server"}],
         "disableClaudeAiConnectors": true,

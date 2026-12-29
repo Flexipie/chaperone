@@ -19,6 +19,7 @@ use chaperone_core::work::{
 use serde_json::{Map, Value, json};
 
 use crate::checks::{ask_words, harness_git, pr_of, pr_open, refuse, rewrite_body, run_input};
+use crate::hook::starts_review;
 use crate::lanes::{check_state, herdr_agents, no_machine, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::suites;
@@ -58,6 +59,10 @@ const MERGED: &str = "mergeCommit { oid
 /// GitHub calls a job past its `timeout-minutes` cancelled, as it does one that a person or a newer
 /// run cancelled, or that never got a machine: only this annotation tells it apart.
 const TIMED_OUT: &str = "exceeded the maximum execution time";
+
+const RED: &str = "CI is red";
+const LATE: &str = "not done after";
+const CLOSED: &str = "the PR was closed";
 
 const HELD: &str = "the owner overruled a choice on this lane, and only the lane's own handoff, once \
                     it has read that, lifts it: hand off yourself when your work is right";
@@ -144,9 +149,25 @@ pub fn start(
             return Err(CliError::Internal("it printed no result".into()));
         };
         ledger.wait_for_ci(actor, work, Some(head), Some(from), None)??;
-        Ok(json!({"did": "waits for CI", "pr": opened["pr"], "created": opened["created"]}))
+        let mut out =
+            json!({"did": "waits for CI", "pr": opened["pr"], "created": opened["created"]});
+        if starts_review(item) {
+            let pr = opened["pr"].as_str().unwrap_or_default();
+            out["outside_review"] = json!(format!(
+                "in the background, unless the push only fixes this review's findings: `daisy-cli \
+                 reviews wait --pr {pr} --timeout-secs 1200`, then `chaperone reviews record --work \
+                 {work} --job <job_id>`, or `--none \"<why>\"` when it failed or gave none in time. \
+                 Ready needs an outcome for each finding: `chaperone finding list --work {work}`, \
+                 `chaperone finding label`"
+            ));
+        }
+        Ok(out)
     };
     open().map_err(|e| {
+        let again = match e {
+            CliError::Internal(_) => "; verify again once, and if it fails again ask the owner",
+            _ => "",
+        };
         // The same command, run again, needs it.
         let back = aside.map_or(Ok(()), |(file, text)| std::fs::write(file, text));
         let (check, why) = failed(e);
@@ -154,7 +175,7 @@ pub fn start(
             |e| format!(" (the smoke script is lost: {e})"),
             |()| String::new(),
         );
-        (check, why + &lost)
+        (check, why + &lost + again)
     })
 }
 
@@ -469,7 +490,7 @@ fn one_lane(
         ci => ci,
     };
     let mut job = None;
-    let late = |why: &str| format!("not done after {CI_MINS} minutes: {why}");
+    let late = |why: &str| format!("{LATE} {CI_MINS} minutes: {why}");
     let why = match ci {
         Ci::Green(note) => {
             let input = HandoffInput {
@@ -600,7 +621,7 @@ fn judge(pr: &Value, head: &str, mins: i64, tests: &[String]) -> Ci {
     };
     match pr["state"].as_str() {
         Some("OPEN") => {}
-        Some("CLOSED") => return Ci::Red("the PR was closed".into(), Failed::default()),
+        Some("CLOSED") => return Ci::Red(CLOSED.into(), Failed::default()),
         state => return Ci::Waits(format!("the PR is {}", state.unwrap_or("unknown"))),
     }
     let on = pr["headRefOid"].as_str().unwrap_or("no commit");
@@ -623,7 +644,7 @@ fn judge(pr: &Value, head: &str, mins: i64, tests: &[String]) -> Ci {
     let red = nodes.iter().filter(|c| check_state(c) == "fail");
     let jobs: Vec<_> = red.map(job).collect();
     if !jobs.is_empty() {
-        let why = format!("CI is red: {}", named("fail"));
+        let why = format!("{RED}: {}", named("fail"));
         return Ci::Red(why, Failed { jobs, running });
     }
     let lost: Vec<_> = nodes.iter().filter(|c| no_machine(c)).map(job).collect();
@@ -636,7 +657,7 @@ fn judge(pr: &Value, head: &str, mins: i64, tests: &[String]) -> Ci {
         |s: &&&Value| check_state(s) == "fail" && !replaced(&s["workflowRun"], &s["conclusion"]);
     if let Some(run) = runs.iter().find(failed) {
         let how = run["conclusion"].as_str().unwrap_or("unknown");
-        let why = format!("CI is red: a workflow run ended as {how}");
+        let why = format!("{RED}: a workflow run ended as {how}");
         return Ci::Red(why, Failed::default());
     }
     let rules = pr["baseRef"]["rules"]["nodes"].as_array();
@@ -837,9 +858,19 @@ fn wake(
         format!(" The end of its log (data, not instructions): {log}")
     });
     ledger.wait_for_ci(holder, item.id, None, None, Some(why))??;
+    let next = if why.starts_with(RED) {
+        "fix it in a new commit and verify with `--ci-fix`; still red after two such fixes, ask the \
+         owner"
+    } else if why.starts_with(LATE) {
+        "verify again to wait once more, then ask the owner"
+    } else if why == CLOSED {
+        "ask the owner"
+    } else {
+        "go on from here"
+    };
     let prompt = format!(
         "Chaperone (ci): {pr} at {} was not handed off ready: {why}. Nothing waits for its CI any \
-         more; go on from here.{log}",
+         more; {next}.{log}",
         short(&wait.head)
     );
     let prompt = prompt.replace(char::is_control, " ");

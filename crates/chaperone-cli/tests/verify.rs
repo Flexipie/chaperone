@@ -6022,25 +6022,33 @@ fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
             &[("test", "FAILURE"), ("lint", "")],
             json!({}),
             0,
-            &["CI is red: test", "FAIL it_broke"],
+            &["CI is red: test", "FAIL it_broke", "verify with `--ci-fix`"],
         ),
         (
             &[("test", "")],
             json!({"mergeable": "CONFLICTING"}),
             0,
-            &["conflicts with its base", "never a rebase", "verify again"],
+            &[
+                "conflicts with its base",
+                "never a rebase",
+                "verify again",
+                "go on from here",
+            ],
         ),
         (
             &[("test", "")],
             json!({"state": "CLOSED"}),
             0,
-            &["was closed"],
+            &["was closed", "; ask the owner."],
         ),
         (
             &[("test", "")],
             json!({}),
             60,
-            &["not done after 60 minutes: test not finished"],
+            &[
+                "not done after 60 minutes: test not finished",
+                "verify again to wait once more",
+            ],
         ),
     ];
     for (checks, change, mins, says) in cases {
@@ -6816,6 +6824,26 @@ fn a_flake_that_cannot_be_read_or_rerun_wakes_the_lane_with_why() {
     );
     assert_eq!(lane.queue_run(), "");
     assert_eq!(lane.gh_calls("run rerun"), 1);
+}
+
+#[test]
+fn a_green_verify_names_the_outside_review_where_the_repo_has_one() {
+    for (profile, daisy, named) in [
+        ("[review]\ndaisy = true\n", BIN, true),
+        ("[review]\ndaisy = true\n", "/nonexistent/daisy-cli", false),
+        ("[review]\ndaisy = false\n", BIN, false),
+    ] {
+        let lane = tail_lane_on(profile);
+        lane.words();
+        lane.smoke();
+        std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+        let args = ["verify", "--work", "1", "--hand-off"];
+        let (_, out) = lane.run_env("lane", &args, &[("CHAPERONE_DAISY_CLI", daisy)]);
+        let handed = &out["hand_off"];
+        assert_eq!(handed["did"], "waits for CI", "{out}");
+        let said = handed["outside_review"].as_str().unwrap_or_default();
+        assert_eq!(said.contains("reviews wait --pr o/r#7"), named, "{out}");
+    }
 }
 
 #[test]
