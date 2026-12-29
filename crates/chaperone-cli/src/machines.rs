@@ -81,6 +81,7 @@ pub const INBOX: View = ("inbox", &["inbox", "--json"]);
 pub const LANES: View = ("lanes", &["lanes"]);
 pub const QUEUE: View = ("queue", &["queue", "list"]);
 pub const BOTS: View = ("bots", &["bots", "list"]);
+pub const DAILY: View = ("daily", &["stats", "--daily", "--rows"]);
 pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
 
 /// The `machine` of a check that runs here.

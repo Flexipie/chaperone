@@ -159,6 +159,16 @@ impl Setup {
     }
 }
 
+fn until(what: &str, done: &dyn Fn() -> bool) {
+    for _ in 0..300 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("never: {what}");
+}
+
 const WHY: &str = "why the work exists, not known: nobody recorded it, and the issue could not be \
     read: gh issue view:";
 
@@ -452,15 +462,6 @@ fn a_hanging_machine_does_not_delay_a_list() {
     let inbox = || {
         let out = s.run("laptop", "owner", &["inbox"]);
         String::from_utf8(out.stdout).unwrap()
-    };
-    let until = |what: &str, done: &dyn Fn() -> bool| {
-        for _ in 0..300 {
-            if done() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        panic!("never: {what}");
     };
     let first = inbox();
     assert!(
@@ -1521,6 +1522,55 @@ fn merged_lanes(s: &Setup, machine: &str, day: &str, minutes_to_merge: &[i64]) {
                 .unwrap();
         }
     }
+}
+
+/// The merged lanes, the PRs and the server's `source_freshness`.
+fn daily(s: &Setup) -> (Value, Value, Value) {
+    let mut out = s.on("laptop", &["stats", "--daily"]);
+    let read = out["meta"]["source_freshness"]["machines"]["server"].take();
+    let data = &mut out["data"];
+    let lanes = data["total"]["week"]["now"]["merged"]["lanes"].take();
+    (lanes, data["prs"].take(), read)
+}
+
+#[test]
+fn the_daily_numbers_keep_those_last_read_of_a_machine_and_wait_for_none() {
+    let s = Setup::new(BOTH);
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    let sql = "SELECT date('now', '-2 days')";
+    let day: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
+    merged_lanes(&s, "laptop", &day, &[10]);
+    merged_lanes(&s, "server", &day, &[20, 30]);
+    std::fs::write(s.path("hang"), "").unwrap();
+    let (lanes, _, read) = daily(&s);
+    assert_eq!(lanes, json!([2]));
+    assert_eq!(
+        read,
+        json!({"status": "kept", "error": null, "age_secs": null})
+    );
+    std::fs::remove_file(s.path("hang")).unwrap();
+    let all = json!([2, "server:2", "server:3"]);
+    until("its numbers", &|| daily(&s).0 == all);
+
+    s.down(true);
+    until("why it was not read", &|| daily(&s).2["status"] == "error");
+    let (lanes, prs, read) = daily(&s);
+    assert_eq!(lanes, all);
+    assert!(read["error"].as_str().unwrap().contains("no route"));
+    assert!(read["age_secs"].is_u64() && prs[1]["age_secs"].is_u64());
+    assert_eq!(
+        [&prs[0]["machine"], &prs[1]["machine"]],
+        ["laptop", "server"]
+    );
+
+    s.down(false);
+    let usage = r#"{"ok": false, "error": {"code": "usage", "message": "unexpected --rows"}}"#;
+    s.script("server/chaperone", &format!("echo '{usage}' >&2; exit 2"));
+    until("that it is too old", &|| {
+        let why = daily(&s).2["error"].take();
+        why == "server: unexpected --rows"
+    });
+    assert_eq!(daily(&s).0, all);
 }
 
 fn report(s: &Setup) -> (Value, String) {
