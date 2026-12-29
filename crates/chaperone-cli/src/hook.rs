@@ -346,6 +346,7 @@ fn answer(
                         "This lane needs someone, and no question of this lane is \
                          open, so nobody is told. Ask it: `chaperone ask --work {work} --to owner \
                          --reason <question.id> \"<question>\" --recommend \"<answer, and why>\" \
+                         --checked \"<what you checked>\" \
                          --blocks \"<part of the done-when>\"` (`--to orchestrator` when no \
                          person has to decide; `chaperone ask --help` lists the reasons). If the \
                          lane waits for something else, hand off again with what in `blockers`."

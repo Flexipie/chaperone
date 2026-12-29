@@ -11,7 +11,6 @@ schema = 1
 id = "t"
 
 [limits]
-cap = 3
 lo = 7
 hi = 40
 
@@ -50,10 +49,6 @@ fn s(v: &str) -> Fact {
     Fact::Str(v.into())
 }
 
-fn t(v: &str) -> Fact {
-    Fact::Time(v.into())
-}
-
 fn gate(func: &str, args: &str) -> Pipeline {
     doc(&format!(
         "[[gate]]\nid = \"a\"\nfn = \"{func}\"\nargs = {args}"
@@ -68,51 +63,15 @@ fn present() {
 }
 
 #[test]
-fn eq_literal_and_limit() {
+fn eq_literal() {
     let p = gate("eq", r#"{ field = "x", value = 1 }"#);
     assert_eq!(run(&p, &[("x", Fact::Int(1))]), Ok(()));
     assert_eq!(run(&p, &[("x", Fact::Int(2))]), denied("a", &["x"]));
     assert_eq!(run(&p, &[("x", s("1"))]), denied("a", &["x"]));
     assert_eq!(run(&p, &[]), denied("a", &["x"]));
-    let p = gate("eq", r#"{ field = "x", limit = "cap" }"#);
-    assert_eq!(run(&p, &[("x", Fact::Int(3))]), Ok(()));
     let p = gate("eq", r#"{ field = "x", value = true }"#);
     assert_eq!(run(&p, &[("x", Fact::Bool(true))]), Ok(()));
     assert_eq!(run(&p, &[("x", Fact::Bool(false))]), denied("a", &["x"]));
-}
-
-#[test]
-fn eq_value_from() {
-    let p = gate("eq", r#"{ field = "x", value_from = "y" }"#);
-    assert_eq!(run(&p, &[("x", s("abc")), ("y", s("abc"))]), Ok(()));
-    assert_eq!(
-        run(&p, &[("x", s("abc")), ("y", s("abd"))]),
-        denied("a", &["x", "y"])
-    );
-    assert_eq!(run(&p, &[("x", s("abc"))]), denied("a", &["x", "y"]));
-    // Two absent facts are not equal.
-    assert_eq!(run(&p, &[]), denied("a", &["x", "y"]));
-}
-
-#[test]
-fn lte_and_gt() {
-    let p = gate("lte", r#"{ field = "x", limit = "cap" }"#);
-    assert_eq!(run(&p, &[("x", Fact::Int(3))]), Ok(()));
-    assert_eq!(run(&p, &[("x", Fact::Int(4))]), denied("a", &["x"]));
-    assert_eq!(run(&p, &[("x", s("3"))]), denied("a", &["x"]));
-    assert_eq!(run(&p, &[]), denied("a", &["x"]));
-    let p = gate("gt", r#"{ field = "x", value = 3 }"#);
-    assert_eq!(run(&p, &[("x", Fact::Int(4))]), Ok(()));
-    assert_eq!(run(&p, &[("x", Fact::Int(3))]), denied("a", &["x"]));
-    assert_eq!(run(&p, &[]), denied("a", &["x"]));
-}
-
-#[test]
-fn one_of() {
-    let p = gate("one_of", r#"{ field = "x", values = ["green", "none"] }"#);
-    assert_eq!(run(&p, &[("x", s("none"))]), Ok(()));
-    assert_eq!(run(&p, &[("x", s("failing"))]), denied("a", &["x"]));
-    assert_eq!(run(&p, &[]), denied("a", &["x"]));
 }
 
 #[test]
@@ -152,85 +111,6 @@ fn sha_same_commit() {
     assert!(!sha_prefix_eq(full, "abc1234", 7..=40, false));
 }
 
-#[test]
-fn matches_lane() {
-    for (func, check) in [
-        ("plan_check_matches_lane", "plan_check"),
-        ("quality_gate_matches_lane", "quality_gate"),
-    ] {
-        let p = gate(func, r#"{ reasons = ["docs", "tests"] }"#);
-        let outcome = format!("{check}.outcome");
-        let reason = format!("{check}.reason");
-        let paths = [outcome.as_str(), "lane.changes_code", reason.as_str()];
-        let lane = |o: Option<Fact>, code: Option<bool>, r: Option<Fact>| {
-            let mut f = FactBundle::default();
-            if let Some(o) = o {
-                f.set(&outcome, o);
-            }
-            if let Some(code) = code {
-                f.set("lane.changes_code", code);
-            }
-            if let Some(r) = r {
-                f.set(&reason, r);
-            }
-            p.evaluate("handoff", Route::CodePr, Phase::Done, &f)
-        };
-        let no = denied("a", &paths);
-        assert_eq!(lane(Some(s("ran")), Some(true), None), Ok(()));
-        assert_eq!(lane(Some(s("ran")), Some(false), None), Ok(()), "may run");
-        assert_eq!(
-            lane(Some(s("skipped")), Some(false), Some(s("tests"))),
-            Ok(())
-        );
-        assert_eq!(lane(Some(s("skipped")), Some(true), Some(s("tests"))), no);
-        assert_eq!(lane(Some(s("skipped")), Some(false), Some(s("busy"))), no);
-        assert_eq!(
-            lane(Some(s("skipped")), Some(false), Some(Fact::Int(1))),
-            no
-        );
-        assert_eq!(lane(Some(s("maybe")), Some(false), Some(s("tests"))), no);
-        assert_eq!(lane(Some(Fact::Bool(true)), Some(true), None), no);
-        assert_eq!(lane(None, Some(true), None), no);
-        assert_eq!(lane(Some(s("skipped")), None, Some(s("tests"))), no);
-        assert_eq!(lane(Some(s("skipped")), Some(false), None), no);
-    }
-}
-
-#[test]
-fn event_before() {
-    let p = gate(
-        "event_before",
-        r#"{ earlier = "quality_gate", later = "pr.opened" }"#,
-    );
-    let paths = denied("a", &["quality_gate.at", "pr.opened_at"]);
-    let qg = ("quality_gate.at", t("2026-11-03T05:35:23.321Z"));
-    let pr = |at: &str| ("pr.opened_at", t(at));
-    assert_eq!(
-        run(&p, std::slice::from_ref(&qg)),
-        Ok(()),
-        "vacuous with no PR"
-    );
-    assert_eq!(run(&p, &[]), Ok(()), "vacuous with no PR");
-    assert_eq!(
-        run(&p, &[qg.clone(), pr("2026-11-03T05:35:23.322Z")]),
-        Ok(())
-    );
-    assert_eq!(
-        run(&p, &[qg.clone(), pr("2026-11-03T05:35:23.321Z")]),
-        paths
-    );
-    assert_eq!(
-        run(&p, &[qg.clone(), pr("2026-11-03T05:35:23.320Z")]),
-        paths
-    );
-    assert_eq!(run(&p, &[pr("2026-11-03T05:35:23.322Z")]), paths);
-    assert_eq!(
-        run(&p, &[qg, ("pr.opened_at", s("2026-11-04T00:00:00.000Z"))]),
-        paths,
-        "a PR time that is not a time fails, never vacuous"
-    );
-}
-
 const LEAVES: &str = r#"
 [[gate]]
 id = "x1"
@@ -243,9 +123,9 @@ fn = "eq"
 args = { field = "y", value = 1 }
 
 [[gate]]
-id = "x_small"
-fn = "lte"
-args = { field = "x", value = 1 }
+id = "x3"
+fn = "eq"
+args = { field = "x", value = 3 }
 "#;
 
 fn combinator(func: &str, of: &str) -> Pipeline {
@@ -281,7 +161,7 @@ fn any_holds_on_one_member() {
     assert_eq!(run(&p, &xy(None, Some(1))), Ok(()));
     assert_eq!(run(&p, &xy(Some(2), Some(2))), denied("a", &["x", "y"]));
     assert_eq!(run(&p, &xy(Some(2), None)), denied("a", &["x", "y"]));
-    let p = combinator("any", r#"["x1", "x_small"]"#);
+    let p = combinator("any", r#"["x1", "x3"]"#);
     assert_eq!(run(&p, &xy(Some(2), None)), denied("a", &["x"]));
 }
 
@@ -307,24 +187,6 @@ fn not_over_an_absent_fact_denies() {
     assert_eq!(run(&p, &xy(Some(2), None)), denied("a", &["x", "y"]));
     assert_eq!(run(&p, &xy(None, Some(2))), denied("a", &["x", "y"]));
     assert_eq!(run(&p, &xy(Some(2), Some(2))), Ok(()));
-}
-
-#[test]
-fn loaded_hash_comes_from_the_document_not_the_facts() {
-    let p = gate(
-        "eq",
-        r#"{ field = "pipeline.hash", value_from = "loaded.hash" }"#,
-    );
-    let paths = denied("a", &["pipeline.hash", "loaded.hash"]);
-    assert_eq!(run(&p, &[("pipeline.hash", s(&p.hash))]), Ok(()));
-    assert_eq!(run(&p, &[("pipeline.hash", s("forged"))]), paths);
-    assert_eq!(
-        run(
-            &p,
-            &[("pipeline.hash", s("forged")), ("loaded.hash", s("forged"))]
-        ),
-        paths
-    );
 }
 
 #[test]

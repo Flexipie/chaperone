@@ -19,6 +19,7 @@ const PROSE: &[&str] = &[
     "blocks",
     "body",
     "check_by_hand",
+    "checked",
     "command",
     "decisions",
     "description",

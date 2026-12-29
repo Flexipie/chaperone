@@ -184,6 +184,8 @@ pub struct AttentionInput {
 #[derive(Clone, Debug, Default)]
 pub struct AskInput {
     pub recommendation: String,
+    /// Only a question to the owner has to have it.
+    pub checked: Option<String>,
     pub options: Vec<String>,
     pub blocks: String,
     pub link: Option<String>,
@@ -1311,17 +1313,24 @@ impl Ledger {
                 .into_iter()
                 .chain(&a.options)
                 .chain(&a.link)
+                .chain(&a.checked)
                 .all(|l| one_line(l))
         {
             return invalid(format!(
-                "--recommend, --option, --blocks and --link are each one non-blank line of at \
-                 most {NOTE_CHARS} characters"
+                "--recommend, --checked, --option, --blocks and --link are each one non-blank \
+                 line of at most {NOTE_CHARS} characters"
             ));
         }
-        let owners = input.by == "owner" || input.reason.as_deref() == Some("question.one_way");
+        let owners = input.by == "owner"
+            || input.act.is_some()
+            || input.reason.as_deref() == Some("question.one_way");
         if kind == "asked"
             && owners
-            && let Some(why) = unanswerable(input.note.as_deref(), ask.is_some())
+            && let Some(why) = unanswerable(
+                input.note.as_deref(),
+                ask.is_some(),
+                ask.is_some_and(|a| a.checked.is_some()),
+            )
         {
             return invalid(why);
         }
@@ -1338,6 +1347,10 @@ impl Ledger {
             ("answers", input.answers.map(|a| json!(a))),
             ("note", input.note.as_ref().map(|n| json!(n))),
             ("recommendation", ask.map(|a| json!(a.recommendation))),
+            (
+                "checked",
+                ask.and_then(|a| a.checked.as_ref()).map(|c| json!(c)),
+            ),
             ("options", ask.map(|a| json!(a.options))),
             ("blocks", ask.map(|a| json!(a.blocks))),
             ("link", ask.and_then(|a| a.link.as_ref()).map(|l| json!(l))),

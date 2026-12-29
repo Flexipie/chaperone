@@ -37,7 +37,7 @@ Ask here in text, naming what is done to what and, for a merge, the commit. On t
 `--said "<their words, as typed>"`. An older yes, or one in a summary or decision, does not count. Deleting data,
 changing production data or moving money takes a second yes, to exactly what you will do.
 
-What they decide beyond one lane: `chaperone decision add --said "<words>"`.
+Decisions beyond one lane: `chaperone decision add --said "<words>"`.
 
 ## What you settle on a lane
 
@@ -80,8 +80,8 @@ Read the code first: nobody checks you.
    goal, approach, files, risks
    ```
 2. Settle what the issue leaves open, but for what is the owner's: `chaperone ask --key <key> --to owner --reason <question.id>
-   "<question>" --recommend "<answer, why>" --option "<a>" --option "<b>" --blocks "<part>"`. `question.one_way` is only for approving
-   the plan (`--option yes`, `--option "no: <what else>"`): any other answer sends it back.
+   "<question>" --recommend "<answer, why>" --checked "<what>" --option "<a>" --option "<b>" --blocks "<part>"`.
+   `question.one_way` is only for approving the plan (`--option yes`, `--option "no: <what else>"`): any other answer sends it back.
 3. Release it: `chaperone decide <id> --why "<why>" [--order <keys>] [--after <keys>]`, `--after` a lane that reworks the same code.
    Never `queue move`: it moves other repos'.
 

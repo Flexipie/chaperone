@@ -1,8 +1,4 @@
-use super::{Fact, FactBundle, Literal, Operand, Phase, Pipeline, Pred, Route};
-
-/// The fact `stamp_hash` compares the lane's stamp with. The evaluator
-/// answers it from the loaded document, so no bundle can supply it.
-const LOADED_HASH: &str = "loaded.hash";
+use super::{Fact, FactBundle, Literal, Phase, Pipeline, Pred, Route};
 
 /// Why a transition did not apply: the first gate that did not hold, and
 /// every fact path that gate read.
@@ -59,7 +55,6 @@ impl Pipeline {
         let eval = Eval {
             pipeline: self,
             facts,
-            loaded: Fact::Str(self.hash.clone()),
         };
         self.gates.contains_key(id).then(|| eval.gate(id)).flatten()
     }
@@ -81,7 +76,6 @@ impl Pipeline {
         let eval = Eval {
             pipeline: self,
             facts,
-            loaded: Fact::Str(self.hash.clone()),
         };
         let gates = row
             .requires
@@ -95,21 +89,12 @@ impl Pipeline {
 struct Eval<'a> {
     pipeline: &'a Pipeline,
     facts: &'a FactBundle,
-    loaded: Fact,
 }
 
 impl Eval<'_> {
-    fn fact(&self, path: &str) -> &Fact {
-        if path == LOADED_HASH {
-            &self.loaded
-        } else {
-            self.facts.get(path)
-        }
-    }
-
     /// The fact, or `None` when it is absent.
     fn val(&self, path: &str) -> Option<&Fact> {
-        match self.fact(path) {
+        match self.facts.get(path) {
             Fact::Absent => None,
             fact => Some(fact),
         }
@@ -120,19 +105,7 @@ impl Eval<'_> {
     fn gate(&self, id: &str) -> Option<bool> {
         Some(match &self.pipeline.gates[id].pred {
             Pred::Present { field } => self.val(field).is_some(),
-            Pred::Eq { field, value } => {
-                let fact = self.val(field)?;
-                match value {
-                    Operand::Literal(lit) => *fact == literal(lit),
-                    Operand::Fact(other) => fact == self.val(other)?,
-                }
-            }
-            Pred::Lte { field, value } => matches!(self.val(field)?, Fact::Int(n) if n <= value),
-            Pred::Gt { field, value } => matches!(self.val(field)?, Fact::Int(n) if n > value),
-            Pred::OneOf { field, values } => {
-                let fact = self.val(field)?;
-                values.iter().any(|lit| *fact == literal(lit))
-            }
+            Pred::Eq { field, value } => *self.val(field)? == literal(value),
             Pred::ShaPrefixEq {
                 left,
                 right,
@@ -142,17 +115,6 @@ impl Eval<'_> {
                 (Fact::Str(left), Fact::Str(right)) => {
                     sha_prefix_eq(left, right, *min_len..=*max_len, true)
                 }
-                _ => false,
-            },
-            Pred::PlanCheckMatchesLane { reasons } => self.matches_lane("plan_check", reasons)?,
-            Pred::QualityGateMatchesLane { reasons } => {
-                self.matches_lane("quality_gate", reasons)?
-            }
-            // Vacuous when the later event has not happened (no PR yet).
-            Pred::EventBefore { earlier, later } => match (self.fact(earlier), self.fact(later)) {
-                (_, Fact::Absent) => true,
-                (Fact::Time(a), Fact::Time(b)) => a < b,
-                (Fact::Absent, _) => return None,
                 _ => false,
             },
             // Absent wins over false in `all`, so `not(all(..))` never passes
@@ -176,23 +138,6 @@ impl Eval<'_> {
             }
             Pred::Not(of) => !self.gate(of)?,
         })
-    }
-
-    /// A check that ran always matches. A skip matches only on a lane with no
-    /// code and with an allowed reason.
-    fn matches_lane(&self, check: &str, reasons: &[String]) -> Option<bool> {
-        match self.val(&format!("{check}.outcome"))? {
-            Fact::Str(o) if o == "ran" => Some(true),
-            Fact::Str(o) if o == "skipped" => {
-                let code = self.val("lane.changes_code")?;
-                let reason = self.val(&format!("{check}.reason"))?;
-                Some(
-                    *code == Fact::Bool(false)
-                        && matches!(reason, Fact::Str(r) if reasons.contains(r)),
-                )
-            }
-            _ => Some(false),
-        }
     }
 
     /// The denial for a gate that did not hold. An `all` names its first

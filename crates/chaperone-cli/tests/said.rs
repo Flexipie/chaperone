@@ -150,6 +150,7 @@ impl Chat {
             "--reason",
             reason,
             "Drop the old table?",
+            "--checked=c",
             "--recommend",
             "yes",
             "--option",
@@ -774,7 +775,14 @@ const YES_OR_NO: [&str; 2] = ["yes, do it", "no"];
 impl Chat {
     fn asks_to(&self, reason: &str, options: &[&str], command: &[&str]) -> (bool, Value) {
         let ask = ["ask", "--work", "1", "--to", "owner", "--reason", reason];
-        let rest = ["May I?", "--recommend", "yes", "--blocks", "all"];
+        let rest = [
+            "May I?",
+            "--recommend",
+            "yes",
+            "--checked=c",
+            "--blocks",
+            "all",
+        ];
         let options = options.iter().flat_map(|o| ["--option", o]).collect();
         let command = match command {
             [] => vec![],
