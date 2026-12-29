@@ -2523,6 +2523,11 @@ impl HighRisk {
         !self.open.is_empty() && self.rechecks < limit && !given_up
     }
 
+    /// Whether every recheck ran, the granted ones too: not so when sessions gave no answer.
+    pub fn used_up(&self, plan: &Plan<'_>) -> bool {
+        self.rechecks >= plan.recheck.1 + plan.extra_rechecks + self.granted
+    }
+
     /// Whether the reviewer has something of its own to rule on now: a fix or a proof.
     pub fn rules(&self, plan: &Plan<'_>) -> bool {
         self.rechecks_next(plan) && !self.settled()

@@ -1221,9 +1221,9 @@ fn risks_left(
     let n = left.len();
     let plan = review::plan(pipeline).map_err(refuse)?;
     let high_risk = HighRisk::on(ledger, work, head)?;
-    let next = match left.iter().any(|f| f.check != HIGH_RISK) {
-        true => review::rechecks_next(ledger, work, &plan)?,
-        false => high_risk.rechecks_next(&plan),
+    let (next, used_up) = match left.iter().any(|f| f.check != HIGH_RISK) {
+        true => (review::rechecks_next(ledger, work, &plan)?, true),
+        false => (high_risk.rechecks_next(&plan), high_risk.used_up(&plan)),
     };
     if next {
         return Ok(format!(
@@ -1260,7 +1260,7 @@ fn risks_left(
         false => ("orchestrator", "orchestrator", ""),
     };
     let theirs = owners || sent || fixed || risk.orchestrator == Tier::None;
-    let first = match high && !theirs && ledger.orchestrator_on(work)? {
+    let first = match high && used_up && !theirs && ledger.orchestrator_on(work)? {
         true => {
             "If one holds, commit its fix and verify again before you ask: a fix no review is left \
              to read is the orchestrator's to decide. "

@@ -269,7 +269,7 @@ fn unread(
         return Ok(None);
     };
     let left = match check == HIGH_RISK {
-        true => HighRisk::on_conn(conn, work, &head)?.rechecks_next(&plan),
+        true => !HighRisk::on_conn(conn, work, &head)?.used_up(&plan),
         false => !review::spent(conn, work, &plan, Some(&head))?,
     };
     if left || !exists(conn, &sql, [work])? {

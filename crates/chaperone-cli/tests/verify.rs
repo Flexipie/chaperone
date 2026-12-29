@@ -7386,7 +7386,8 @@ fn nobody_starts_a_high_risk_review_by_hand_on_a_commit_not_handed_off() {
 
 #[test]
 fn a_high_risk_recheck_with_no_answer_says_so_and_then_waits_for_the_owner() {
-    let (lane, _) = with_a_risk();
+    let (lane, f) = with_a_risk();
+    lane.orchestrated();
     commit_lib(&lane, "a\nb\nfixed\n");
     lane.smoke();
     for _ in 0..2 {
@@ -7401,6 +7402,10 @@ fn a_high_risk_recheck_with_no_answer_says_so_and_then_waits_for_the_owner() {
         why.contains("no recheck is left") && why.contains("the owner decides"),
         "{out}"
     );
+    assert!(!why.contains("commit its fix"), "{why}");
+    let (code, out) = lane.stands(&f, "it is fixed");
+    assert_ne!(code, 0, "rechecks are left: {out}");
+    assert_eq!(lane.high("x")["status"], "open");
 }
 
 #[test]
