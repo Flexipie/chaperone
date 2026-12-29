@@ -878,6 +878,9 @@ pub struct AskArgs {
     /// The answer you recommend, and why
     #[arg(long)]
     pub recommend: String,
+    /// What you checked before you asked, and what it showed. A question to the owner needs it
+    #[arg(long)]
+    pub checked: Option<String>,
     /// One possible answer (repeat the flag for more): give them where there
     /// are any to choose from
     #[arg(long)]

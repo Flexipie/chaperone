@@ -541,7 +541,13 @@ fn a_lane_waits_for_an_answer_only_until_it_has_one() {
     m.sql("UPDATE lanes SET next_action = 'step 4'");
     let ask = |question: &str| {
         let ask = ["ask", "--work", "1", "--to", "orchestrator", question];
-        let why = ["--reason", "question.scope", "--recommend", "a"];
+        let why = [
+            "--reason",
+            "question.scope",
+            "--recommend",
+            "a",
+            "--checked=c",
+        ];
         m.ok("x", &[&ask[..], &why, &["--blocks", "all"]].concat())
     };
     let id = ask("a or b?")["event_id"].to_string();

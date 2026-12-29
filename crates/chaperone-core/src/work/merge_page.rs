@@ -7,7 +7,7 @@ use super::{Handoff, Plan, WorkItem};
 use crate::checks::{HIGH_RISK, LaneFinding};
 use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
-use crate::pipeline::{Fact, by_id};
+use crate::pipeline::{Fact, FactBundle, by_id};
 use crate::risk::{Merges, Tier};
 use crate::why::{self, Why};
 use crate::{backend, cases, explain, extra, overlap, plan, review as reviews, suites, tidy};
@@ -342,6 +342,50 @@ fn explained(checks: &Checks, work: i64, head: &str) -> Vec<Point> {
     out
 }
 
+/// What the item of a PR to merge says of its commit (#755).
+pub(crate) struct Judged {
+    pub checked: String,
+    pub advice: Option<String>,
+    /// Without it `merge` refuses.
+    pub yes: bool,
+}
+
+pub(crate) fn judged(
+    ledger: &Ledger,
+    item: &WorkItem,
+    handed: &str,
+) -> Result<Judged, LedgerError> {
+    let checks = Checks::read(ledger, item.id)?;
+    let head = checks.whole(handed).unwrap_or_else(|| handed.into());
+    let facts = ledger.project(item.id, Some(&head))?;
+    let mut rows: Vec<Point> = review(&checks, &head).into_iter().skip(1).take(1).collect();
+    rows.extend(high_risk(ledger, item, &head)?);
+    rows.push(smoked(&facts));
+    rows.extend(tests(ledger, &checks, item.id, &head)?.into_iter().take(1));
+    let rows: Vec<String> = rows.into_iter().map(|r| r.text).collect();
+    let pipeline = item.pipeline_id.as_deref().and_then(by_id);
+    let yes = pipeline.is_some_and(|p| p.holds("verdict_yes_on_head", &facts) == Some(true));
+    let verdict = checks.on("merge_verdict", &head);
+    let plain = checks.on(explain::CHECK, &head).map(|p| &p["text"]);
+    let advice = verdict.map(|v| match plain.filter(|_| yes) {
+        Some(text) => (str(text, "merge"), str(text, "why")),
+        None => (str(v, "decision"), str(v, "why")),
+    });
+    let advice = advice.map(|(merge, why)| {
+        let merge = if merge == "yes" {
+            "merge it"
+        } else {
+            "do not merge it"
+        };
+        format!("{merge}: {}", why::short(why.into()))
+    });
+    Ok(Judged {
+        checked: rows.join("; "),
+        advice,
+        yes,
+    })
+}
+
 fn over_cap(checks: &Checks, item: &WorkItem, head: &str) -> Option<Point> {
     let cap = reviews::cut_cap(by_id(item.pipeline_id.as_deref()?)?)?;
     let lines = checks.on("diff", head)?["code_lines"].as_i64()?;
@@ -349,16 +393,9 @@ fn over_cap(checks: &Checks, item: &WorkItem, head: &str) -> Option<Point> {
     (lines > cap).then(|| Point::new(Note, size))
 }
 
-fn done_when(
-    ledger: &Ledger,
-    store: &Evidence,
-    work: i64,
-    plan: Option<&Plan>,
-    head: &str,
-) -> Result<Vec<Point>, LedgerError> {
-    let facts = ledger.project(work, Some(head))?;
+fn smoked(facts: &FactBundle) -> Point {
     let is = |fact: &str| facts.get(fact) == &Fact::Bool(true);
-    let smoke = match (facts.get("smoke.passed"), facts.get("smoke.from")) {
+    match (facts.get("smoke.passed"), facts.get("smoke.from")) {
         (Fact::Bool(false), _) => Point::new(Bad, "the smoke failed on this commit"),
         (Fact::Bool(true), _) => Point::new(Good, "the smoke passed on this commit"),
         _ if is("smoke.claimed") => Point::new(Good, "the lane's own smoke passed on this commit"),
@@ -370,8 +407,17 @@ fn done_when(
             )
         }
         _ => Point::new(Unchecked, "no smoke ran on this commit"),
-    };
-    let mut out = vec![smoke];
+    }
+}
+
+fn done_when(
+    ledger: &Ledger,
+    store: &Evidence,
+    work: i64,
+    plan: Option<&Plan>,
+    head: &str,
+) -> Result<Vec<Point>, LedgerError> {
+    let mut out = vec![smoked(&ledger.project(work, Some(head))?)];
     let text = plan.and_then(|p| p.text.as_deref()).unwrap_or_default();
     let about = |id: &str| {
         let mut lines = text.lines();

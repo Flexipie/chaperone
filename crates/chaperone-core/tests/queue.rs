@@ -522,6 +522,7 @@ fn ask(ledger: &Ledger, work: i64, reason: &str, question: &str) -> i64 {
         note: Some(question.into()),
         ask: Some(AskInput {
             recommendation: "yes".into(),
+            checked: Some("the code".into()),
             options: Vec::new(),
             blocks: "the lane".into(),
             link: None,
@@ -1275,6 +1276,7 @@ fn a_question_on_a_queued_item_is_the_owners_only_when_asked_of_them() {
             note: Some("which?".into()),
             ask: Some(AskInput {
                 recommendation: "a".into(),
+                checked: Some("the code".into()),
                 options: Vec::new(),
                 blocks: "the plan".into(),
                 link: None,

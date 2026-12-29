@@ -1,9 +1,10 @@
 mod common;
 
+use chaperone_core::decide::Decide;
 use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
 use chaperone_core::queue::{QueueAdd, SourceText};
 use chaperone_core::why::{self, Cause};
-use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, Mark, MergePage, Point};
+use chaperone_core::work::{Brief, ClaimInput, CreateInput, HandoffInput, Mark, MergePage, Point};
 use common::actor;
 use serde_json::{Value, json};
 
@@ -697,4 +698,93 @@ fn a_queued_item_has_its_cause_from_the_text_it_was_queued_with() {
     let item = ledger.work_create(&actor("1"), &input, None, false);
     let said = why::line(&ledger, &item.unwrap().unwrap()).unwrap();
     assert_eq!(said, "from the issue: \"Drafts get lost.\"");
+}
+
+fn decide(lane: &Lane) -> Decide {
+    let item = lane.ledger.work_get(lane.id, NOW).unwrap().unwrap();
+    Decide::merge(&lane.ledger, &item).unwrap()
+}
+
+#[test]
+fn a_pr_to_merge_says_what_was_checked_and_what_a_yes_does() {
+    let head = "a".repeat(40);
+    let lane = Lane::new(&head);
+    let handoff = HandoffInput {
+        summary: "built".into(),
+        commit: Some(head.clone()),
+        pull_request: Some("o/r#9".into()),
+        brief: Some(Brief {
+            check_by_hand: vec!["look at the menu".into()],
+            ..Brief::default()
+        }),
+        ..HandoffInput::default()
+    };
+    let to = lane
+        .ledger
+        .work_handoff(&actor("1"), lane.id, &handoff, None, None, false);
+    to.unwrap().unwrap();
+
+    let none = decide(&lane);
+    assert_eq!(none.asks, "Merge o/r#9, \"t\"?");
+    for said in [
+        "no review read this change",
+        "no smoke ran",
+        "ran no tests",
+        "CI is not read",
+    ] {
+        assert!(none.checked.contains(said), "{said}: {}", none.checked);
+    }
+    assert!(none.advice.starts_with("not known: "), "{}", none.advice);
+    assert!(none.yes.starts_with("merges nothing"), "{}", none.yes);
+
+    let older = "b".repeat(40);
+    lane.check(
+        "merge_verdict",
+        &older,
+        json!({"decision": "yes", "why": "it was fine"}),
+    );
+    let moved = decide(&lane);
+    assert_eq!((&moved.advice, &moved.yes), (&none.advice, &none.yes));
+
+    lane.check(
+        "merge_verdict",
+        &head,
+        json!({"decision": "no", "why": "it loses rows"}),
+    );
+    let no = decide(&lane);
+    assert_eq!(no.advice, "do not merge it: it loses rows");
+    assert_eq!(no.yes, none.yes);
+
+    lane.check(
+        "review",
+        &head,
+        json!({"complete": true, "lenses": [], "findings": []}),
+    );
+    lane.check("smoke", &head, json!({"result": "pass", "commands": []}));
+    lane.check("tests", &head, json!({"result": "pass", "commands": []}));
+    lane.check(
+        "merge_verdict",
+        &head,
+        json!({"decision": "yes", "why": "word ".repeat(99)}),
+    );
+    let yes = decide(&lane);
+    assert!(
+        yes.checked.contains("the review read aaaaaaa"),
+        "{}",
+        yes.checked
+    );
+    assert!(yes.checked.contains("the smoke passed") && yes.checked.contains("the tests passed"));
+    assert!(yes.advice.starts_with("merge it: word") && yes.advice.ends_with(" ..."));
+    assert!(yes.advice.chars().count() < 220);
+    assert!(
+        yes.yes.starts_with("merges o/r#9 at aaaaaaa"),
+        "{}",
+        yes.yes
+    );
+    assert_eq!(yes.by_hand, ["look at the menu"]);
+
+    let text = json!({"changes": "c", "risks": "r", "look_at": "l", "merge": "yes",
+        "why": "Nothing is lost."});
+    lane.check("explain", &head, json!({ "text": text }));
+    assert_eq!(decide(&lane).advice, "merge it: Nothing is lost.");
 }

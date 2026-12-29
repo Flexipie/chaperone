@@ -166,9 +166,9 @@ Ask only when: you cannot tell what done means, or two readings lead to differen
 one-way act or a departure from a recorded decision; or a check you cannot pass after a real attempt, or only the owner can lift.
 
 `chaperone ask --work $2 --to owner --reason <question.id> "<one question, readable alone>" --recommend "<your answer and why>"
---option "<a>" --option "<b>" --blocks "<part of the done-when>" --link "<url or file:line>"`, or `--to orchestrator` when no person
-has to decide (`chaperone ask --help` has the reasons). What touches data, production, money, a migration, credentials or what other
-people see is always `--to owner --reason question.one_way`.
+--checked "<what you checked, and what it showed>" --option "<a>" --option "<b>" --blocks "<part of the done-when>"
+--link "<url or file:line>"`, or `--to orchestrator` when no person has to decide (`chaperone ask --help` has the reasons). What
+touches data, production, money, a migration, credentials or what other people see is always `--to owner --reason question.one_way`.
 
 For an act of the owner's, ask for their yes, name what it is done to, and end the `ask` with `-- <the command you will run>`, one
 `--option` starting with "yes". On a yes run it yourself with `--asked <event_id>`, or, when they typed it in this chat, with

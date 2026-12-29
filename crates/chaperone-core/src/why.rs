@@ -98,14 +98,17 @@ pub(crate) fn of(ledger: &Ledger, item: &WorkItem) -> Result<Why, LedgerError> {
 
 /// The cause in one line for a list, its mark in front so that a cut never loses it.
 pub fn line(ledger: &Ledger, item: &WorkItem) -> Result<String, LedgerError> {
-    let short = |text: String| match cuts(&text, LINE_CHARS) {
-        true => cut(&text, LINE_CHARS - 4) + " ...",
-        false => text,
-    };
     Ok(match of(ledger, item)? {
         Why::Known { mark, text, .. } => format!("{mark}: \"{}\"", short(text)),
         Why::Unknown(why) => format!("not known: {}", short(why)),
     })
+}
+
+pub(crate) fn short(text: String) -> String {
+    match cuts(&text, LINE_CHARS) {
+        true => cut(&text, LINE_CHARS - 4) + " ...",
+        false => text,
+    }
 }
 
 fn day(at: &str) -> &str {

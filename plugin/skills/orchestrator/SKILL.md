@@ -173,7 +173,7 @@ No lane starts on the item until you release it. Go on from what an earlier sess
    gets a few lines. Over the cap: split it, or say why it only makes sense whole. The estimate blocks nothing.
 3. Settle in the plan what the issue leaves open, and record each choice made for the owner as a question `--to orchestrator` you answer. Ask the owner only what is to ask first:
    `chaperone ask --key <key> --to owner --reason <question.id> "<question, readable alone>" --recommend "<answer and why>"
-   --option "<a>" --option "<b>" --blocks "<part of the done-when>"`.
+   --checked "<what you checked>" --option "<a>" --option "<b>" --blocks "<part of the done-when>"`.
    The owner approves the plan itself only when it goes through one of those doors, or when `decide` says they want to: `--reason question.one_way`, `--option yes`, `--option "no: <what else>"`.
    Use that reason for nothing else on a queued item: any answer but a yes sends the plan back to you.
 4. Release it at once, also with questions open: `chaperone decide <id> --why "<why>" [--order <key>,<key>,...] [--after <key>,...]`. `queue run`

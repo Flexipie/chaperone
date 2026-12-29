@@ -867,7 +867,10 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
             );
             let asked = conn.query_row(&sql, [id], |r| Ok((r.get(0)?, r.get(1)?)));
             let asked: Option<(Option<String>, bool)> = asked.optional()?;
-            if let Some(why) = asked.and_then(|(q, rec)| unanswerable(q.as_deref(), rec)) {
+            // One passed on without what was checked shows that as not known (#755).
+            let checked = true;
+            let why = asked.and_then(|(q, rec)| unanswerable(q.as_deref(), rec, checked));
+            if let Some(why) = why {
                 return invalid(format!(
                     "{why}. Ask the owner anew with `chaperone ask --to owner`, then `chaperone \
                      answer {id}` that you did"

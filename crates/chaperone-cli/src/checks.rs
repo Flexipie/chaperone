@@ -1149,7 +1149,7 @@ fn risks_left(
         "{n} risk(s) are still open and no recheck is left. A lane leaves none by itself: the {who} \
          decides. Ask once for each: `chaperone ask --work {work} --to {to} --reason \
          question.verdict_no \"<the risk, and may it stay?>\" --recommend \"<your answer and why>\" \
-         --blocks ready{act}`; once it is waived, verify again"
+         --checked \"<what you checked>\" --blocks ready{act}`; once it is waived, verify again"
     ))
 }
 
@@ -1171,7 +1171,8 @@ fn no_second(
         "a high-risk change needs an answer from a second model (second review: {said}). The owner \
          decides whether it goes on without one. Ask once: `chaperone ask --work {work} --to owner \
          --reason question.verdict_no \"<what the change does, and may it go on with no second \
-         review?>\" --recommend \"<your answer and why>\" --option \"yes, go on without it\" \
+         review?>\" --recommend \"<your answer and why>\" --checked \"<what you checked>\" \
+         --option \"yes, go on without it\" \
          --option \"no\" --blocks ready -- chaperone check waive second-review --work {work} \
          --reason \"<why>\"`; once it is waived, verify again"
     );

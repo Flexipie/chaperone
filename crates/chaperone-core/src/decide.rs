@@ -1,0 +1,103 @@
+//! What the owner reads to decide on a question or on a PR ready to merge (#755).
+
+use serde::{Deserialize, Serialize};
+
+use crate::ledger::{Ledger, LedgerError};
+use crate::merge::short;
+use crate::questions::Question;
+use crate::why;
+use crate::work::{WorkItem, judged};
+
+/// Each part is text to read: no command takes one as a yes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Decide {
+    pub asks: String,
+    #[serde(rename = "where")]
+    pub place: String,
+    pub why: String,
+    pub checked: String,
+    pub yes: String,
+    pub advice: String,
+    /// What only a person can check, as the lane lists it.
+    pub by_hand: Vec<String>,
+}
+
+pub fn not_known(why: &str) -> String {
+    format!("not known: {why}")
+}
+
+impl Decide {
+    pub fn question(ledger: &Ledger, q: &Question, item: &WorkItem) -> Result<Decide, LedgerError> {
+        let mut place = format!("{}, \"{}\"", key(item), item.title);
+        if let Some(link) = &q.link {
+            place += &format!("; more at {link}");
+        }
+        let waits = q.blocks.as_deref().map_or_else(
+            || not_known("the question does not say what waits on it"),
+            |blocks| format!("what waits on it: {blocks}"),
+        );
+        let yes = match &q.act {
+            Some(act) => format!("lets the lane run: {act}"),
+            None => format!("runs no command, the lane reads your answer; {waits}"),
+        };
+        let said = |text: &Option<String>, what: &str| {
+            let none = || not_known(&format!("the question does not say what {what}"));
+            text.clone().unwrap_or_else(none)
+        };
+        Ok(Decide {
+            asks: q.question.clone(),
+            place,
+            why: why::line(ledger, item)?,
+            checked: said(&q.checked, "was checked"),
+            yes,
+            advice: said(&q.recommendation, "its asker advises"),
+            by_hand: Vec::new(),
+        })
+    }
+
+    pub fn merge(ledger: &Ledger, item: &WorkItem) -> Result<Decide, LedgerError> {
+        let handoff = ledger.lane_page(item.id)?.handoff.map(|h| h.handoff);
+        let (commit, brief) = handoff.map_or((None, None), |h| (h.commit, h.brief));
+        let pr = item.pr_ref.as_deref();
+        let judged = match &commit {
+            Some(commit) => Some(judged(ledger, item, commit)?),
+            None => None,
+        };
+        let no_commit = || not_known("the lane handed off no commit");
+        let (checked, advice, yes) = match judged {
+            Some(j) => (
+                format!("{}; CI is not read here", j.checked),
+                j.advice
+                    .unwrap_or_else(|| not_known("no review gave a verdict on this commit")),
+                j.yes,
+            ),
+            None => (no_commit(), no_commit(), false),
+        };
+        let at = commit.as_deref().map(short);
+        let yes = match (pr, at) {
+            (Some(pr), Some(at)) if yes => format!(
+                "merges {pr} at {at}, or puts it in the repo's merge queue; that cannot be undone"
+            ),
+            _ => {
+                "merges nothing: chaperone refuses it without a PR and a yes of the review on its \
+                  commit"
+                    .into()
+            }
+        };
+        let at = at.map_or(String::new(), |at| format!(" at {at}"));
+        Ok(Decide {
+            asks: format!("Merge {}, \"{}\"?", pr.unwrap_or("this lane"), item.title),
+            place: format!("{}, {}{at}", key(item), pr.unwrap_or("no PR")),
+            why: why::line(ledger, item)?,
+            checked,
+            yes,
+            advice,
+            by_hand: brief.map(|b| b.check_by_hand).unwrap_or_default(),
+        })
+    }
+}
+
+fn key(item: &WorkItem) -> String {
+    let work = || format!("work {}", item.id);
+    item.source_id.clone().unwrap_or_else(work)
+}
