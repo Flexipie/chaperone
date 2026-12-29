@@ -21,17 +21,10 @@ pub const FACTS: &[&str] = &[
     "findings.open_risks",
     "findings.open_wording",
     "kept_tests.recorded",
-    "lane.changes_code",
     "pipeline.hash",
     "pipeline.id",
-    "plan_check.outcome",
-    "plan_check.reason",
     "pr.merged",
-    "pr.opened_at",
     "pr_review.unlabelled",
-    "quality_gate.at",
-    "quality_gate.outcome",
-    "quality_gate.reason",
     "review.local_head",
     "review.local_rounds",
     "review.complete",
@@ -60,9 +53,6 @@ pub enum Fact {
     Bool(bool),
     Int(i64),
     Str(String),
-    /// An event time as the ledger writes it, RFC 3339 UTC with milliseconds
-    /// (`2026-11-03T05:35:23.321Z`). That format orders as text.
-    Time(String),
 }
 
 impl From<bool> for Fact {

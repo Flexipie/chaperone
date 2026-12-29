@@ -20,8 +20,6 @@ pub enum PipelineError {
     BadArgs { gate: String, message: String },
     #[error("gate {gate}: unknown limit {limit}")]
     UnknownLimit { gate: String, limit: String },
-    #[error("gate {gate}: unknown event {event}")]
-    UnknownEvent { gate: String, event: String },
     #[error("{from} names unknown gate {gate}")]
     UnknownGate { from: String, gate: String },
     #[error("duplicate gate id {0}")]
