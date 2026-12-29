@@ -53,6 +53,7 @@ use crate::cli::{
 };
 use crate::entry::glob;
 use crate::high_risk;
+use crate::hook::starts_review;
 use crate::machines::ran_on;
 use crate::merge::risk;
 use crate::orchestrate::wake_for_lane;
@@ -1456,10 +1457,18 @@ pub fn pr_open(
     ledger.work_update(actor, work, &input, None, None, false)??;
     let created = item.pr_ref.is_none() && listed.is_none();
     let rounds = pr_rounds(ledger, &item, work)?;
-    one(
-        json!({"work_id": work, "pr": pr, "head": head, "created": created, "steps": steps,
-               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?}),
-    )
+    let mut out = json!({"work_id": work, "pr": pr, "head": head, "created": created, "steps": steps,
+        "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?});
+    if starts_review(&item) {
+        out["outside_review"] = json!(format!(
+            "in the background, unless the push only fixes this review's findings: `daisy-cli \
+             reviews wait --pr {pr} --timeout-secs 1200`, then `chaperone reviews record --work \
+             {work} --job <job_id>`, or `--none \"<why>\"` when it failed or gave none in time. \
+             Ready needs an outcome for each finding: `chaperone finding list --work {work}`, \
+             `chaperone finding label`"
+        ));
+    }
+    Ok(Outcome::One(out))
 }
 
 pub(crate) fn rewrite_body(

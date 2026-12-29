@@ -19,7 +19,6 @@ use chaperone_core::work::{
 use serde_json::{Map, Value, json};
 
 use crate::checks::{ask_words, harness_git, pr_of, pr_open, refuse, rewrite_body, run_input};
-use crate::hook::starts_review;
 use crate::lanes::{check_state, herdr_agents, no_machine, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::suites;
@@ -151,15 +150,8 @@ pub fn start(
         ledger.wait_for_ci(actor, work, Some(head), Some(from), None)??;
         let mut out =
             json!({"did": "waits for CI", "pr": opened["pr"], "created": opened["created"]});
-        if starts_review(item) {
-            let pr = opened["pr"].as_str().unwrap_or_default();
-            out["outside_review"] = json!(format!(
-                "in the background, unless the push only fixes this review's findings: `daisy-cli \
-                 reviews wait --pr {pr} --timeout-secs 1200`, then `chaperone reviews record --work \
-                 {work} --job <job_id>`, or `--none \"<why>\"` when it failed or gave none in time. \
-                 Ready needs an outcome for each finding: `chaperone finding list --work {work}`, \
-                 `chaperone finding label`"
-            ));
+        if let Some(review) = opened.get("outside_review") {
+            out["outside_review"] = review.clone();
         }
         Ok(out)
     };

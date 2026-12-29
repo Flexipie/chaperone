@@ -6868,6 +6868,30 @@ fn a_green_verify_names_the_outside_review_where_the_repo_has_one() {
 }
 
 #[test]
+fn a_pr_opened_by_hand_without_a_timer_names_the_outside_review_too() {
+    let lane = tail_lane_on("[review]\ndaisy = true\n");
+    lane.words();
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    std::fs::write(lane.dir.path().join("bin/timer"), "inactive\n").unwrap();
+    let (code, err) = lane.run("lane", &["verify", "--work", "1", "--hand-off"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("chaperone pr open"),
+        "{err}"
+    );
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let open = ["pr", "open", "--work", "1"];
+    let (code, out) = lane.run_env("lane", &open, &[("CHAPERONE_DAISY_CLI", BIN)]);
+    assert_eq!(code, 0, "{out}");
+    let said = out["outside_review"].as_str().unwrap_or_default();
+    assert!(said.contains("reviews wait --pr o/r#7"), "{out}");
+}
+
+#[test]
 fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
     let lane = tail_lane_on("[review]\ndaisy = true\n");
     lane.words();

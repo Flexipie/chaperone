@@ -19,7 +19,6 @@ tier.
 
 `check prune`: read, removes directories. Hidden.
 
-`verify`: write; with `--hand-off` pushes and calls gh. `hand_off` has `outside_review`, the commands to run next, where the base
-profile's `[review]` has `daisy = true` and this machine has daisy.
+`verify`: write; with `--hand-off` pushes and calls gh. `hand_off` has `pr open`'s `outside_review`.
 
 `evidence show`: read, no ledger.
