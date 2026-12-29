@@ -3,8 +3,11 @@
 //! which only the terminal knows: it is asked once, and until it answers (one
 //! under mosh never does) they are reverse video and faint text.
 
+use std::cmp::Ordering;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::Span;
 
 /// xterm's OSC 11 query
 /// (<https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>).
@@ -18,6 +21,40 @@ pub const DIM: Style = Style::new().add_modifier(Modifier::DIM);
 pub const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// A PR that merged without the owner, and one they stepped in on.
+pub const SQUARES: [&str; 2] = ["■", "□"];
+
+/// `text`, of digits, `%` and `-`, three lines high.
+pub fn large(text: &str) -> [String; 3] {
+    let glyph = |c: char| match c {
+        '0' => ["█▀█", "█ █", "▀▀▀"],
+        '1' => ["▀█ ", " █ ", "▀▀▀"],
+        '2' => ["▀▀█", "█▀▀", "▀▀▀"],
+        '3' => ["▀▀█", " ▀█", "▀▀▀"],
+        '4' => ["█ █", "▀▀█", "  ▀"],
+        '5' => ["█▀▀", "▀▀█", "▀▀▀"],
+        '6' => ["█▀▀", "█▀█", "▀▀▀"],
+        '7' => ["▀▀█", "  █", "  ▀"],
+        '8' => ["█▀█", "█▀█", "▀▀▀"],
+        '9' => ["█▀█", "▀▀█", "▀▀▀"],
+        '%' => ["▀ █", "▄▀ ", "▀ ▀"],
+        _ => ["   ", "▀▀▀", "   "],
+    };
+    [0, 1, 2].map(|line| {
+        let glyphs: Vec<_> = text.chars().map(|c| glyph(c)[line]).collect();
+        glyphs.join(" ")
+    })
+}
+
+/// A lane's five steps: those before `at` are done, `at` is under way.
+pub fn dots(at: usize) -> [Span<'static>; 5] {
+    [0, 1, 2, 3, 4].map(|step| match step.cmp(&at) {
+        Ordering::Less => "●".fg(GOOD),
+        Ordering::Equal => "◐".fg(ACCENT),
+        Ordering::Greater => "○".into(),
+    })
+}
 
 pub fn spinner(frame: usize) -> &'static str {
     SPINNER[frame % SPINNER.len()]
@@ -75,6 +112,12 @@ impl Theme {
 
     pub fn border(&self) -> Style {
         self.shade(22).map_or(DIM, |c| Style::new().fg(c))
+    }
+
+    /// Text beside what counts. Plain until the background is known: faint text is hard to read.
+    pub fn grey(&self) -> Style {
+        let shade = self.shade(60).map(|c| Style::new().fg(c));
+        shade.unwrap_or_default()
     }
 
     pub fn selected(&self) -> Style {

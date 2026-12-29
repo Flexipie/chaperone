@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{ActorArgs, BotArgs, BotsCmd};
 use crate::inbox::PrStates;
-use crate::machines::{INBOX, LANES, Machines, QUEUE, View, unread};
+use crate::machines::{DAILY, INBOX, LANES, Machines, QUEUE, View, replace, unread};
 use crate::merge::typed_from;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue::{Others, issue_text};
@@ -38,6 +38,7 @@ const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 /// The repos asked of GitHub, last pushed first; its largest page.
 pub const REPOS: usize = 100;
 const BOTS_FILE: &str = "bots.toml";
+const LAST_NUMBERS: &str = "home-last.json";
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -45,8 +46,6 @@ pub struct Snapshot {
     pub inbox: Vec<Value>,
     /// `chaperone lanes`' rows, less the lanes done or not started.
     pub lanes: Vec<Value>,
-    /// Lanes merged since local midnight.
-    pub merged: Vec<Value>,
     /// `chaperone queue list`'s rows.
     pub queue: Vec<Value>,
     /// The rest of this machine's `Queue`: its limits, repos, lanes and whether it is paused.
@@ -201,10 +200,6 @@ pub fn snapshot(
     let mut lanes = lanes::rows(ledger, &own, agents, &Value::Null)?;
     let lanes_read = add(&mut lanes, LANES);
     lanes::sort(&mut lanes);
-    let today = ledger.day_began()?;
-    let since = |l: &&Value| str(l, "merged_at") >= &*today;
-    let mut merged: Vec<Value> = lanes.iter().filter(since).cloned().collect();
-    merged.sort_by(|a, b| str(b, "merged_at").cmp(str(a, "merged_at")));
     lanes.retain(|l| !matches!(l["lane"].as_str(), Some("done" | "queued")));
     lanes.sort_by_key(|l| str(l, "repo").to_lowercase());
     let page = page.map(|id| {
@@ -218,7 +213,6 @@ pub fn snapshot(
     Ok(Snapshot {
         inbox,
         lanes,
-        merged,
         queue,
         state,
         read: [inbox_read, lanes_read, queue_read],
@@ -238,6 +232,10 @@ pub enum Read {
     /// Every account, by its last reading when that is at most so many seconds old.
     Plans(u32),
     KeptPlans,
+    /// What `stats --daily` says, kept for the next start with these [`App::counts`].
+    ///
+    /// [`App::counts`]: super::app::App::counts
+    Daily(Option<[usize; 2]>),
     /// What `lanes --merge-queue` says, each repo with the time (`at`) of its reading.
     MergeQueues,
     /// What `bots list` says, asking the other machines when true, else as last kept; and after
@@ -298,6 +296,21 @@ impl Read {
                 }
                 Ok(vec![json!({ "rows": rows, "repos": repos })])
             }
+            Read::Daily(counts) => {
+                let read = || -> Result<Value, CliError> {
+                    let ledger = Ledger::open(db)?;
+                    let now = ledger.now()?;
+                    let mut prs = ledger.merged_prs(&now)?;
+                    let read = machines.add(&mut prs, machines.last(DAILY, None));
+                    let mut daily = ledger.daily(&now, &machines.machine, prs)??;
+                    daily["machines"] = json!(read);
+                    daily["counts"] = json!(counts);
+                    Ok(daily)
+                };
+                let daily = read().map_err(|e| ErrorBody::from_cli(&e).message)?;
+                let _ = replace(&db.with_file_name(LAST_NUMBERS), &daily);
+                Ok(vec![daily])
+            }
             Read::Bots(live, _) => Ok(vec![read_bots(db, machines, *live)]),
             Read::Plans(_) | Read::KeptPlans => {
                 let max_age = match self {
@@ -321,6 +334,13 @@ impl Read {
             }
         }
     }
+}
+
+/// What [`Read::Daily`] kept last, null when it never did.
+pub fn last_numbers(db: &Path) -> Value {
+    let kept = std::fs::read(db.with_file_name(LAST_NUMBERS));
+    let kept = kept.map(|text| serde_json::from_slice(&text).unwrap_or_default());
+    kept.unwrap_or_default()
 }
 
 /// The bots, each with the time (`at`) of its reading; what was `unread` and why, by machine; and
@@ -393,7 +413,7 @@ pub fn machine() -> String {
 /// Keeps the other machines' readings new while the screen is open.
 pub fn follow_machines(machines: &Machines) {
     loop {
-        reread(machines, &[INBOX, LANES, QUEUE]);
+        reread(machines, &[INBOX, LANES, QUEUE, DAILY]);
         thread::sleep(REREAD_MACHINES);
     }
 }
