@@ -53,7 +53,8 @@ bot is on, and has none elsewhere.
 
 A lane's tokens are counted after each round of its tool calls and at the end of its turn, so the last round, with the subagents and reviews in it, can
 pass the limit. The run is then stopped: its lane is
-cancelled with the reason, what it left running ends, and its result is `stopped past its token limit`. The bot starts again at its next time. A
+cancelled with the reason, what it left running ends, and its result is `stopped past its token limit`. The bot starts again at its next time. You can
+still ask its session what it did, but a subagent there ends after its first tool calls. A
 PR the run had opened stays open and holds the next run until you merge or close it. A run that is ready is not stopped: it only waits for its merge.
 The count is the Claude Code hook's, so a lane in another CLI is not stopped.
 
@@ -82,7 +83,8 @@ A row for each bot in each repo where it can start (level `auto`) or ran. With n
 | `id`, `title`, `repo`, `machine` | `age_secs` too when the row is that machine's last reading |
 | `paused` | By `bots pause <id>`, which holds the bot in every repo of the machine until `bots resume <id>`. A lane that works goes on |
 | `auto` | Whether the repo is at `auto` there |
-| `every_days`, `token_limit`, `set_by` | The setting, and whether the `repo` or the `owner` made it. Null: it is off there |
+| `every_days`, `token_limit` | The setting. Null: it is off there |
+| `in_profile` | Whether the repo's profile has it on, also where your `bots.toml` changes the values |
 | `next_run_at` | When it runs next; in the past: it is due. Null: it is off there |
 | `waits` | Why it does not start then, though it is on |
 | `unread` | Why it is not known whether it is on |

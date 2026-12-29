@@ -563,6 +563,8 @@ fn of_two_machines_one_runs_the_bot() {
     for _ in 0..2 {
         assert_eq!(s.tick().0, 0);
         assert_eq!(s.row()["waits"], "server runs it", "it has not fetched yet");
+        let own = format!("['o/r'.checks]\n{ON}");
+        std::fs::write(s.path("laptop/bots.toml"), own).unwrap();
     }
     s.script("bin/ssh", "echo 'no route' >&2; exit 255");
     std::fs::remove_dir_all(s.path("laptop/machines-last")).unwrap();

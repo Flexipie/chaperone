@@ -97,9 +97,11 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
         HookEvent::StopFailure => input["error"] == "rate_limit",
         _ => false,
     };
-    // Its lane is over, so there is nothing to hold.
-    let ended = out.is_some_and(|o| o["continue"] == false);
-    if !asks || ended {
+    // Nothing is sent, so there is nothing to hold.
+    let ended = |o: &Value| {
+        o["continue"] == false || matches!(event, HookEvent::Prompt) && o["decision"] == "block"
+    };
+    if !asks || out.is_some_and(ended) {
         return None;
     }
     let actor = ActorArgs::default().resolve();
@@ -250,7 +252,8 @@ fn answer(
                 move_on(&ledger, work)
             }
             // What the stop ended says so, and the session would go on with it.
-            (HookEvent::ToolBatch, "cancelled") if of_bot => {
+            // One left in the background; the session itself may answer the owner.
+            (HookEvent::ToolBatch, "cancelled") if of_bot && !input["agent_id"].is_null() => {
                 let why = "Chaperone stopped this session: its run of a bot is cancelled.";
                 Some(json!({"continue": false, "stopReason": why}))
             }
@@ -269,7 +272,7 @@ fn answer(
         if let Some(project) = project.and_then(Path::parent) {
             report_usage(db, work, project.into());
         }
-        if let Some(stop) = past_limit(db, &ledger, &actor, &item) {
+        if let Some(stop) = past_limit(db, &ledger, &actor, &item, input) {
             return Some(stop);
         }
     }
@@ -528,16 +531,25 @@ fn answer(
 }
 
 /// Ends a bot's run that is past its token limit (#842). A ready one only waits for its merge.
-fn past_limit(db: &Path, ledger: &Ledger, actor: &Actor, item: &WorkItem) -> Option<Value> {
+/// A subagent's stop leaves the lane to its session, whose next batch ends it.
+fn past_limit(
+    db: &Path,
+    ledger: &Ledger,
+    actor: &Actor,
+    item: &WorkItem,
+    input: &Value,
+) -> Option<Value> {
     let (used, limit) = ledger.bot_past(item).ok()??;
     if item.status == "review" {
         return None;
     }
     let why = format!("past its token limit: it used {used} new tokens of {limit}");
-    let ledger = Ledger::open(db).ok()?;
-    let cancelled = ledger.work_cancel(actor, item.id, Some(why.clone()), None, None, false);
-    cancelled.ok()?.ok()?;
-    let _ = stop_in(&ledger, item.id, item.worktree_path.as_deref());
+    if input["agent_id"].is_null() {
+        let ledger = Ledger::open(db).ok()?;
+        let cancelled = ledger.work_cancel(actor, item.id, Some(why.clone()), None, None, false);
+        cancelled.ok()?.ok()?;
+        let _ = stop_in(&ledger, item.id, item.worktree_path.as_deref());
+    }
     let why =
         format!("Chaperone stopped this run of a bot {why}. The bot runs again at its next time.");
     Some(json!({"continue": false, "stopReason": why}))

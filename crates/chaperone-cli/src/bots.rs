@@ -31,9 +31,9 @@ const MAX_RUNS: usize = 10;
 struct Setting {
     every_days: NonZeroU16,
     token_limit: NonZeroU32,
-    /// By the owner's bots.toml, which another machine does not have.
+    /// The repo's profile has it on, whoever's values these are: then it is on on every machine.
     #[serde(skip)]
-    owners: bool,
+    in_profile: bool,
 }
 
 /// By the bot's id.
@@ -43,6 +43,7 @@ type Settings = BTreeMap<String, Setting>;
 fn settings(machines: &Machines, repo: &str, checkout: &str) -> Result<Settings, String> {
     let table = profile(repo, Some(checkout))?.remove("bots");
     let mut on = shipped(table, &format!("[bots] in {REPO_PROFILE} of {repo}"))?;
+    on.values_mut().for_each(|set| set.in_profile = true);
     let file = machines.beside("bots.toml");
     let bad = |why: &str| format!("{}: {why}", file.display());
     let text = match std::fs::read_to_string(&file) {
@@ -54,10 +55,12 @@ fn settings(machines: &Machines, repo: &str, checkout: &str) -> Result<Settings,
         if !repo_slug_ok(&name) {
             return Err(bad(&format!("{name:?} is no repo, owner/name")));
         }
-        let mut own = shipped(Some(table), &bad(&format!("[{name:?}]")))?;
-        own.values_mut().for_each(|set| set.owners = true);
+        let own = shipped(Some(table), &bad(&format!("[{name:?}]")))?;
         if name.eq_ignore_ascii_case(repo) {
-            on.extend(own);
+            for (id, mut set) in own {
+                set.in_profile = on.contains_key(&id);
+                on.insert(id, set);
+            }
         }
     }
     Ok(on)
@@ -210,7 +213,7 @@ fn waits(row: &Value, rows: &[Value], machines: &Machines, read: &Value) -> Opti
         let on = |r: &&Value| {
             r["next_run_at"].is_string()
                 || r["unread"].is_string()
-                || row["set_by"] == "repo" && r["auto"] == true
+                || row["in_profile"] == true && r["auto"] == true
         };
         if let Some(other) = others.find(|r| r["machine"] != row["machine"] && on(r)) {
             let name = text(other, "machine");
@@ -275,7 +278,7 @@ fn own(ledger: &Ledger, machines: &Machines) -> Result<Vec<Value>, CliError> {
                 Some(Ok(on)) => {
                     if let Some(set) = on.get(bot.id) {
                         let days = set.every_days.get();
-                        row["set_by"] = json!(if set.owners { "owner" } else { "repo" });
+                        row["in_profile"] = json!(set.in_profile);
                         row["every_days"] = json!(days);
                         row["token_limit"] = json!(set.token_limit);
                         row["next_run_at"] = json!(ledger.bot_next(bot, repo, days)?);
@@ -314,7 +317,7 @@ fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
             "tokens": r.tokens, "token_limit": r.token_limit })
     });
     json!({ "id": bot.id, "title": bot.title, "repo": repo, "running": running, "paused": paused,
-        "auto": false, "set_by": null, "every_days": null, "token_limit": null, "next_run_at": null, "waits": null, "unread": null,
+        "auto": false, "in_profile": false, "every_days": null, "token_limit": null, "next_run_at": null, "waits": null, "unread": null,
         "runs": runs.collect::<Vec<_>>() })
 }
 
