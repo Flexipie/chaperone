@@ -2314,6 +2314,30 @@ fn home_starts_with_the_numbers_kept_last() {
     assert!(!shown.join("").contains("all clear"), "{shown:#?}");
 }
 
+#[test]
+fn home_shows_a_long_question_whole_where_there_is_room() {
+    let long = format!("{}theend", "word ".repeat(40));
+    let mut app = home(vec![question(1, &long)], vec![lane(1, "t", "idle")]);
+    for width in [80, 140] {
+        let shown = screen(&mut app, width, 40).join("\n");
+        assert_eq!(shown.matches("theend").count(), 1, "{shown}");
+    }
+}
+
+#[test]
+fn what_a_yes_does_and_the_advice_are_whole_at_80_by_24() {
+    let long = |end: &str| format!("{}{end}", "word ".repeat(20));
+    let mut asked = question(1, "which?");
+    asked["decide"] = json!({"asks": "which?", "where": long("w"), "why": long("w"),
+        "checked": long("w"), "yes": long("theyes"), "advice": long("theadvice"), "by_hand": []});
+    let lanes = (1..=9).map(|n| lane(n, &format!("name{n}."), "idle"));
+    let mut app = home(vec![asked], lanes.collect());
+    let shown = screen(&mut app, 80, 24);
+    for part in ["theyes", "theadvice", "y yes", "name1.", "8 more, 2 opens"] {
+        at(&shown, part);
+    }
+}
+
 /// (case many)
 #[test]
 fn home_says_what_it_has_no_room_for() {
@@ -2330,7 +2354,7 @@ fn home_says_what_it_has_no_room_for() {
         let more = head.split(" more, 2 opens").next().unwrap();
         let more: usize = more.rsplit(' ').next().unwrap().parse().unwrap();
         let listed = shown.iter().filter(|l| l.contains("name")).count();
-        assert!(listed > 1 && listed + more == 30, "{shown:#?}");
+        assert!(listed > 0 && listed + more == 30, "{shown:#?}");
         assert!(
             shown.join("").contains("2 more after this one"),
             "{shown:#?}"

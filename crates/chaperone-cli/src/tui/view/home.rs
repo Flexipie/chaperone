@@ -8,6 +8,7 @@ use crate::tui::theme::{SQUARES, dots, large};
 const ROOMY: u16 = 28;
 /// The lines a part of the item may take before it is cut; its page has all of it.
 const PART_LINES: usize = 3;
+/// The lanes the item leaves room for, but one when what a yes does needs the lines.
 const LEAST_LANES: usize = 3;
 /// Older than two readings of the numbers, in seconds.
 const OLD: i64 = 90;
@@ -61,8 +62,7 @@ impl Ui<'_> {
         }
 
         take(&mut area, gap);
-        let lanes = app.rows(Tab::Lanes).len().clamp(1, LEAST_LANES) as u16;
-        let most = area.height.saturating_sub(lanes + 1 + 2 * gap);
+        let most = area.height.saturating_sub(2 + 2 * gap);
         let used = self.needs(
             app,
             Rect {
@@ -185,8 +185,9 @@ impl Ui<'_> {
         let room = usize::from(area.height).saturating_sub(1);
         let width = usize::from(area.width).saturating_sub(4);
         let most = (1..=PART_LINES).rev();
+        let lanes = app.rows(Tab::Lanes).len().clamp(1, LEAST_LANES);
         let mut fits = most.map(|most| self.need(app, row, width, most));
-        let mut text = fits.find(|text| text.len() <= room);
+        let mut text = fits.find(|text| text.len() + lanes <= room + 1);
         let text = text.get_or_insert_with(|| self.need(app, row, width, 1));
         text.truncate(room);
         let (symbol, style) = state(Some(row), None, app.frame);
@@ -215,9 +216,14 @@ impl Ui<'_> {
         };
         let mut out = Prose::new(width);
         let asks = lines(&marked(app, row, &decide.asks), width, most);
-        (out.0).extend(asks.into_iter().map(|l| Line::styled(l, BOLD)));
+        (out.0).extend(asks.into_iter().map(|l| Line::from(Span::styled(l, BOLD))));
         let there = on(app, str(row, "machine"));
         for (label, text) in parts(&decide) {
+            // Nobody presses `y` on half of what it does.
+            let most = match label {
+                "A yes" | "Advice" => most.max(2),
+                _ => most,
+            };
             let text = match label {
                 "Where" => format!("{text}{there}"),
                 _ => text.into(),
@@ -261,7 +267,9 @@ impl Ui<'_> {
         let ran = |r: &Value| lasted(str(r, "started_at"), None);
         let free = width.saturating_sub(3 + key + 7 + 6);
         let title = |r: &Value| marked(app, r, str(r, "title"));
-        let title_w = share(free, widest(&title), widest(&|r| does(app, r)));
+        let does_w = widest(&|r| does(app, r));
+        let title_w = share(free, widest(&title), does_w);
+        let does_w = does_w.min(free - title_w);
         for ((at, row), place) in rows.iter().enumerate().skip(top).zip(area.rows()) {
             let waiting = lane_id(row).and_then(|l| app.waiting(l));
             let (symbol, style) = state(waiting, Some(row), app.frame);
@@ -280,7 +288,7 @@ impl Ui<'_> {
             ];
             spans.extend(dots(step_at(str(row, "step"))));
             spans.push("  ".into());
-            spans.push(fit(&does(app, row), free - title_w, 2, Style::new()));
+            spans.push(fit(&does(app, row), does_w, 2, Style::new()));
             spans.push(format!("{:>5}", ran(row)).into());
             self.line(place, spans);
             if on {
@@ -408,11 +416,16 @@ fn does(app: &App, row: &Value) -> String {
         _ => {}
     }
     let waits = waits_for(row, waiting);
-    match step(row) {
-        _ if !waits.is_empty() => waits,
-        step if step == "claimed" => "planning".into(),
-        step if works(row) || row["quiet_since"].is_string() => step,
-        step => format!("idle, {step}"),
+    if !waits.is_empty() {
+        return waits;
+    }
+    let step = match step(row).as_str() {
+        "claimed" => "planning".into(),
+        step => String::from(step),
+    };
+    match works(row) || row["quiet_since"].is_string() {
+        true => step,
+        false => format!("idle, {step}"),
     }
 }
 
