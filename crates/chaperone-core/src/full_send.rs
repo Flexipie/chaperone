@@ -336,7 +336,7 @@ fn target(conn: &Connection, name: &str) -> Checked<Target> {
     // The claim of a lane whose key is queued takes the item's switch, not the lane's own.
     let sql = "SELECT key, added_at, repo FROM queue_items WHERE key = ?1 OR key =
         (SELECT source_id FROM lanes WHERE id || '' = ?1 AND session IS NULL
-           AND source IN ('linear', 'issue', 'github') AND status NOT IN ('done', 'cancelled'))";
+           AND source IN ('linear', 'issue', 'github', 'bot') AND status NOT IN ('done', 'cancelled'))";
     let item = conn.query_row(sql, [name], |r| {
         let added_at: String = r.get(1)?;
         Ok(Target {

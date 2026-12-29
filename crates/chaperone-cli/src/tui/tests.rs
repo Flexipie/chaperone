@@ -2843,18 +2843,18 @@ fn a_failed_read_of_a_pr_keeps_what_was_known_and_alone_needs_nobody() {
     assert!(app.pane(Pane::Needs).is_empty());
 }
 
-fn bots(app: &mut App, rows: Vec<Value>, unread: Value, set: bool) {
-    let read = json!({"rows": rows, "unread": unread, "set": set});
+fn bots(app: &mut App, rows: Vec<Value>, unread: Value) {
+    let read = json!({"rows": rows, "unread": unread});
     app.found(Read::Bots(true, app.bots_acts), Ok(vec![read]));
 }
 
 fn no_bots(app: &mut App) {
-    bots(app, vec![], json!({}), false);
+    bots(app, vec![], json!({}));
 }
 
 fn bot(machine: &str, id: &str, ok: bool) -> Value {
-    json!({"machine": machine, "id": id, "title": null, "running": null, "paused": false,
-        "stopped": false, "next_run_at": null, "tokens_today": null, "token_limit": null,
+    json!({"machine": machine, "id": id, "title": null, "repo": "o/r", "running": null,
+        "paused": false,
         "at": super::data::now(), "runs": [{"at": "2026-01-01T00:00:00Z", "ok": ok,
         "result": format!("{id} result"), "said": "a\u{1b}[31m finding", "opened": "o/r#40",
         "became": "merged"}]})
@@ -2863,74 +2863,90 @@ fn bot(machine: &str, id: &str, ok: bool) -> Value {
 fn with_bots(all: Vec<Value>) -> App {
     let mut app = App::of("laptop");
     app.load(Ok(rows(vec![], vec![])));
-    bots(&mut app, all, json!({}), true);
+    bots(&mut app, all, json!({}));
     app.tab = Tab::Bots;
     app
 }
 
 #[test]
-fn without_the_setting_nothing_of_the_bots_is_there() {
-    let mut app = home(vec![], vec![]);
-    let before = screen(&mut app, 100, 40);
-    no_bots(&mut app);
-    assert_eq!(screen(&mut app, 100, 40), before);
-    for key in ['6', 'R'] {
-        press(&mut app, KeyCode::Char(key));
-        assert!(app.tab == Tab::Home && app.toast.is_none(), "{key}");
-    }
-    press(&mut app, KeyCode::BackTab);
-    assert_eq!(app.tab, Tab::Merges);
-    press(&mut app, KeyCode::Tab);
-    assert_eq!(app.tab, Tab::Home);
-    let help = |app: &mut App| {
-        press(app, KeyCode::Char('?'));
-        let shown = screen(app, 100, 40).join("").to_lowercase();
-        press(app, KeyCode::Esc);
-        shown.contains("bot")
-    };
-    assert!(!help(&mut app));
-
-    bots(&mut app, vec![], json!({}), true);
-    assert!(screen(&mut app, 100, 40).join("").contains("0 running now"));
-    assert!(help(&mut app));
-    press(&mut app, KeyCode::BackTab);
-    assert_eq!(app.tab, Tab::Bots);
-    assert!(
-        screen(&mut app, 100, 40)
-            .join("")
-            .contains("No bot is listed")
-    );
-}
-
-#[test]
-fn a_failed_read_of_the_bots_here_keeps_them_and_says_why() {
+fn a_bot_with_no_repo_at_auto_is_listed_and_does_not_run() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("ledger.db");
     Ledger::open_and_migrate(&db).unwrap();
     let machines = Machines::load(&db).unwrap();
-    let read = |live| Read::Bots(live, 0).run(&db, &machines);
-    assert_eq!(read(true).unwrap()[0]["set"], false);
-    std::fs::write(dir.path().join("bots.toml"), "command = ['false']\n").unwrap();
-
-    let mut old = bot("local", "sweep", false);
-    old["at"] = json!(super::data::now() - 180);
+    let read = Read::Bots(true, 0).run(&db, &machines).unwrap();
     let mut app = App::of("local");
     app.load(Ok(rows(vec![], vec![])));
+    app.found(Read::Bots(true, 0), Ok(read));
+    app.tab = Tab::Bots;
+    let shown = screen(&mut app, 120, 40).join("\n");
+    for said in [
+        "Turn a written rule into a check",
+        "none at auto",
+        "never ran",
+    ] {
+        assert!(shown.contains(said), "{said}: {shown}");
+    }
+    assert_eq!(press(&mut app, KeyCode::Char('R')), None);
+    let toast = app.toast.as_ref().unwrap().0.clone();
+    assert!(app.dialog.is_none() && toast.unwrap_err().contains("queue level auto"));
+}
+
+#[test]
+fn a_bots_run_is_shown_by_its_own_name_and_never_as_issue_1() {
+    let runs = ["checks-261229112739354", "checks-261229112740354"];
+    let key = |run: &str| format!("bot/{run}/o/r#1");
+    let mut waits = queued(&key(runs[0]), None);
+    waits["title"] = json!("Turn a rule");
+    let mut works = lane(1, "Turn a rule", "working");
+    works["key"] = json!(key(runs[1]));
+    let mut asks = question(1, "keep it?");
+    asks["key"] = json!(key(runs[1]));
+    let mut app = queue(vec![waits], 0);
+    let shown = screen(&mut app, 160, 40).join("\n");
+    assert!(
+        shown.contains(runs[0]) && shown.contains("Turn a rule"),
+        "{shown}"
+    );
+    assert!(!shown.contains(" r#1"), "{shown}");
+    let mut app = home(vec![asks], vec![works]);
+    for tab in [Tab::Home, Tab::Inbox, Tab::Lanes] {
+        app.tab = tab;
+        for width in [80, 160] {
+            let shown = screen(&mut app, width, 40).join("\n");
+            assert!(shown.contains("checks-2612"), "{tab:?} {width}: {shown}");
+            assert!(!shown.contains(" r#1"), "{tab:?} {width}: {shown}");
+        }
+    }
+    app.tab = Tab::Inbox;
+    press(&mut app, KeyCode::Char('a'));
+    let shown = screen(&mut app, 100, 30).join("\n");
+    assert!(shown.contains(&format!("Answer {}", runs[1])), "{shown}");
+}
+
+#[test]
+fn a_failed_read_of_the_bots_here_keeps_them_and_says_why() {
+    let mut old = bot("laptop", "sweep", false);
+    old["at"] = json!(super::data::now() - 180);
+    let far = bot("server", "far", true);
+    let mut app = with_bots(vec![old, far.clone()]);
     bots(
         &mut app,
-        vec![old, bot("server", "far", true)],
-        json!({}),
-        true,
+        vec![far],
+        json!({"laptop": "the ledger is locked"}),
     );
-    let mut failed = read(true).unwrap();
-    failed[0]["rows"] = json!([bot("server", "far", true)]);
-    app.found(Read::Bots(true, 0), Ok(failed));
+    app.tab = Tab::Home;
     let line = screen(&mut app, 120, 40).join("\n");
-    let said = "0 running now, 1 failed. Not read: local";
+    let said = "0 running now, 1 failed. Not read: laptop";
     assert!(line.contains(said), "{line}");
     app.tab = Tab::Bots;
     let shown = screen(&mut app, 120, 40).join("\n");
-    for said in ["bots.toml", "read 3m ago", "sweep result", "far result"] {
+    for said in [
+        "ledger is locked",
+        "read 3m ago",
+        "sweep result",
+        "far result",
+    ] {
         assert!(shown.contains(said), "{said}: {shown}");
     }
 }
@@ -2941,8 +2957,12 @@ fn an_action_on_a_bot_asks_first_and_goes_to_its_own_machine() {
     far["paused"] = json!(true);
     let mut app = with_bots(vec![bot("laptop", "near", true), far]);
     let job = |machine: Option<&str>, act, id: &str| {
-        let (machine, id) = (machine.map(String::from), id.into());
-        Some(Job::Bot { machine, act, id })
+        Some(Job::Bot {
+            machine: machine.map(String::from),
+            act,
+            id: id.into(),
+            repo: "o/r".into(),
+        })
     };
     press(&mut app, KeyCode::Char('p'));
     assert!(screen(&mut app, 100, 30).join("").contains("Pause near?"));
@@ -2953,7 +2973,7 @@ fn an_action_on_a_bot_asks_first_and_goes_to_its_own_machine() {
     assert!(refused.unwrap_err().contains("read-only"));
     app.done(false, Ok("Paused near".into()));
     for (key, act, asks) in [
-        ('R', "run", "Run far on server?"),
+        ('R', "run", "Run far in o/r on server?"),
         ('p', "resume", "Resume far"),
     ] {
         press(&mut app, KeyCode::End);
@@ -2971,7 +2991,7 @@ fn an_action_on_a_bot_asks_first_and_goes_to_its_own_machine() {
     }
 
     press(&mut app, KeyCode::Enter);
-    bots(&mut app, vec![bot("laptop", "near", true)], json!({}), true);
+    bots(&mut app, vec![bot("laptop", "near", true)], json!({}));
     assert!(
         screen(&mut app, 100, 30)
             .join("")
@@ -3002,8 +3022,8 @@ fn bots_are_read_only_while_shown_and_anew_after_an_action() {
         [Read::Bots(false, 0)],
         "the last kept first"
     );
-    let found = |live| json!({"rows": [bot("laptop", "b", true)], "unread": {}, "set": live});
-    app.found(Read::Bots(false, 0), Ok(vec![found(false)]));
+    let found = || json!({"rows": [bot("laptop", "b", true)], "unread": {}});
+    app.found(Read::Bots(false, 0), Ok(vec![found()]));
     app.tab = Tab::Bots;
     assert_eq!(read(&mut app), [Read::Bots(true, 0)]);
     press(&mut app, KeyCode::Char('p'));
@@ -3015,10 +3035,10 @@ fn bots_are_read_only_while_shown_and_anew_after_an_action() {
         [Read::Bots(true, 1)],
         "that one is from before"
     );
-    let mut paused = found(true);
+    let mut paused = found();
     paused["rows"][0]["paused"] = json!(true);
     app.found(Read::Bots(true, 1), Ok(vec![paused]));
-    app.found(Read::Bots(true, 0), Ok(vec![found(true)]));
+    app.found(Read::Bots(true, 0), Ok(vec![found()]));
     assert_eq!(app.bots[0]["paused"], true, "the older one lands last");
     assert_eq!(read(&mut app), [], "not again at once");
 }
@@ -3033,7 +3053,7 @@ fn the_bots_fit_80_columns_and_a_tiny_screen_and_one_that_never_ran() {
     let mut app = with_bots(vec![new, busy]);
     let shown = screen(&mut app, 80, 24).join("\n");
     assert!(
-        shown.contains("never ran") && shown.contains("busy result"),
+        shown.contains("never ran") && shown.contains("failed: busy"),
         "{shown}"
     );
     press(&mut app, KeyCode::Down);

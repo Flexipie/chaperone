@@ -31,6 +31,7 @@ pub use self::step::{
     CI_MINS, CONFLICTS, CiWait, EMPTY_MINS, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAIT_MINS,
     WAITS_FOR_CI, may_wait_for_ci, step_name, waits_for,
 };
+use crate::bots;
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
 use crate::full_send;
@@ -113,11 +114,11 @@ pub struct WorkItem {
 }
 
 /// `?1` is now. `source_key` is the source id for a tracker source, as
-/// daisy shows it. The idempotency key is the lane's first event's, which
+/// daisy shows it, and for a bot's. The idempotency key is the lane's first event's, which
 /// is its `lane.created` (one seek on `events_lane`), as the caller gave
 /// it: less the `create:` it is stored under ([`create_key`]).
 const SELECT: &str = "SELECT id, title, source, source_id,
-      CASE WHEN source IN ('linear', 'github', 'issue') THEN source_id END AS source_key,
+      CASE WHEN source IN ('linear', 'github', 'issue', 'bot') THEN source_id END AS source_key,
       repo_slug, status, agent, session, claimed_at, lease_secs, lease_expires_at,
       last_heartbeat_at, base_sha, branch, worktree_path, blocker, next_action, pr_ref,
       (SELECT iif(substr(idempotency_key, 1, 7) = 'create:', substr(idempotency_key, 8), idempotency_key)
@@ -199,7 +200,7 @@ pub struct BoardItem {
 #[derive(Clone, Debug, Default)]
 pub struct CreateInput {
     pub title: String,
-    /// linear | github | note | issue | manual (default manual).
+    /// linear | github | note | issue | manual (default manual); a bot run's key makes it bot.
     pub source: Option<String>,
     pub source_id: Option<String>,
     /// Stored as given.
@@ -289,6 +290,11 @@ impl Ledger {
         at: Option<&str>,
         dry_run: bool,
     ) -> Checked<WorkItem> {
+        let run = match bots::create(self.conn(), input)? {
+            Ok(run) => run,
+            Err(r) => return Ok(Err(r)),
+        };
+        let input = run.as_ref().unwrap_or(input);
         let (mut payload, key) = match create_payload(input) {
             Ok(v) => v,
             Err(r) => return Ok(Err(r)),
@@ -1282,7 +1288,7 @@ impl Ledger {
             .query_row(
                 "SELECT source_id FROM lanes
                  WHERE branch = ?1 AND repo_slug IS ?2
-                   AND source IN ('linear', 'github', 'issue')
+                   AND source IN ('linear', 'github', 'issue', 'bot')
                  ORDER BY id DESC
                  LIMIT 1",
                 rusqlite::params![branch, repo],
@@ -1707,6 +1713,7 @@ fn create_payload(input: &CreateInput) -> Result<(Payload, Option<String>), Refu
             let ok = match source {
                 "linear" => issue_key_ok(id),
                 "github" => pr_ref_ok(id),
+                bots::SOURCE => bots::of_key(id).is_some(),
                 "note" => id.parse::<i64>().is_ok(),
                 _ => id.chars().count() <= 200,
             };

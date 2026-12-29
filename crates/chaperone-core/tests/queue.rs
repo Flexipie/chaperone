@@ -2,6 +2,7 @@
 
 mod common;
 
+use chaperone_core::bots::named;
 use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
 use chaperone_core::decide::Decide;
 use chaperone_core::holds::Hold;
@@ -578,6 +579,24 @@ fn a_question_of_a_lane_approves_no_plan() {
     claimed.unwrap().unwrap();
     let yes = yes_to(&ledger, work, plan);
     assert!(yes.starts_with("runs no command"), "{yes}");
+}
+
+#[test]
+fn a_question_on_a_bots_run_approves_no_plan_and_holds_nothing() {
+    let (_dir, _path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    level(&ledger, "o/p", Level::Auto, Some(9));
+    let bot = named("checks").unwrap();
+    let queued = ledger.queue_bot(&agent("owner"), bot, "o/p");
+    queued.unwrap().unwrap();
+    let key = first(&ledger).key;
+    let work = create(&ledger, &key);
+    let asked = ask(&ledger, work, "question.one_way", "Drop the table?");
+    let yes = yes_to(&ledger, work, asked);
+    assert!(yes.starts_with("runs no command"), "{yes}");
+    assert_eq!(why(&ledger, &key), "");
+    answer(&ledger, asked, "no");
+    assert_eq!(why(&ledger, &key), "");
 }
 
 #[test]

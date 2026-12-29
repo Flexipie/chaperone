@@ -66,7 +66,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `lane.created` | `work create`, `ask --key` | `title`, `source`, `source_id`, `repo`, `next_action`, `lane_key`, `lane_pos`, `kind`, `pr_flow` |
-| `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; where it took the issue out of the queue `full_send` (that item's `full_send.switched` when it was on, else null); on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}`, from gh also `author` and `created_at` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`) or `{error}` |
+| `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; where it took the issue out of the queue `full_send` (that item's `full_send.switched` when it was on, else null); on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}`, from gh also `author` and `created_at` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`; `chaperone`: a bot's task) or `{error}` |
 | `lane.renewed` | `work claim` by the holder | `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.taken_over` | `work claim` | `from {agent, session}`, `reason` (`lease expired` with `expired_at`, or `forced` with `live_until`), `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended: the wait for the slot, and the command), `no_machine {head, jobs}` (the jobs GitHub cancelled on that head before any machine took them, which `queue run` reran; with `ci_wait` and `from` on a lane that waits for CI; it leaves `updated_at`), `main_ci {commit, pr, red}` (on a merged commit, when its workflow runs on the base branch are over: the names of the jobs that failed; from an hour after the merge also while a run is still open, and each later event then has only the jobs not named before; it leaves `updated_at`) |
@@ -157,7 +157,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker issue's own link, as daisy has it), optional `cause {why, when, link}` (`--reason`, `--when`, `--link`: why the work exists; `when` and `link` can be null) |
+| `queue.added` | `queue add`, `bots run` | `key` (`owner/repo#N`, a tracker key, or a bot run's, [bots.md](bots.md)), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker issue's own link, as daisy has it), optional `cause {why, when, link}` (`--reason`, `--when`, `--link`: why the work exists; `when` and `link` can be null) |
 | `queue.moved` | `queue move` | `key`, `before` (null for the end) |
 | `queue.removed` | `queue remove` | `key` |
 | `queue.unafter` | `queue remove --after` | `key`, `after` (the keys it no longer waits for) |
@@ -198,9 +198,11 @@ A session's newest one stands.
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `bot.asked` | `bots run`, `bots pause`, `bots resume` | `bot` (its id), `act` (`run`, `pause` or `resume`): written before the command is called: no proof it worked |
+| `bot.asked` | `bots pause`, `bots resume` | `bot` (its id), `act` (`pause` or `resume`) |
 | `decision.recorded` | `decision add`, `decision replace` | `repo` (absent: all), `what`, `why`, `replaces` (an id). No approval |
 | `decision.withdrawn` | `decision withdraw` | `repo`, `decision` (an id) |
+
+A bot's newest one stands.
 
 ### Usage
 
