@@ -372,6 +372,8 @@ fn words_of_before_a_reopen_are_not_the_lanes() {
             brief: Brief {
                 goal: "g".into(),
                 merge_case: "m".into(),
+                problem: "p".into(),
+                solution: "s".into(),
                 ..Brief::default()
             },
             commit: None,
