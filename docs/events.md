@@ -162,7 +162,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker issue's own link, as daisy has it), optional `cause {why, when, link}` (`--reason`, `--when`, `--link`: why the work exists; `when` and `link` can be null) |
+| `queue.added` | `queue add`, `bots run` | `key` (`owner/repo#N`, a tracker key, or a bot run's, [bots.md](bots.md)), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker issue's own link, as daisy has it), optional `cause {why, when, link}` (`--reason`, `--when`, `--link`: why the work exists; `when` and `link` can be null) |
 | `queue.moved` | `queue move` | `key`, `before` (null for the end) |
 | `queue.removed` | `queue remove` | `key` |
 | `queue.unafter` | `queue remove --after` | `key`, `after` (the keys it no longer waits for) |
@@ -203,7 +203,9 @@ A session's newest one stands.
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `bot.asked` | `bots run`, `bots pause`, `bots resume` | `bot` (its id), `act` (`run`, `pause` or `resume`): written before the owner's command is called, so it does not say that it worked |
+| `bot.asked` | `bots pause`, `bots resume` | `bot` (its id), `act` (`pause` or `resume`) |
+
+A bot's newest one stands.
 
 ### Usage
 

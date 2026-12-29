@@ -1,6 +1,7 @@
 # `work`
 
-`work create`: write, `--dry-run`. `--source` is `linear`, `github`, `note`, `issue` or `manual`, else `invalid_input`.
+`work create`: write, `--dry-run`. `--source` is `linear`, `github`, `note`, `issue` or `manual`, else `invalid_input`; with a bot
+run's key as `--source-id` it is stored as `bot` ([bots.md](../bots.md)).
 
 `work get`: read.
 

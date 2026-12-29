@@ -1284,7 +1284,7 @@ fn no_command_of_the_owners_runs_for_a_nameless_call_over_ssh() {
     let id = s.ask("server", "Keep it?").to_string();
     s.on("server", &["queue", "add", "o/server#5"]);
     let commands: [(&str, &[&str]); 16] = [
-        ("bots run", &["bots", "run", "sweep"]),
+        ("bots run", &["bots", "run", "checks", "--repo=o/server"]),
         ("answer", &["answer", &id, "Yes"]),
         ("overrule", &["overrule", "1", "No"]),
         ("merge", &["merge", "--work=1"]),

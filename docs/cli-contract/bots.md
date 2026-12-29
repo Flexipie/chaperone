@@ -1,10 +1,10 @@
 # `bots`
 
-`bots list`: read, unpaged, with `source_freshness`; calls the command in `bots.toml` ([bots.md](../bots.md)), and gh for what
-the ledgers do not know.
+`bots list`: read, unpaged, with `source_freshness`; calls gh for the PRs no ledger has as merged ([bots.md](../bots.md)).
 
-`bots run`: write; calls the command in `bots.toml`. The owner by default.
+`bots run`: write. The owner's: no lane and no orchestrator without their yes. Prints the run's `key`, and `will_not_start` when the repo's
+level holds it.
 
-`bots pause`: write; calls the command in `bots.toml`. The owner by default.
+`bots pause`: write. The owner's, as `bots run`.
 
-`bots resume`: write; calls the command in `bots.toml`. The owner by default.
+`bots resume`: write. The owner's, as `bots run`.

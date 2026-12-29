@@ -1,56 +1,68 @@
-//! The owner's bots (#734) through the binary: a fake bots command on each of two machines, and a
-//! fake `ssh` that runs what it is given against the server's own ledger.
+//! `bots` through the binary, `queue run` with a fake `spawn`, and a fake `ssh` that runs what it is
+//! given against the server's own ledger.
 
 mod common;
 
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation};
+use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
+
+/// As the real one in a repo whose tracker is Linear: the key uppercased, a title and a text of its own.
+const SPAWN: &str = r#"for key; do :; done
+key=$(echo "$key" | tr a-z A-Z)
+echo "$@" >> "$DB.spawned"
+id=$("$BIN" --db "$DB" work create --source linear --source-id "$key" --title theirs --repo x/y \
+  --idempotency-key "lane:$key" --agent lane --session w | sed -n 's/^ *"id": \([0-9]*\).*/\1/p')
+echo '{"title":"theirs","body":"do something else"}' > "$DB.text"
+"$BIN" --db "$DB" work claim "$id" --source-text-file "$DB.text" --agent lane --session w >&2 || exit 1
+"$BIN" --db "$DB" work heartbeat "$id" --agent lane --session w >&2
+echo '{"status":"started","why":"room"}'"#;
 
 struct Setup {
     dir: tempfile::TempDir,
 }
 
-fn bot(id: &str, runs: Value) -> Value {
-    json!({ "id": id, "paused": false, "stopped": false, "runs": runs })
-}
-
-fn ran(at: &str, opened: Option<&str>) -> Value {
-    json!({ "at": at, "ok": true, "result": "done", "opened": opened })
+fn who(name: &str) -> Actor {
+    Actor {
+        agent: Some(name.into()),
+        session: Some("w".into()),
+    }
 }
 
 impl Setup {
+    /// Two machines, `o/r` at auto on the laptop.
     fn new() -> Setup {
         let s = Setup {
             dir: tempfile::tempdir().unwrap(),
         };
         let d = s.dir.path().display().to_string();
-        s.script("gh", "exit 1");
+        std::fs::create_dir(s.path("bin")).unwrap();
+        s.script("bin/gh", "exit 1");
+        s.script("bin/spawn", SPAWN);
         s.script(
-            "ssh",
+            "bin/ssh",
             &format!(
-                "[ -e {d}/down ] && {{ echo 'no route' >&2; exit 255; }}
-                 while [ \"$1\" != -- ]; do shift; done\nshift 2
-                 PATH={d}/server:$PATH; exec sh -c \"$*\""
+                "while [ \"$1\" != -- ]; do shift; done\nshift 2
+                 PATH='{d}/server':$PATH; exec sh -c \"$*\""
             ),
         );
         for machine in ["laptop", "server"] {
             std::fs::create_dir(s.path(machine)).unwrap();
-            assert!(s.run(machine, &["migrate"]).status.success());
+            s.on(machine, &["migrate"]);
         }
-        let real = format!("exec '{BIN}' --db {d}/server/ledger.db \"$@\"");
+        let real = format!("exec '{BIN}' --db '{d}/server/ledger.db' \"$@\"");
         s.script("server/chaperone", &real);
+        s.ok(&["queue", "limit", "9"]);
+        let auto = s
+            .ledger()
+            .level_set(&who("owner"), "o/r", Level::Auto, &d, None, false);
+        auto.unwrap().unwrap();
         s
-    }
-
-    fn two_machines(self) -> Setup {
-        let both = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'host'\n";
-        std::fs::write(self.path("laptop/machines.toml"), both).unwrap();
-        self
     }
 
     fn path(&self, file: &str) -> PathBuf {
@@ -61,217 +73,185 @@ impl Setup {
         common::program(self.path(name), body);
     }
 
-    /// `bots.toml` names a relative path, and the command logs what it is called with.
-    fn command(&self, machine: &str, body: &str) {
-        let set = "command = ['./bots', '--mine']\n";
-        std::fs::write(self.path(&format!("{machine}/bots.toml")), set).unwrap();
-        let body = format!("echo \"$*\" >> calls\n{body}");
-        self.script(&format!("{machine}/bots"), &body);
-    }
-
-    fn bots(&self, machine: &str, bots: Value) {
-        let file = self.path(&format!("{machine}/bots.json"));
-        std::fs::write(file, json!({ "bots": bots }).to_string()).unwrap();
-        self.command(machine, "[ \"$2\" != list ] || cat bots.json");
-    }
-
-    fn calls(&self, machine: &str) -> Vec<String> {
-        let calls = std::fs::read_to_string(self.path(&format!("{machine}/calls")));
-        let calls = calls.unwrap_or_default();
-        let acts = calls.lines().filter(|c| *c != "--mine list");
-        acts.map(String::from).collect()
+    fn ledger(&self) -> Ledger {
+        Ledger::open(&self.path("laptop/ledger.db")).unwrap()
     }
 
     fn run(&self, machine: &str, args: &[&str]) -> Output {
-        let path = std::env::var("PATH").unwrap();
+        let db = self.path(machine).join("ledger.db");
         let mut cmd = Command::new(BIN);
         cmd.arg("--db")
-            .arg(self.path(machine).join("ledger.db"))
+            .arg(&db)
             .args(args)
-            .env("PATH", format!("{}:{path}", self.dir.path().display()))
+            .stdin(Stdio::null())
+            .env("PATH", common::bare_path(&self.path("bin")))
+            .env("BIN", BIN)
+            .env("DB", &db)
+            .env("CHAPERONE_START_WAIT", "1")
             .env_remove("DAISY_CLI_READONLY")
             .env_remove("CHAPERONE_LOCAL");
         cmd.output().unwrap()
     }
 
-    fn list(&self) -> (Vec<Value>, Value) {
-        let out = self.run("laptop", &["bots", "list", "--live"]);
-        assert!(out.status.success(), "{out:?}");
-        let mut v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let rows = v["data"]["items"].as_array().unwrap().clone();
-        (rows, v["meta"]["source_freshness"].take())
+    fn on(&self, machine: &str, args: &[&str]) -> Value {
+        let out = self.run(machine, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
     }
 
-    fn refused(&self, args: &[&str]) -> (String, String) {
+    fn ok(&self, args: &[&str]) -> Value {
+        self.on("laptop", args)["data"].take()
+    }
+
+    fn refused(&self, args: &[&str]) -> String {
         let out = self.run("laptop", args);
         assert!(!out.status.success(), "{out:?}");
         let v: Value = serde_json::from_slice(&out.stderr).unwrap();
-        let text = |k: &str| v["error"][k].as_str().unwrap().to_string();
-        (text("code"), text("message"))
+        v["error"]["message"].as_str().unwrap().to_string()
     }
 
-    fn ok(&self, args: &[&str]) {
-        let out = self.run("laptop", args);
-        assert!(out.status.success(), "{args:?}: {out:?}");
+    fn start(&self) -> String {
+        let run = self.ok(&["bots", "run", "checks", "--repo", "o/r"]);
+        run["key"].as_str().unwrap().to_string()
     }
-}
 
-#[test]
-fn without_the_setting_there_is_nothing_and_a_bad_one_is_an_error() {
-    let s = Setup::new();
-    let (rows, fresh) = s.list();
-    assert_eq!((rows, fresh), (vec![], json!({ "machines": {} })));
-    let (_, why) = s.refused(&["bots", "run", "sweep"]);
-    assert!(why.contains("no bots.toml"), "{why}");
-    let refused = |text: &[u8]| {
-        std::fs::write(s.path("laptop/bots.toml"), text).unwrap();
-        let (code, why) = s.refused(&["bots", "list"]);
-        assert!(
-            code == "invalid_input" && why.contains("bots.toml"),
-            "{why}"
-        );
-    };
-    refused(b"command = []");
-    refused(b"command = 'bots --json'");
-    refused(b"command = ['bots']\nother = 1");
-    refused(b"\xff");
-}
-
-#[test]
-fn a_command_that_fails_is_never_no_bots() {
-    let s = Setup::new();
-    let fails = |body: &str, with: &str| {
-        s.command("laptop", body);
-        let (code, why) = s.refused(&["bots", "list"]);
-        assert_eq!(code, "runtime_unavailable");
-        assert!(why.contains(with), "{why}");
-    };
-    fails(
-        "echo first >&2; echo 'db is locked' >&2; exit 3",
-        "db is locked",
-    );
-    fails("echo no json", "docs/bots.md");
-    fails("echo '{}'", "missing field `bots`");
-    fails("head -c 2000000 /dev/zero", "past 1048576 bytes");
-    let lists = |bots: Value, with: &str| {
-        s.bots("laptop", bots);
-        let (_, why) = s.refused(&["bots", "list"]);
-        assert!(why.contains(with), "{why}");
-    };
-    lists(
-        json!([{ "id": "a", "paused": false, "stopped": false }]),
-        "missing field `runs`",
-    );
-    lists(json!([bot("a", json!([])), bot("a", json!([]))]), "twice");
-    for id in ["", "--all", "a b", "a\n"] {
-        lists(json!([bot(id, json!([]))]), "is no id");
+    fn list(&self) -> (Vec<Value>, Value) {
+        let mut v = self.on("laptop", &["bots", "list", "--live"]);
+        let rows = v["data"]["items"].as_array().unwrap().clone();
+        (rows, v["meta"]["source_freshness"].take())
     }
 }
 
 #[test]
-fn a_command_that_hangs_is_stopped() {
+fn a_run_is_an_ordinary_lane_with_the_task_chaperone_ships() {
     let s = Setup::new();
-    s.command("laptop", "sleep 60");
-    let (_, why) = s.refused(&["bots", "list"]);
-    assert!(why.contains("not done in 10s"), "{why}");
-}
-
-#[test]
-fn each_machine_shows_its_own_and_one_that_fails_is_named() {
-    let s = Setup::new().two_machines();
-    let mut full = bot("sweep", json!([ran("2026-12-26T03:00:00Z", None)]));
-    full["running"] = json!({ "since": "2026-12-27T03:00:00Z", "on": "o/r#1" });
-    full["tokens_today"] = json!(5);
-    s.bots("laptop", json!([full]));
-    s.bots("server", json!([bot("sweep", json!([]))]));
-    let (rows, fresh) = s.list();
-    let on: Vec<_> = rows.iter().map(|r| (&r["id"], &r["machine"])).collect();
-    let sweep = json!("sweep");
-    assert_eq!(on, [(&sweep, &json!("laptop")), (&sweep, &json!("server"))]);
-    assert_eq!(rows[0]["running"]["on"], "o/r#1");
+    let key = s.start();
+    assert!(key.starts_with("o/r/bot/checks#"), "{key}");
+    let item = &s.ok(&["queue", "next"])["start"][0];
     assert_eq!(
-        rows[1],
-        json!({ "id": "sweep", "title": null, "running": null, "paused": false, "stopped": false,
-            "next_run_at": null, "tokens_today": null, "token_limit": null, "runs": [],
-            "machine": "server", "age_secs": null })
+        (&item["key"], &item["stage"]),
+        (&json!(key), &json!("ready"))
     );
-    assert_eq!(fresh["machines"]["server"]["status"], "fresh");
-
-    std::fs::write(s.path("down"), "").unwrap();
-    let (rows, fresh) = s.list();
-    assert!(rows[0]["age_secs"].is_null() && rows[1]["age_secs"].is_u64());
-    let why = fresh["machines"]["server"]["error"].as_str().unwrap();
-    assert!(why.contains("no route"), "{why}");
-    std::fs::remove_file(s.path("down")).unwrap();
-
-    s.command("laptop", "echo broken >&2; exit 1");
-    let (rows, fresh) = s.list();
-    assert_eq!((rows.len(), &rows[0]["machine"]), (1, &json!("server")));
-    let why = fresh["machines"]["laptop"]["error"].as_str().unwrap();
-    assert!(why.contains("broken"), "{why}");
-    s.command("server", "echo there too >&2; exit 1");
-    let why = s.list().1["machines"]["server"]["error"].to_string();
-    assert!(why.contains("there too"), "{why}");
-}
-
-#[test]
-fn texts_and_lists_are_kept_to_their_limits() {
-    let s = Setup::new();
-    let token = format!("ghp_{}", "a1B2".repeat(9));
-    let mut runs: Vec<Value> = (10..21)
-        .map(|day| ran(&format!("2026-12-{day}T03:00:00Z"), None))
-        .collect();
-    runs[10]["result"] = json!(format!("a\u{1b}[31m\n b {token}"));
-    runs[10]["said"] = json!("é".repeat(501));
-    let many = |n: usize| -> Vec<Value> {
-        let bots = (0..n).map(|i| bot(&format!("b{i}"), json!(runs)));
-        bots.collect()
-    };
-    s.bots("laptop", json!(many(50)));
     let (rows, _) = s.list();
-    assert_eq!(rows.len(), 50);
-    let shown = rows[0]["runs"].as_array().unwrap();
-    assert_eq!(shown.len(), 10);
-    assert_eq!(shown[0]["at"], "2026-12-20T03:00:00Z");
-    assert_eq!(shown[9]["at"], "2026-12-11T03:00:00Z");
-    let result = shown[0]["result"].as_str().unwrap();
-    assert!(result.starts_with("a [31m b [redacted:"), "{result}");
-    let said = shown[0]["said"].as_str().unwrap();
-    assert_eq!((said.chars().count(), said.ends_with("é…")), (500, true));
-    s.bots("laptop", json!(many(51)));
-    let (_, why) = s.refused(&["bots", "list"]);
-    assert!(why.contains("51 bots"), "{why}");
+    assert_eq!(rows[0]["runs"][0]["result"], "waits in the queue");
+
+    let ran = s.ok(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["key"], json!(key), "{ran}");
+    let spawned = std::fs::read_to_string(s.path("laptop/ledger.db.spawned")).unwrap();
+    assert!(
+        spawned.contains(&format!("--title {key}=Turn a written rule")),
+        "{spawned}"
+    );
+    let lane = s.ok(&["work", "get", "1"]);
+    assert_eq!(lane["source_key"], json!(key));
+    assert_eq!(
+        (&lane["repo_slug"], &lane["source"]),
+        (&json!("o/r"), &json!("bot"))
+    );
+    assert_eq!(lane["title"], "Turn a written rule into a check");
+    assert_eq!(lane["issue_text"], "chaperone");
+    assert_eq!(s.ok(&["queue", "list"])["items"], json!([]));
+    assert_eq!(s.ok(&["queue", "next"])["lanes"]["working"], 1);
+    let text = chaperone_core::review::source_text(&s.ledger(), 1).unwrap();
+    let task = text["body"].as_str().unwrap();
+    assert!(task.contains("One rule, one PR"), "{task}");
+    let item = s.ledger().work_get(1, &s.ledger().now().unwrap());
+    let goal = chaperone_core::review::goal(&s.ledger(), &item.unwrap().unwrap()).unwrap();
+    assert!(
+        goal.contains(task) && !goal.contains("the owner's words"),
+        "{goal}"
+    );
+    let (rows, _) = s.list();
+    assert_eq!(rows[0]["running"]["on"], json!(key));
 }
 
 #[test]
-fn what_a_run_opened_says_what_became_of_it() {
-    let s = Setup::new().two_machines();
-    for var in ["laptop", "server"] {
-        let key = format!("o/{var}#1");
-        let create = ["work", "create", "--title=t", "--source=github"];
-        let ids = ["--source-id", &key, "--repo", key.trim_end_matches("#1")];
-        let who = ["--agent=lane", "--session=lane"];
-        for args in [
-            &[&create[..], &ids, &who].concat()[..],
-            &[&["work", "claim", "1"][..], &who].concat(),
-        ] {
-            assert!(s.run(var, args).status.success());
-        }
+fn nothing_but_bots_run_makes_a_run() {
+    let s = Setup::new();
+    let key = "o/r/bot/checks#2612010101";
+    for source in ["github", "linear", "issue", "bot", "manual"] {
+        let create = ["work", "create", "--title=t", "--source", source];
+        let who = ["--agent=lane", "--session=w"];
+        let why = s.refused(&[&create[..], &["--source-id", key], &who].concat());
+        assert!(why.contains("only `chaperone bots run`"), "{source}: {why}");
     }
-    s.ok(&["queue", "add", "o/r#1"]);
-    let keyless = [
+    let own = [
         "work",
         "create",
         "--title=t",
-        "--agent=lane",
-        "--session=lane",
+        "--source=bot",
+        "--source-id=x",
     ];
-    assert!(s.run("server", &keyless).status.success());
-    let db = s.path("laptop/ledger.db");
-    let sql = "UPDATE lanes SET pr_ref = 'o/laptop#9' WHERE id = 1";
-    let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute(sql, []).unwrap();
-    let merged = json!({ "pr": "o/laptop#9", "merge_sha": "abc1234", "head_sha": "abc1235",
+    let why = s.refused(&[&own[..], &["--agent=lane", "--session=w"]].concat());
+    assert!(why.contains("not a valid bot id"), "{why}");
+    let why = s.refused(&["queue", "add", key, "--repo", "o/r"]);
+    assert!(why.contains("a queue key is"), "{why}");
+    let why = s.refused(&["bots", "run", "sh -c true", "--repo", "o/r"]);
+    assert!(why.contains("not found") || why.contains("no bot"), "{why}");
+    assert!(s.ledger().bot_runs().unwrap().is_empty());
+}
+
+#[test]
+fn a_run_waits_as_any_item_does() {
+    let s = Setup::new();
+    let elsewhere = s.ok(&["bots", "run", "checks", "--repo", "o/off"]);
+    let why = elsewhere["will_not_start"].as_str().unwrap();
+    assert!(why.contains("o/off is at off"), "{why}");
+    s.start();
+    s.ok(&["queue", "limit", "0", "--repo", "o/r"]);
+    let waits = || {
+        let next = s.ok(&["queue", "next"]);
+        assert_eq!(next["start"], json!([]));
+        let why = |i: usize| next["waiting"][i]["waiting"].to_string();
+        (why(0), why(1))
+    };
+    let (off, full) = waits();
+    assert!(off.contains("o/off is at off"), "{off}");
+    assert!(full.contains("at its limit of 0"), "{full}");
+}
+
+#[test]
+fn a_paused_bot_starts_nothing_until_it_is_resumed() {
+    let s = Setup::new();
+    let key = s.start();
+    s.ok(&["bots", "pause", "checks"]);
+    assert_eq!(s.list().0[0]["paused"], true);
+    let why = s.refused(&["bots", "run", "checks", "--repo", "o/r"]);
+    assert!(why.contains("`chaperone bots resume checks`"), "{why}");
+    let ran = s.ok(&["queue", "run"]);
+    assert_eq!(ran["started"], json!([]));
+    s.ok(&["bots", "resume", "checks"]);
+    assert_eq!(s.list().0[0]["paused"], false);
+    assert_eq!(s.ok(&["queue", "run"])["started"][0]["key"], json!(key));
+    let why = s.refused(&["bots", "pause", "gone"]);
+    assert!(why.contains("gone"), "{why}");
+}
+
+#[test]
+fn a_run_says_what_became_of_its_pr() {
+    let s = Setup::new();
+    s.start();
+    s.ok(&["queue", "run"]);
+    let conn = rusqlite::Connection::open(s.path("laptop/ledger.db")).unwrap();
+    let run = |pr: &str| {
+        let sql = "UPDATE lanes SET pr_ref = ?1, status = 'review' WHERE id = 1";
+        conn.execute(sql, [pr]).unwrap();
+        let (rows, fresh) = s.list();
+        let run = &rows[0]["runs"][0];
+        assert_eq!(run["opened"], pr);
+        json!([run["became"], fresh["github"]["status"]])
+    };
+    assert_eq!(run("o/r#9"), json!([null, "error"]));
+    for (pr, state, became) in [
+        ("o/r#7", "OPEN", "open"),
+        ("o/r#8", "CLOSED", "closed without a change"),
+    ] {
+        let data = json!({ "data": { "p0": { "pullRequest": { "state": state } } } });
+        s.script("bin/gh", &format!("echo '{data}'"));
+        assert_eq!(run(pr), json!([became, "fresh"]));
+    }
+    s.script("bin/gh", "exit 1");
+    let merged = json!({ "pr": "o/r#9", "merge_sha": "abc1234", "head_sha": "abc1235",
         "merged_at": "2026-12-27T00:00:00.000Z" });
     let merged = Mutation::Event {
         kind: EventKind::PrMerged,
@@ -279,161 +259,43 @@ fn what_a_run_opened_says_what_became_of_it() {
         spec_id: None,
         payload: serde_json::from_value(merged).unwrap(),
     };
-    let who = Actor {
-        agent: Some("owner".into()),
-        session: Some("cli".into()),
-    };
-    let ledger = Ledger::open(&db).unwrap();
+    let ledger = s.ledger();
     let at = ledger.now().unwrap();
-    ledger.apply(&who, None, &at, merged).unwrap();
-    let opened = [
-        "O/R#1",
-        "o/server#1",
-        "o/laptop#1",
-        "o/laptop#9",
-        "o/r#2",
-        "o/r#3",
-        "o/r#4",
-        "o/r#5",
-        "o/r#6",
-        "T-1",
-    ];
-    let runs: Vec<Value> = (opened.iter().enumerate())
-        .map(|(i, key)| ran(&format!("2026-12-{}T03:00:00Z", 30 - i), Some(key)))
-        .collect();
-    let blank = ran("2026-12-30T03:00:00Z", Some(" "));
-    s.bots(
-        "laptop",
-        json!([bot("sweep", json!(runs)), bot("idle", json!([blank]))]),
-    );
-    let became = || {
-        let (rows, fresh) = s.list();
-        assert!(rows[1]["runs"][0]["became"].is_null(), "{rows:?}");
-        let runs = rows[0]["runs"].as_array().unwrap().clone();
-        let became: Vec<Value> = runs.into_iter().map(|mut r| r["became"].take()).collect();
-        (became, fresh["github"].clone())
-    };
-    let known = ["queued", "being built", "merged", "merged"];
-    let (is, github) = became();
-    assert_eq!(is[..4], known.map(Value::from));
-    assert!(is[4..].iter().all(Value::is_null), "{is:?}");
-    assert_eq!(github["status"], "error");
-
-    let states = [
-        json!({ "pr": "MERGED" }),
-        json!({ "pr": "CLOSED" }),
-        json!({ "issue": "OPEN", "stateReason": null }),
-        json!({ "issue": "CLOSED", "stateReason": "NOT_PLANNED" }),
-        json!({ "issue": "CLOSED", "stateReason": "COMPLETED" }),
-    ];
-    let data: serde_json::Map<String, Value> = (states.iter().enumerate())
-        .map(|(i, is)| (format!("p{i}"), json!({ "issueOrPullRequest": is })))
-        .collect();
-    s.script("gh", &format!("echo '{}'", json!({ "data": data })));
-    let (is, github) = became();
-    let asked = [
-        "merged",
-        "closed without a change",
-        "open",
-        "closed without a change",
-        "closed as completed",
-    ];
-    assert_eq!(is[4..9], asked.map(Value::from));
-    assert!(is[9].is_null());
-    assert_eq!(github["status"], "fresh");
+    ledger.apply(&who("owner"), None, &at, merged).unwrap();
+    assert_eq!(run("o/r#9"), json!(["merged", null]));
+    assert!(s.list().0[0]["running"].is_null());
 }
 
 #[test]
-fn an_act_reaches_the_bots_own_machine_alone() {
-    let s = Setup::new().two_machines();
-    s.bots(
-        "laptop",
-        json!([bot("sweep", json!([])), bot("mine", json!([]))]),
-    );
-    s.bots("server", json!([bot("sweep", json!([]))]));
-    for act in ["run", "pause", "resume"] {
-        let out = s.run("laptop", &["bots", "--machine=server", act, "sweep"]);
-        let done: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let is = json!({ "id": "sweep", "act": act, "machine": "server" });
-        assert_eq!(done["data"], is);
-    }
+fn an_act_reaches_the_named_machine_alone() {
+    let s = Setup::new();
+    let both = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'host'\n
+        [repos]\n'o/s' = ['server']\n";
+    std::fs::write(s.path("laptop/machines.toml"), both).unwrap();
+    let run = ["bots", "--machine=server", "run", "checks", "--repo"];
+    let done = s.ok(&[&run[..], &["o/s"]].concat());
+    assert_eq!(done["machine"], "server");
+    let why = s.refused(&["bots", "run", "checks", "--repo", "o/s"]);
+    assert!(why.contains("may not run on laptop"), "{why}");
+    s.ok(&["bots", "--machine=server", "pause", "checks"]);
+    let (rows, _) = s.list();
+    let on: Vec<_> = rows
+        .iter()
+        .map(|r| json!([r["machine"], r["repo"], r["paused"], r["runs"][0]["key"]]))
+        .collect();
     assert_eq!(
-        s.calls("server"),
+        on,
         [
-            "--mine run sweep",
-            "--mine pause sweep",
-            "--mine resume sweep"
+            json!(["laptop", "o/r", false, null]),
+            json!(["server", "o/s", true, done["key"]])
         ]
     );
-    assert!(s.calls("laptop").is_empty());
-    s.ok(&["bots", "run", "mine"]);
-    assert_eq!(s.calls("laptop"), ["--mine run mine"]);
-
-    for args in [
-        &["bots", "run", "gone"][..],
-        &["bots", "--machine=server", "run", "mine"],
-    ] {
-        assert_eq!(s.refused(args).0, "not_found");
-    }
-    assert_eq!((s.calls("laptop").len(), s.calls("server").len()), (1, 3));
-    s.command(
-        "laptop",
-        "[ \"$2\" = list ] && exec cat bots.json; echo 'over its limit' >&2; exit 1",
+    s.script("bin/ssh", "echo 'no route' >&2; exit 255");
+    let (rows, fresh) = s.list();
+    assert!(
+        rows[1]["age_secs"].is_u64(),
+        "the last reading stays: {rows:?}"
     );
-    let (_, why) = s.refused(&["bots", "run", "mine"]);
-    assert!(why.contains("over its limit"), "{why}");
-}
-
-#[test]
-fn a_bot_never_passes_for_who_started_it() {
-    let s = Setup::new().two_machines();
-    s.bots("server", json!([bot("sweep", json!([]))]));
-    s.command(
-        "server",
-        "[ \"$2\" = list ] && exec cat bots.json; env > env",
-    );
-    let path = std::env::var("PATH").unwrap();
-    let out = Command::new(BIN)
-        .arg("--db")
-        .arg(s.path("laptop/ledger.db"))
-        .args(["bots", "--machine=server", "run", "sweep"])
-        .env("PATH", format!("{}:{path}", s.dir.path().display()))
-        .envs([("DAISY_AGENT", "ana"), ("DAISY_SESSION", "s")])
-        .envs([("CLAUDE_CODE_SESSION_ID", "chat"), ("CLAUDECODE", "1")])
-        .envs([("CHAPERONE_FROM", "ui"), ("CODEX_HOME", "kept")])
-        .envs([("CHAPERONE_SLOT", "1"), ("CHAPERONE_SLOT_DIR", "kept")])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let env = std::fs::read_to_string(s.path("server/env")).unwrap();
-    let gone = [
-        "CHAPERONE_LOCAL=",
-        "CHAPERONE_FROM=",
-        "CHAPERONE_SLOT=",
-        "DAISY_AGENT=",
-        "DAISY_SESSION=",
-        "CLAUDECODE=",
-        "CLAUDE_CODE_SESSION_ID=",
-    ];
-    let left = |l: &&str| gone.iter().any(|name| l.starts_with(name));
-    assert_eq!(env.lines().find(left), None);
-    assert!(env.contains("CODEX_HOME=kept") && env.contains("CHAPERONE_SLOT_DIR=kept"));
-}
-
-/// What `run` starts goes on after the command returned.
-#[test]
-fn a_bot_that_was_started_is_left_running() {
-    let s = Setup::new();
-    s.bots("laptop", json!([bot("sweep", json!([]))]));
-    s.command(
-        "laptop",
-        "[ \"$2\" = list ] && exec cat bots.json; (sleep 1; echo x > ran) >/dev/null 2>&1 &",
-    );
-    s.ok(&["bots", "run", "sweep"]);
-    assert!(!s.path("laptop/ran").exists());
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !s.path("laptop/ran").exists() {
-        assert!(std::time::Instant::now() < until);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    let why = fresh["machines"]["server"]["error"].as_str().unwrap();
+    assert!(why.contains("no route"), "{why}");
 }

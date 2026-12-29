@@ -113,11 +113,10 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: QueueCmd,
     },
-    /// Your scheduled bots on every machine, and what came of their runs
+    /// The bots Chaperone ships and what became of their runs
     ///
-    /// Your scheduled bots, as the command that bots.toml names prints them:
-    /// `command = ["<program>", "<argument>"]`, in a file beside the ledger of each
-    /// machine that has bots. docs/bots.md has what it is called with and what it prints
+    /// The bots Chaperone ships, on every machine, and what became of their runs. A run is an
+    /// ordinary lane whose task Chaperone wrote (docs/bots.md)
     Bots {
         /// The machine whose bots they are, by its name in machines.toml
         /// (default: this one; `list` then shows every machine's)
@@ -753,7 +752,7 @@ impl Cmd {
                 QueueCmd::List { .. } | QueueCmd::Next => None,
             },
             Cmd::Bots { cmd, .. } => match cmd {
-                BotsCmd::Run(_) => Some("bots run"),
+                BotsCmd::Run { .. } => Some("bots run"),
                 BotsCmd::Pause(_) => Some("bots pause"),
                 BotsCmd::Resume(_) => Some("bots resume"),
                 BotsCmd::List { .. } => None,

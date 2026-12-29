@@ -2,21 +2,29 @@ use clap::{Args, Subcommand};
 
 use super::ActorArgs;
 
-/// Your scheduled bots on every machine, and what came of their runs
+/// The bots Chaperone ships and what became of their runs
 #[derive(Subcommand, Debug)]
 pub enum BotsCmd {
-    /// Each bot: what it runs now, its next run, its tokens today, whether it is paused or
-    /// stopped by its limit, and its last runs, newest first, each with what the issue or PR it
-    /// opened `became` (null: not known). The other machines' as `inbox` shows them; one that
-    /// was not read is named in meta.source_freshness. Read-only
+    /// Each bot in each repo where it can start (level auto) or ran: whether it is paused, what it
+    /// runs now, and its last 10 runs, newest first, each with the PR it `opened` and what that
+    /// `became` (null: not known). The other machines' as `inbox` shows them; what was not read is
+    /// named in meta.source_freshness. Read-only
     List {
-        /// Wait for a new reading of the other machines, 20 s at most for each kind of row
+        /// Wait for a new reading of the other machines, 20 s at most
         #[arg(long)]
         live: bool,
     },
-    /// Start a bot now. The owner's: an agent's session needs --said or --asked
-    Run(BotArgs),
-    /// Start a bot no more until `bots resume`. The owner's: an agent's session needs --said or --asked
+    /// Queue a run of a bot in a repo: an ordinary lane, which needs no issue and no plan of the
+    /// repo's orchestrator. The owner's: an agent's session needs --said or --asked
+    Run {
+        /// The repo it works in, owner/name or a path to a git checkout
+        #[arg(long)]
+        repo: String,
+        #[command(flatten)]
+        bot: BotArgs,
+    },
+    /// Start no run of a bot on this machine until `bots resume`, in any repo; one that works goes
+    /// on. The owner's: an agent's session needs --said or --asked
     Pause(BotArgs),
     /// Undo `bots pause`. The owner's: an agent's session needs --said or --asked
     Resume(BotArgs),

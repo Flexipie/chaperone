@@ -44,7 +44,7 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | 2 | `usage` | Bad argv. |
 | 3 | `schema_mismatch` | The ledger's `user_version` is not this binary's, or its `application_id` is not Chaperone's, or it is not SQLite at all. The file is left untouched. |
 | 4 | `conflict` | A CAS miss, a held lease, or a stale `--expected-version`. |
-| 5 | `runtime_unavailable` | Passed through from `daisy-cli reviews get`, a write to another machine that did not answer, a `bots` command whose own command failed, `issues` with no list to read, or `draft` with no orchestrator waiting. |
+| 5 | `runtime_unavailable` | Passed through from `daisy-cli reviews get`, a write to another machine that did not answer, `issues` with no list to read, or `draft` with no orchestrator waiting. |
 
 ## Error codes
 

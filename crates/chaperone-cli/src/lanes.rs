@@ -241,22 +241,12 @@ pub fn pulls(
     fields: &str,
     max_age: u64,
 ) -> BTreeMap<String, Result<Value, String>> {
-    things(prs, "pullRequest", fields, max_age)
-}
-
-/// `what` is the field of a GraphQL repository that takes a number.
-pub fn things(
-    refs: &[String],
-    what: &str,
-    fields: &str,
-    max_age: u64,
-) -> BTreeMap<String, Result<Value, String>> {
-    let asks = refs.iter().enumerate();
-    let asks = asks.map(|(i, r)| (format!("p{i}"), what, r.as_str(), fields));
+    let asks = prs.iter().enumerate();
+    let asks = asks.map(|(i, r)| (format!("p{i}"), "pullRequest", r.as_str(), fields));
     let (mut data, errors, _) = by_repo(asks, max_age);
     let mut read = |(i, pr): (usize, &String)| {
         let found = data.get_mut(&format!("p{i}"));
-        let found = found.map_or(Value::Null, |repo| repo[what].take());
+        let found = found.map_or(Value::Null, |repo| repo["pullRequest"].take());
         let repo = pr.rsplit_once('#').map_or("", |(repo, _)| repo);
         let why = errors.get(&repo.to_lowercase()).map(String::as_str);
         let why = why.unwrap_or("not in GitHub's answer");
@@ -266,7 +256,7 @@ pub fn things(
             found.ok_or_else(|| format!("gh gave no {pr}: {why}")),
         )
     };
-    refs.iter().enumerate().map(&mut read).collect()
+    prs.iter().enumerate().map(&mut read).collect()
 }
 
 fn by_repo<'a>(
