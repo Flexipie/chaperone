@@ -213,8 +213,10 @@ impl HandoffInput {
         if own.effects.is_none() {
             own.effects = stored.effects;
         }
-        if own.steps.is_empty() && own.check_by_hand.is_empty() {
+        if own.steps.is_empty() {
             own.steps = stored.steps;
+        }
+        if own.check_by_hand.is_empty() {
             own.check_by_hand = stored.check_by_hand;
         }
     }

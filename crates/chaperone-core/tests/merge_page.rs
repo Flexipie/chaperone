@@ -1025,3 +1025,28 @@ fn a_chaperone_from_before_the_card_reads_a_handoff_that_has_one() {
     let old = json!(brief(json!({"goal": "g"})));
     assert!(old.get("problem").is_none() && old.get("steps").is_none());
 }
+
+#[test]
+fn a_handoff_keeps_the_stored_steps_of_the_kind_it_does_not_give() {
+    let dated = |what: &str| json!([{"what": what, "when": "after", "deadline": "2027-01-05"}]);
+    let merged = |own: Value| {
+        let words =
+            json!({"brief": {"check_by_hand": ["stored look"], "steps": dated("tell ann")}});
+        let words: Words = serde_json::from_value(words).unwrap();
+        let mut handoff = HandoffInput {
+            brief: Some(brief(own)),
+            ..HandoffInput::default()
+        };
+        handoff.or_words(words);
+        let brief = json!(handoff.brief);
+        (brief["check_by_hand"].clone(), brief["steps"].clone())
+    };
+    assert_eq!(
+        merged(json!({"check_by_hand": ["own look"]})),
+        (json!(["own look"]), dated("tell ann"))
+    );
+    assert_eq!(
+        merged(json!({"steps": dated("tell bo")})),
+        (json!(["stored look"]), dated("tell bo"))
+    );
+}

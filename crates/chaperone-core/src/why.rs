@@ -2,7 +2,6 @@
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::checks::{NOTE_CHARS, line_break, one_line};
 use crate::ledger::{Ledger, LedgerError};
@@ -62,8 +61,12 @@ pub(crate) fn of(ledger: &Ledger, item: &WorkItem) -> Result<Why, LedgerError> {
         });
     }
     let mut source = source_text(ledger, item.id)?;
-    if source.is_null() {
-        source = queued_text(ledger, item)?.unwrap_or_default();
+    let mut said = "from the issue, in its own words".to_string();
+    if (source.is_null() || source["error"].is_string())
+        && let Some((text, ..)) = queued(ledger, item, "source_text")?
+    {
+        source = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+        said = "from the issue as it was queued, in its own words".into();
     }
     if source.is_null() {
         let why = "nobody recorded it, and no issue text is stored: a GitHub issue is read when \
@@ -79,7 +82,6 @@ pub(crate) fn of(ledger: &Ledger, item: &WorkItem) -> Result<Why, LedgerError> {
         let why = "nobody recorded it, and no issue text says it before its done-when";
         return Ok(Why::Unknown(why.into()));
     };
-    let mut said = "from the issue, in its own words".to_string();
     if let Some(author) = source["author"].as_str() {
         said += &format!(", by {author}");
     }
@@ -123,13 +125,6 @@ fn link(ledger: &Ledger, item: &WorkItem) -> Result<Option<String>, LedgerError>
     }
     let queued = queued(ledger, item, "url")?;
     Ok(Some(queued.map_or(key.into(), |(url, ..)| url)))
-}
-
-/// The issue's text its newest `queue add` stored.
-pub fn queued_text(ledger: &Ledger, item: &WorkItem) -> Result<Option<Value>, LedgerError> {
-    let text = queued(ledger, item, "source_text")?;
-    let text = text.map(|(text, ..)| serde_json::from_str(&text));
-    Ok(text.transpose().map_err(std::io::Error::other)?)
 }
 
 fn queued(

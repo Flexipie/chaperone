@@ -1344,5 +1344,20 @@ fn a_github_issue_is_stored_with_its_text_and_queued_without_it_when_gh_fails() 
         "--source-id=o/r#2",
     ]);
     m.run(&["work", "claim", "1"]);
-    assert_eq!(m.claimed_text()["body"], "Ann waits.");
+    let claimed = m.claimed_text();
+    let error = claimed["error"].as_str().unwrap();
+    assert!(
+        error.contains("no route") && claimed["body"].is_null(),
+        "{claimed}"
+    );
+    let item = ledger.work_get(1, &ledger.now().unwrap()).unwrap().unwrap();
+    let goal = chaperone_core::review::goal(&ledger, &item).unwrap();
+    for said in [
+        "could not be read when the lane was claimed",
+        "from the issue as it was queued",
+        "Ann waits.",
+    ] {
+        assert!(goal.contains(said), "no {said:?}: {goal}");
+    }
+    assert!(!goal.contains("as the tracker held it"), "{goal}");
 }
