@@ -156,6 +156,15 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [last.at, by], |r| r.get(0))?)
     }
 
+    /// Whether someone typed into the session of the cancelled lane `work` since its cancel: its turn is
+    /// theirs then, no longer the run's.
+    pub fn prompted_since_cancel(&self, work: i64) -> Result<bool, LedgerError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1
+             AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'prompted'
+             AND id > (SELECT max(id) FROM events WHERE lane_id = ?1 AND kind = 'lane.cancelled'))";
+        Ok(self.conn().query_row(sql, [work], |r| r.get(0))?)
+    }
+
     /// What the open lane `item`, a run of a bot, used and its limit, once it is past it.
     pub fn bot_past(&self, item: &WorkItem) -> Result<Option<(i64, i64)>, LedgerError> {
         let key = item.source_id.as_deref();

@@ -1206,7 +1206,18 @@ fn past_its_limit(event: &str) {
     let of_subagent = json!({"transcript_path": project.join("s1.jsonl"), "agent_id": "a1"});
     let out = lane.hook(Some("2"), "tool-batch", of_subagent);
     assert!(out.contains("20 new tokens of 10"), "{out}");
-    assert_eq!(status(), "active", "its session ends the lane");
+    assert_eq!(
+        status(),
+        "cancelled",
+        "one in the background has no session to end it"
+    );
+    let next = lane.hook(Some("2"), "tool-batch", json!({}));
+    assert!(next.contains("is cancelled"), "{next}");
+    db.execute(
+        "UPDATE lanes SET status = 'active', agent = 'lane', session = 'lane' WHERE id = 2",
+        [],
+    )
+    .unwrap();
     lane.usage(Some(FULL));
     let out: Value = serde_json::from_str(&turn(2)).unwrap();
     assert!(lane.holds().is_empty(), "its account cannot send it on");
@@ -1214,10 +1225,13 @@ fn past_its_limit(event: &str) {
     assert!(prompt("<task-notification>x").contains("is cancelled"));
     assert!(lane.holds().is_empty(), "a blocked prompt sends nothing");
     lane.usage(Some("Current week (all models): 1% used"));
+    let batch = |input: Value| lane.hook(Some("2"), "tool-batch", input);
+    assert!(
+        batch(json!({})).contains("is cancelled"),
+        "the run's own turn"
+    );
     assert_eq!(prompt("what did you find?"), "", "the owner may still ask");
-    assert_eq!(lane.hook(Some("2"), "tool-batch", json!({})), "");
-    let left = lane.hook(Some("2"), "tool-batch", json!({"agent_id": "a1"}));
-    assert!(left.contains(r#""continue":false"#), "{left}");
+    assert_eq!(batch(json!({})), "", "and get an answer");
     assert_eq!(out["continue"], false);
     assert!(
         out["stopReason"]

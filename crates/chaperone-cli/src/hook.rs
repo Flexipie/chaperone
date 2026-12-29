@@ -251,16 +251,19 @@ fn answer(
                 move_on(&ledger, work)
             }
             // What the stop ended says so, and the session would go on with it.
-            // One left in the background; the session itself may answer the owner.
-            (HookEvent::ToolBatch, "cancelled") if of_bot && !input["agent_id"].is_null() => {
+            (HookEvent::ToolBatch, "cancelled") if of_bot => {
                 let why = "Chaperone stopped this session: its run of a bot is cancelled.";
-                Some(json!({"continue": false, "stopReason": why}))
+                let answers = ledger.prompted_since_cancel(work).ok()?;
+                (!answers).then(|| json!({"continue": false, "stopReason": why}))
             }
             (HookEvent::Prompt, "cancelled") if of_bot => {
                 let prompt = input["prompt"].as_str()?.trim_start();
-                let tool = TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t));
-                let reason = "this run of a bot is cancelled";
-                tool.then(|| json!({"decision": "block", "reason": reason}))
+                if TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t)) {
+                    let reason = "this run of a bot is cancelled";
+                    return Some(json!({"decision": "block", "reason": reason}));
+                }
+                record_prompt(&ledger, &actor, work, prompt);
+                None
             }
             _ => None,
         };
@@ -271,7 +274,7 @@ fn answer(
         if let Some(project) = project.and_then(Path::parent) {
             report_usage(db, work, project.into());
         }
-        if let Some(stop) = past_limit(db, &ledger, &actor, &item, input) {
+        if let Some(stop) = past_limit(db, &ledger, &actor, &item) {
             return Some(stop);
         }
     }
@@ -507,48 +510,44 @@ fn answer(
             if slash_command(prompt) || TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t)) {
                 return None;
             }
-            let record = AttentionInput {
-                work,
-                kind: "prompted".into(),
-                // A prompt another session typed without this prefix counts as the owner's (#536).
-                by: match prompt.starts_with("Orchestrator") {
-                    true => "orchestrator".into(),
-                    false => "owner".into(),
-                },
-                note: prompt
-                    .lines()
-                    .next()
-                    .map(|l| unbroken(l).chars().take(NOTE_CHARS).collect()),
-                body: Some(body(prompt)),
-                idempotency_key: Some(format!("prompt-{work}-{}", ledger.now().ok()?)),
-                ..AttentionInput::default()
-            };
-            let _ = ledger.attention_record(&actor, &record);
+            record_prompt(&ledger, &actor, work, prompt);
             None
         }
     }
 }
 
+fn record_prompt(ledger: &Ledger, actor: &Actor, work: i64, prompt: &str) {
+    let Ok(now) = ledger.now() else { return };
+    let record = AttentionInput {
+        work,
+        kind: "prompted".into(),
+        // A prompt another session typed without this prefix counts as the owner's (#536).
+        by: match prompt.starts_with("Orchestrator") {
+            true => "orchestrator".into(),
+            false => "owner".into(),
+        },
+        note: prompt
+            .lines()
+            .next()
+            .map(|l| unbroken(l).chars().take(NOTE_CHARS).collect()),
+        body: Some(body(prompt)),
+        idempotency_key: Some(format!("prompt-{work}-{}", now)),
+        ..AttentionInput::default()
+    };
+    let _ = ledger.attention_record(actor, &record);
+}
+
 /// Ends a bot's run that is past its token limit (#842). A ready one only waits for its merge.
-/// A subagent's stop leaves the lane to its session, whose next batch ends it.
-fn past_limit(
-    db: &Path,
-    ledger: &Ledger,
-    actor: &Actor,
-    item: &WorkItem,
-    input: &Value,
-) -> Option<Value> {
+fn past_limit(db: &Path, ledger: &Ledger, actor: &Actor, item: &WorkItem) -> Option<Value> {
     let (used, limit) = ledger.bot_past(item).ok()??;
     if item.status == "review" {
         return None;
     }
     let why = format!("past its token limit: it used {used} new tokens of {limit}");
-    if input["agent_id"].is_null() {
-        let ledger = Ledger::open(db).ok()?;
-        let cancelled = ledger.work_cancel(actor, item.id, Some(why.clone()), None, None, false);
-        cancelled.ok()?.ok()?;
-        let _ = stop_in(&ledger, item.id, item.worktree_path.as_deref());
-    }
+    let ledger = Ledger::open(db).ok()?;
+    let cancelled = ledger.work_cancel(actor, item.id, Some(why.clone()), None, None, false);
+    cancelled.ok()?.ok()?;
+    let _ = stop_in(&ledger, item.id, item.worktree_path.as_deref());
     let why =
         format!("Chaperone stopped this run of a bot {why}. The bot runs again at its next time.");
     Some(json!({"continue": false, "stopReason": why}))

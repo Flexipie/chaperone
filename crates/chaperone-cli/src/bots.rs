@@ -58,7 +58,7 @@ fn settings(machines: &Machines, repo: &str, checkout: &str) -> Result<Settings,
         let own = shipped(Some(table), &bad(&format!("[{name:?}]")))?;
         if name.eq_ignore_ascii_case(repo) {
             for (id, mut set) in own {
-                set.in_profile = on.contains_key(&id);
+                set.in_profile = on.get(&id).is_some_and(|set| set.in_profile);
                 on.insert(id, set);
             }
         }

@@ -444,6 +444,10 @@ fn a_bot_is_off_until_the_base_branch_or_the_owner_switches_it_on() {
 #[test]
 fn the_owners_file_wins_over_the_repos_and_the_pause_over_both() {
     let s = Setup::new();
+    s.profile("");
+    let twice = format!("['O/R'.checks]\n{ON}['o/r'.checks]\n{ON}");
+    std::fs::write(s.path("laptop/bots.toml"), twice).unwrap();
+    assert_eq!(s.row()["in_profile"], false, "the profile has it off");
     s.profile(&format!("[bots.checks]\n{ON}"));
     let own = "['o/r'.checks]\nevery_days = 30\ntoken_limit = 5\n";
     std::fs::write(s.path("laptop/bots.toml"), own).unwrap();

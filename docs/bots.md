@@ -54,7 +54,7 @@ bot is on, and has none elsewhere.
 A lane's tokens are counted after each round of its tool calls and at the end of its turn, so the last round, with the subagents and reviews in it, can
 pass the limit. The run is then stopped: its lane is
 cancelled with the reason, what it left running ends, and its result is `stopped past its token limit`. The bot starts again at its next time. You can
-still ask its session what it did, but a subagent there ends after its first tool calls. A
+still ask its session what it did. A run you cancel yourself ends the same way, after its next tool calls. A
 PR the run had opened stays open and holds the next run until you merge or close it. A run that is ready is not stopped: it only waits for its merge.
 The count is the Claude Code hook's, so a lane in another CLI is not stopped.
 
