@@ -24,6 +24,7 @@ mod lane_settings;
 mod lanes;
 mod machines;
 mod merge;
+mod old_hooks;
 mod orchestrate;
 mod output;
 mod plans;
@@ -349,7 +350,10 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             orchestrate::wake_now(&open(&path)?, &path, &machines, &repo, turn_ended)?;
             Ok(Outcome::Written)
         }
-        Cmd::Decision(cmd) => decision::run(&open(&path)?, cmd),
+        Cmd::Decision(cmd) => {
+            let machines = Machines::load(&path)?;
+            decision::run(&open(&path)?, &machines, cmd, meta)
+        }
         Cmd::Brief { repo, json } => {
             let machines = Machines::load(&path)?;
             orchestrate::brief(&open(&path)?, &path, &machines, repo, json)
@@ -451,7 +455,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let at = json!({ "id": p.id, "hash": p.hash });
             Ok(Outcome::One(json!({ "pipeline": at, "limits": p.limits })))
         }
-        Cmd::Doctor => first_lane::run(&open(&path)?),
+        Cmd::Doctor => first_lane::run(&open(&path)?, &path),
         Cmd::Install => plugin::install(Path::new("claude")),
         Cmd::Uninstall => plugin::uninstall(Path::new("claude")),
         Cmd::Timer(cmd) => timer::run(cmd, &path),

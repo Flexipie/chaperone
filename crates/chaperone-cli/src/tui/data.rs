@@ -25,7 +25,9 @@ use crate::machines::{DAILY, INBOX, LANES, Machines, QUEUE, View, replace, unrea
 use crate::merge::typed_from;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue::{Others, issue_text};
-use crate::{bots, checks, inbox, issues, lanes, merge, orchestrate, plans, queue, said, work};
+use crate::{
+    bots, checks, inbox, issues, lanes, merge, old_hooks, orchestrate, plans, queue, said, work,
+};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
@@ -187,6 +189,7 @@ pub fn snapshot(
     };
     let others = Others::read(ledger, db, false, |view| machines.last(view, None))?;
     let mut inbox = inbox::rows(ledger, db, &others, agents)?;
+    inbox.extend(old_hooks::rows(ledger, db, agents.unwrap_or_default())?);
     inbox::merge_queues(&mut inbox, &own, prs);
     let inbox_read = inbox::gather(&mut inbox, machines, machines.last(INBOX, None));
     let inbox_read = inbox_read.unwrap_or_default();

@@ -11,6 +11,7 @@ use chaperone_core::checks::{
 };
 use chaperone_core::ledger::{Actor, EventKind, Ledger, LedgerError, Refusal};
 use chaperone_core::questions::{Answer, Question};
+use chaperone_core::queue::{approves, approving};
 use chaperone_core::risk::orchestrates;
 use chaperone_core::said::Said;
 use clap::parser::ValueSource;
@@ -22,6 +23,7 @@ use crate::cli::{
     self, ActorArgs, CheckCmd, Cli, Cmd, DecisionCmd, FindingCmd, OverturnKind, QueueCmd,
     WaiveKind, WorkCmd,
 };
+use crate::decision;
 use crate::hook::sent_by_tool;
 use crate::machines::{Machines, Remote, SAID_FLAG};
 use crate::merge::{NAMELESS, from_another, in_agent_session};
@@ -88,7 +90,17 @@ impl Asked {
         for arg in cmd.get_arguments() {
             let id = arg.get_id().as_str();
             let given = m.value_source(id) == Some(ValueSource::CommandLine);
-            if !given || ["said", "asked", "agent", "actor_agent", "session"].contains(&id) {
+            if !given
+                || [
+                    "said",
+                    "asked",
+                    "said_stdin",
+                    "agent",
+                    "actor_agent",
+                    "session",
+                ]
+                .contains(&id)
+            {
                 continue;
             }
             typed.extend(arg.get_long().map(|long| format!("--{long}")));
@@ -209,7 +221,7 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
         };
     }
     if asked.checked {
-        let said = sent_here(&Ledger::open(db)?, cmd, &asked.typed)?;
+        let said = sent_here(&Ledger::open(db)?, db, cmd, &asked.typed)?;
         let _ = SPOKEN.set(said);
         return Ok(());
     }
@@ -223,7 +235,14 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     }
     here(db, cmd)?;
     let ledger = Ledger::open(db)?;
-    let act = act(&ledger, cmd, &asked.typed)?;
+    let there = decided_there(db, cmd)?;
+    let (mut act, machine) = match there {
+        Some((act, machine)) => (act, Some(machine)),
+        None => (act(&ledger, cmd, &asked.typed)?, None),
+    };
+    if let Cmd::Decision(cmd) = cmd {
+        act.ended = decision::ended(&ledger, &Machines::load(db)?, cmd)?;
+    }
     // Its act names the commit, so the same one again is the same use.
     let used = match cmd {
         Cmd::Merge { .. } | Cmd::Approve { .. } => None,
@@ -231,7 +250,7 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     };
     let asks = shown(&act.what, &asked.typed);
     let mine = ledger.asked_by(&ActorArgs::default().resolve())?;
-    let said = match (&asked.said, asked.question) {
+    let mut said = match (&asked.said, asked.question) {
         (_, Some(id)) => answered(&mine, id, &act, &asks, used)?,
         (words, _) => {
             let yeses = mine.iter().filter_map(|q| yes(q, &act, &asks, &used).ok());
@@ -239,12 +258,35 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
             spoken(words.as_deref().unwrap_or_default(), &act, yeses)?
         }
     };
+    said.machine = machine;
     let _ = SPOKEN.set(said);
     Ok(())
 }
 
 pub fn passed_on() -> Option<&'static Said> {
     SPOKEN.get()
+}
+
+/// The act of a decision another machine keeps, as that one names it, and this machine's name. When
+/// the words were used is that one's to say: its ledger has what was decided there.
+fn decided_there(db: &Path, cmd: &Cmd) -> Result<Option<(Act, String)>, CliError> {
+    let Cmd::Decision(cmd) = cmd else {
+        return Ok(None);
+    };
+    let machines = Machines::load(db)?;
+    let Some((_, args, _)) = decision::there(&machines, cmd)? else {
+        return Ok(None);
+    };
+    let argv = std::iter::once("chaperone".into()).chain(args);
+    let m = cli::command().try_get_matches_from(argv);
+    let m = m.map_err(|e| CliError::from_clap(&e))?;
+    let act = Act {
+        what: format!("`{}`", Asked::of(&cli::command(), &m).typed),
+        since: None,
+        ended: Vec::new(),
+        one_way: false,
+    };
+    Ok(Some((act, machines.machine)))
 }
 
 fn asked_there(remote: &Remote, id: i64, text: &str) -> Result<Act, CliError> {
@@ -267,19 +309,35 @@ fn asked_there(remote: &Remote, id: i64, text: &str) -> Result<Act, CliError> {
     ))
 }
 
-fn sent_here(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Said, CliError> {
-    let no = |why: String| refuse(format!("{SAID_FLAG}: {why}, so nothing was answered"));
+fn sent_here(ledger: &Ledger, db: &Path, cmd: &Cmd, typed: &str) -> Result<Said, CliError> {
+    let no = |why: String| refuse(format!("{SAID_FLAG}: {why}, so nothing was done"));
     if !from_another() {
         return Err(no("only another machine's chaperone passes it".into()));
     }
     let said: Said = serde_json::from_reader(io::stdin()).map_err(|e| no(e.to_string()))?;
-    let act = act(ledger, cmd, typed)?;
+    let mut act = act(ledger, cmd, typed)?;
     if said.machine.is_none() || said.act != act.what {
         return Err(no(format!("the words are not for {}", act.what)));
     }
+    if let Cmd::Decision(cmd) = cmd {
+        act.ended = decision::ended(ledger, &Machines::load(db)?, cmd)?;
+    }
     // Two machines' clocks: no difference between them is allowed for (#682).
-    if act.since.is_some_and(|since| said.typed_at <= since) {
-        return Err(no("the words are older than the question".into()));
+    if let Some(why) = act.too_old(&said.typed_at, said.message.as_deref()) {
+        return Err(no(match cmd {
+            Cmd::Answer { .. } => "the words are older than the question".into(),
+            _ => format!("the owner typed that {why}"),
+        }));
+    }
+    if let Cmd::Decision(_) = cmd {
+        // By the message or the question: the other machine's clock may be ahead of this one's.
+        let same = json!({"said.act": said.act, "said.machine": said.machine,
+            "said.message": said.message, "said.question": said.question});
+        if let Some(at) = ledger.last_at((EventKind::DecisionRecorded, None, same))? {
+            return Err(no(format!(
+                "the owner's yes was already used for this at {at}"
+            )));
+        }
     }
     Ok(said)
 }
@@ -327,7 +385,11 @@ pub fn asks_for(
     }
     here(db, &cmd)?;
     let typed = Asked::of(&cli::command(), &m).typed;
-    Ok(shown(&act(ledger, &cmd, &typed)?.what, &typed))
+    let act = match decided_there(db, &cmd)? {
+        Some((act, _)) => act,
+        None => act(ledger, &cmd, &typed)?,
+    };
+    Ok(shown(&act.what, &typed))
 }
 
 /// What a yes allows, with the flags `what` leaves out: a waiver's kind, why a merge goes over threads.
@@ -373,10 +435,12 @@ fn yes<'a>(
     let text = |t: &str| flat(t).to_lowercase();
     let mut options = q.options.iter();
     let picked = options.find(|o| text(o) == text(&answer.text));
-    if picked.is_some_and(|o| !says_yes(o)) || starts_with(&answer.text, "no") {
+    if picked.is_some_and(|o| !says_yes(o)) || !approves(&answer.text) {
         return Err(format!(
-            "the owner answered question {id} with \"{}\"",
-            answer.text
+            "the owner answered question {id} with \"{}\": only its yes option, or an answer that \
+             starts with {}, lets the command run",
+            answer.text,
+            approving()
         ));
     }
     let older = |than: &Option<String>| than.as_ref().is_some_and(|at| answer.at <= *at);
@@ -839,7 +903,7 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
             (format!("`work merged {id} --pr {pr}`"), Some(since))
         }
         Cmd::Decision(DecisionCmd::Replace { id, .. } | DecisionCmd::Withdraw { id, .. }) => {
-            (as_typed()?.0, ledger.event_at(*id)?)
+            (as_typed()?.0, ledger.event_at(id.1)?)
         }
         Cmd::Queue { cmd, .. } => match queued(ledger, cmd)? {
             Some(act) => act,
@@ -847,24 +911,10 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         },
         _ => as_typed()?,
     };
-    let decides_on = match cmd {
-        Cmd::Decision(DecisionCmd::Add { repo, .. }) => {
-            Some(repo.clone().map(resolve_repo).transpose()?)
-        }
-        Cmd::Decision(DecisionCmd::Replace { id, .. }) => {
-            let mut all = ledger.owner_decisions(None, true)?.into_iter();
-            all.find(|d| d.id == *id).map(|d| d.repo)
-        }
-        _ => None,
-    };
-    let ended = match decides_on {
-        Some(repo) => ledger.decisions_ended(repo.as_deref())?,
-        None => Vec::new(),
-    };
     Ok(Act {
         what,
         since,
-        ended,
+        ended: Vec::new(),
         one_way: false,
     })
 }

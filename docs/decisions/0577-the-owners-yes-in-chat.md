@@ -22,7 +22,8 @@ injected text, but it marks text herdr types into the pane as typed by a person,
 - One table says which commands take words (#631): a row gives a command `--said` and keeps it from an agent without words. Words make an act the
   owner's; they pass no gate, so a merge on words still needs green CI, which the owner's own `chaperone merge` in a terminal does not read.
 - For a question on another machine (#682) the machine with the chat checks the words, by the same code, and sends them on stdin over the ssh link chaperone
-  itself uses. The other machine compares them with its own question and stores which machine checked them. Only `answer` does this.
+  itself uses. The other machine compares them with its own question and stores which machine checked them. `answer` does this, and so do the `decision` writes
+  another machine keeps (#839): that one compares them with its own decisions, and takes one yes once.
 
 ## Alternatives considered
 

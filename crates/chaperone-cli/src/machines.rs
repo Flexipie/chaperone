@@ -83,6 +83,7 @@ pub const QUEUE: View = ("queue", &["queue", "list"]);
 pub const BOTS: View = ("bots", &["bots", "list"]);
 pub const DAILY: View = ("daily", &["stats", "--daily", "--rows"]);
 pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
+pub const DECISIONS: View = ("decisions", &["decision", "list", "--all"]);
 
 /// The `machine` of a check that runs here.
 pub fn ran_on(db: &Path) -> Result<Value, CliError> {
@@ -173,6 +174,17 @@ impl Machines {
         let mut repos = self.repos.iter();
         let named = repos.find(|(r, _)| r.eq_ignore_ascii_case(repo));
         named.is_some_and(|(_, on)| on.contains(&self.machine))
+    }
+
+    /// The other machine that keeps the decisions for `repo` (None: for every repo), None when this
+    /// one does.
+    pub fn keeper(&self, repo: Option<&str>) -> Option<&Remote> {
+        let Some(repo) = repo else {
+            return self.remote.first();
+        };
+        let mut repos = self.repos.iter();
+        let (_, on) = repos.find(|(r, _)| r.eq_ignore_ascii_case(repo))?;
+        self.remote.iter().find(|r| on.contains(&r.machine))
     }
 
     /// The machine the owner wants suite `name` of `repo` on.
@@ -359,6 +371,28 @@ impl Remote {
         let answered = self.call_fed(&args, from, Some(input.as_bytes()), WRITE_TIMEOUT, &unknown);
         answered
             .map_err(|e| self.too_old(e, SAID_FLAG, "the owner's words, and nothing was answered"))
+    }
+
+    pub fn name(&self) -> &str {
+        &self.machine
+    }
+
+    /// `args` start with `decision` and its subcommand.
+    pub fn decision(&self, args: &[String], said: Option<&Said>) -> Result<Value, CliError> {
+        let unknown = ". The decision may not be stored: `chaperone decision list --live` shows \
+                       whether it is, look there before you run it again";
+        let mut args = args.to_vec();
+        if said.is_some() {
+            args.insert(2, SAID_FLAG.into());
+        }
+        let input = said.map(|said| json!(said).to_string());
+        let input = input.as_deref().map(str::as_bytes);
+        let mut stored = self
+            .call_fed(&args, None, input, WRITE_TIMEOUT, unknown)
+            // This one parsed the same command, so any usage error is the other's age.
+            .map_err(|e| self.too_old(e, "", "this, and nothing was stored"))?;
+        stored["machine"] = json!(self.machine);
+        Ok(stored)
     }
 
     pub fn question(&self, id: i64) -> Result<Option<Value>, CliError> {

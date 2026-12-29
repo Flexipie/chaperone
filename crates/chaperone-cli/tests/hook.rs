@@ -440,8 +440,34 @@ fn claude_code_asks_the_hook_about_every_bash_command() {
     let on = &hooks["hooks"]["PreToolUse"][0];
     let hook = &on["hooks"][0];
     assert_eq!(on["matcher"], "Bash");
-    assert!(hook["command"].as_str().unwrap().ends_with(" pre-bash"));
+    assert!(hook["command"].as_str().unwrap().contains(" pre-bash "));
     assert_eq!(hook["if"], Value::Null, "an `if` misses `bash -c`");
+}
+
+#[test]
+fn a_lane_that_ended_is_refused_a_merge_and_nothing_else_changes() {
+    for status in ["done", "cancelled"] {
+        let lane = Lane::new();
+        let db = rusqlite::Connection::open(&lane.db).unwrap();
+        let end = "UPDATE lanes SET status = ?1, agent = NULL, session = NULL WHERE id = 1";
+        db.execute(end, [status]).unwrap();
+        let bash = |command: &str| {
+            let input = json!({"tool_input": {"command": command}});
+            lane.hook(Some("1"), "pre-bash", input)
+        };
+        for merge in ["gh pr merge 0", "bash -c 'gh pr merge 0'"] {
+            let out: Value = serde_json::from_str(&bash(merge)).unwrap();
+            let out = &out["hookSpecificOutput"];
+            assert_eq!(out["permissionDecision"], "deny", "{status}: {merge}");
+        }
+        assert_eq!(bash("gh pr view 0"), "", "{status}");
+        let before = lane.events().len();
+        for event in ["session-start", "stop", "stop-failure", "prompt"] {
+            let input = json!({"prompt": "go on", "error": "server_error"});
+            assert_eq!(lane.hook(Some("1"), event, input), "", "{status}: {event}");
+        }
+        assert_eq!(lane.events().len(), before, "{status}");
+    }
 }
 
 #[test]

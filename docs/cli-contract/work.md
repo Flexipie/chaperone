@@ -3,7 +3,7 @@
 `work create`: write, `--dry-run`. `--source` is `linear`, `github`, `note`, `issue` or `manual`, else `invalid_input`; with a bot
 run's key as `--source-id` it is stored as `bot` ([bots.md](../bots.md)).
 
-`work get`: read.
+`work get`: read. `owner_decisions.machines` is the `source_freshness` of the other machines' decisions.
 
 `work list`: read, paged. `--status` takes the statuses of the contract.
 

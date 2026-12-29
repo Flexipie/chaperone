@@ -63,6 +63,17 @@ fn install_writes_the_embedded_plugin_and_registers_it() {
                     .starts_with(env!("CARGO_PKG_VERSION"))
             );
             assert_eq!(got, serde_json::from_slice::<Value>(&want).unwrap());
+        } else if rel == Path::new("hooks/hooks.json") {
+            let want = String::from_utf8(want).unwrap();
+            let got = String::from_utf8(got).unwrap();
+            let sha = got.split("session-start ").nth(1).unwrap();
+            let sha = &sha[..64];
+            assert!(sha.chars().all(|c| c.is_ascii_hexdigit()), "{sha}");
+            assert_eq!(got, want.replace("HOOKS_SHA", sha));
+            assert_eq!(
+                got.matches(sha).count(),
+                want.matches("chaperone-hook.sh").count()
+            );
         } else {
             assert_eq!(got, want, "{rel:?}");
         }

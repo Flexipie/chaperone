@@ -3,7 +3,7 @@
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
 //! --yes`, may block a stop or a prompt, and ends a full-login session's turn
 //! ([`stopped`]) and that of a bot's run that is cancelled or past its token
-//! limit ([`past_limit`]); anything else prints nothing. In a repo's
+//! limit ([`past_limit`]); anything else prints nothing. A lane that ended keeps the denials. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
 use std::ffi::OsStr;
@@ -30,6 +30,7 @@ use crate::checks::{ask_words, daisy_here, lane_pipeline};
 use crate::cli::{ActorArgs, HookEvent};
 use crate::inbox::unbroken;
 use crate::merge::in_agent_session;
+use crate::old_hooks;
 use crate::orchestrate;
 use crate::plans::session_full;
 use crate::tui::ASKS_FOR_WORK;
@@ -57,6 +58,10 @@ pub fn run(event: HookEvent, db: &Path) -> ! {
     let out = answer(event, db, &input, &mut usage);
     if let Some(out) = stopped(event, db, &input, out.as_ref()).or(out) {
         println!("{out}");
+    }
+    // A resume runs minutes after its hook, when the session may have newer hooks.
+    if input.is_object() && !matches!(event, HookEvent::Resume) && !read_only() {
+        old_hooks::keep(db);
     }
     if let Some((work, project)) = usage {
         report_usage(db, work, project);
@@ -190,6 +195,10 @@ pub fn lane_now(ledger: &Ledger, actor: &Actor, spawned: i64) -> Option<WorkItem
     ledger.work_get(work, &ledger.now().ok()?).ok()?.ok()
 }
 
+fn read_only() -> bool {
+    std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1")
+}
+
 /// The lane session's own tokens, recorded every turn without the lane
 /// asking, from its transcript's folder only (a whole ~/.claude scan can
 /// pass the hook's timeout), once the answer is out. A writable open, so
@@ -197,7 +206,7 @@ pub fn lane_now(ledger: &Ledger, actor: &Actor, spawned: i64) -> Option<WorkItem
 /// [`USAGE_DEADLINE`]: each event is its own transaction, so only whole
 /// ones are written, and the next turn adds the rest.
 fn report_usage(db: &Path, work: i64, project: PathBuf) {
-    if std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1") {
+    if read_only() {
         return;
     }
     let db = db.to_path_buf();
@@ -245,7 +254,7 @@ fn answer(
     if lane_pipeline(&item).ok()?.schema < 2 {
         return None;
     }
-    if is_terminal(&item.status) {
+    if is_terminal(&item.status) && !matches!(event, HookEvent::PreBash) {
         return match (event, item.status.as_str()) {
             (HookEvent::Stop, "done") if input["stop_hook_active"] != true => {
                 move_on(&ledger, work)
@@ -887,7 +896,7 @@ fn deny(reason: &str) -> Value {
 /// open, as [`report_usage`]; one it cannot mark stays unread, so it is not
 /// handed over and a later hook does.
 fn unread_answers(db: &Path, actor: &Actor, work: i64) -> Vec<String> {
-    if std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1") {
+    if read_only() {
         return Vec::new();
     }
     let read = Ledger::open(db).and_then(|l| l.answers_read(actor, work, None));
