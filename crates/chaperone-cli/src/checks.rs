@@ -4372,6 +4372,10 @@ fn run_one(
                     ran.why.push('\n');
                 }
                 ran.text += &kept;
+                // Else its last line and what is added next read as one.
+                if !kept.is_empty() && !kept.ends_with('\n') {
+                    ran.text.push('\n');
+                }
                 ran.cut |= end > 0;
                 printed += &String::from_utf8_lossy(stream);
                 printed.push('\n');

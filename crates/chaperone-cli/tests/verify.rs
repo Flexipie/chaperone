@@ -1086,6 +1086,28 @@ fn a_harness_smoke_shows_a_run_case() {
     assert!(why.starts_with("sent back once: other have"), "{why}");
 }
 
+/// A case line counts when the output stored beside it ends without a newline: the claim's
+/// stderr, or the harness smoke's first command.
+#[test]
+fn a_case_beside_output_without_a_newline_is_shown() {
+    let to_owner = |rules: &str, script: Option<&str>| {
+        let lane = claimed_on(clean(), rules);
+        lane.plan("- case gone (run): x\n");
+        lane.commit();
+        if let Some(script) = script {
+            lane.claim(script);
+        }
+        step(&lane.verify(), "cases")["to_owner"].clone()
+    };
+    let claim = "printf working >&2; echo case gone\n";
+    assert_eq!(to_owner("", Some(claim)), json!([]));
+    let rules = "[smoke]\ncommands = [[\"printf\", \"case gone\"], [\"true\"]]\n";
+    assert_eq!(to_owner(rules, None), json!([]));
+    let failed = "printf working >&2; echo 'case gone: FAILED'\n";
+    let missing = json!(["gone (run): no case line in the smoke"]);
+    assert_eq!(to_owner("", Some(failed)), missing);
+}
+
 /// A would-meet item goes to the owner with no send-back: no smoke could clear it.
 #[test]
 fn a_would_meet_item_goes_straight_to_the_owner() {
