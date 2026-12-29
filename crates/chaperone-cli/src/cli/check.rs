@@ -61,7 +61,10 @@ pub enum CheckCmd {
         kind: RunKind,
         #[arg(long)]
         work: i64,
-        /// The plan file, for plan only: regular UTF-8 text of at most 64 KiB
+        /// The plan file, for plan only: regular UTF-8 text of at most 64 KiB. Each state or input the
+        /// change must survive is a line `case <id> (test)`, `case <id> (run)`, which the smoke shows
+        /// by printing a line that is just `case <id>`, or `case <id> (hand: <why neither can>)`; its
+        /// size is a line `Estimated added code lines: <n>`
         #[arg(long)]
         file: Option<PathBuf>,
         /// For fits only: run a pair that failed again, as after a full disk or a missing tool

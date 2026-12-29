@@ -172,6 +172,11 @@ pub enum WorkCmd {
     /// done or cancelled one stops what still runs in the lane's worktree. A ready one asks the
     /// profile's `[pr] reviewers` not asked yet; the same again retries when that failed. A ready
     /// or done one whose tests `verify` left to CI is refused until the PR's CI is green on its commit
+    ///
+    /// Each replaces the last: give `summary`, `status`, `next_action` and the whole `brief`. A ready
+    /// one by hand has `status` `review`, `ready` true, `commit` (the full sha `verify` last ran on),
+    /// `pull_request` (owner/repo#N), `changed_files` and `next_action` `needs you: review and merge
+    /// <owner/repo#N>`; the summary and brief `work words` stored are used when it has none
     Handoff {
         id: i64,
         /// Path to the handoff JSON, or - for stdin; omit to read stdin

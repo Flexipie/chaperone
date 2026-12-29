@@ -1,13 +1,28 @@
 Record a structured handoff (JSON: summary, status, changed_files, verification, smoke, blockers, open_questions, next_action, commit, pull_request, brief). Its status moves the item; a terminal status clears the holder. A ready or done handoff runs the handoff gate; a done or cancelled one stops what still runs in the lane's worktree. A ready one asks the profile's `[pr] reviewers` not asked yet; the same again retries when that failed. A ready or done one whose tests `verify` left to CI is refused until the PR's CI is green on its commit
 
+Each replaces the last: give `summary`, `status`, `next_action` and the whole `brief`. A ready one by hand has `status` `review`, `ready` true, `commit` (the full sha `verify` last ran on), `pull_request` (owner/repo#N), `changed_files` and `next_action` `needs you: review and merge <owner/repo#N>`; the summary and brief `work words` stored are used when it has none
+
 Usage: chaperone work handoff [OPTIONS] <ID> [FILE]
 
 Arguments:
-  <ID>    
-  [FILE]  Path to the handoff JSON, or - for stdin; omit to read stdin
+  <ID>
+          
+
+  [FILE]
+          Path to the handoff JSON, or - for stdin; omit to read stdin
 
 Options:
-      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --stdin            Read the JSON from stdin (the default when no file is given)
-      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-  -h, --help             Print help
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --stdin
+          Read the JSON from stdin (the default when no file is given)
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+  -h, --help
+          Print help (see a summary with '-h')

@@ -26,10 +26,15 @@ use crate::explain;
 use crate::holds;
 use crate::lane_settings;
 use crate::lanes;
+use crate::merge::in_agent_session;
 use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
 use crate::tail;
 use crate::update;
+
+const CLAIMED: &str = "a session that was open before this claim still has all its tools: when that \
+    is the lane's own, end the turn and ask its owner to start `claude` again in this worktree with \
+    the same line, plus session_flags and session_env where given";
 
 /// How long `work merged` waits for `gh pr view`.
 const FORGE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -113,12 +118,17 @@ pub fn run(ledger: &Ledger, db: &Path, cmd: WorkCmd, meta: &mut Meta) -> Result<
                 account,
             };
             let dry_run = dry(dry_run);
-            let item = ledger.work_claim(&actor.resolve(), id, &input, None, dry_run)??;
+            let actor = actor.resolve();
+            let new = item.session.is_none() || item.session != actor.session;
+            let item = ledger.work_claim(&actor, id, &input, None, dry_run)??;
             let worktree = item.worktree_path.as_deref().map(Path::new);
             let settings = worktree
                 .filter(|wt| !dry_run && wt.is_absolute() && wt.is_dir())
                 .map(|wt| lane_settings::write(db, wt, item.repo_slug.as_deref()));
             let mut out = value(item)?;
+            if new && matches!(settings, Some(Ok(_))) && !in_agent_session() {
+                out["next"] = json!(CLAIMED);
+            }
             match settings {
                 Some(Err(why)) => out["settings_warning"] = json!(why),
                 Some(Ok(Some(session))) => {

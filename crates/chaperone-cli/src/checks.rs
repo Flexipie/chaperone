@@ -54,6 +54,7 @@ use crate::cli::{
 use crate::entry::glob;
 use crate::fits::default_base;
 use crate::high_risk;
+use crate::hook::starts_review;
 use crate::machines::ran_on;
 use crate::merge::risk;
 use crate::orchestrate::wake_for_lane;
@@ -63,7 +64,7 @@ use crate::said;
 use crate::slot;
 use crate::tail;
 use crate::timer;
-use crate::work::{items, observed_head, one};
+use crate::work::{items, observed_head, one, value};
 use crate::worktree::{
     Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
     pr_rules, review_notes,
@@ -368,7 +369,7 @@ pub fn verify(
 ) -> Result<Outcome, CliError> {
     if let Some(why) = tail.as_ref().and_then(|_| timer::missing()) {
         return Err(refuse(format!(
-            "--hand-off is `queue run`'s to finish: {why}"
+            "--hand-off is `queue run`'s to finish: {why}. Without it: verify, then {BY_HAND}"
         )));
     }
     let since = ledger.newest_event()?;
@@ -560,7 +561,8 @@ pub fn verify(
                 };
                 let why = format!(
                     "the verdict is not yes; the lane's reviews are spent: open the PR and hand \
-                     off ready, which lists what is still open{next}{unjudged}"
+                     off ready, which lists what is still open (the words' `merge_case` says why it \
+                     may stay): {BY_HAND}{next}{unjudged}"
                 );
                 spent_no = Some(json!({"check": check, "why": why}));
                 String::new()
@@ -691,6 +693,8 @@ const NITS: &str = "fix each of the `nits`, or keep it where it is wrong, and la
                     finding label <event> <key> --outcome fixed --commit <sha> --reason <what>`, \
                     or `--outcome wrong|intentional --reason <why it is wrong>`";
 const KEPT: &str = "Tidy-kept";
+const BY_HAND: &str = "`chaperone pr open`, `gh pr checks <n> --watch` in the background, and once \
+                       that is green a ready `chaperone work handoff` (its --help has the form)";
 const RULE_FILES: [&str; 8] = [
     ":(glob)**/AGENTS.md",
     ":(glob)**/CLAUDE.md",
@@ -1454,10 +1458,18 @@ pub fn pr_open(
     ledger.work_update(actor, work, &input, None, None, false)??;
     let created = item.pr_ref.is_none() && listed.is_none();
     let rounds = pr_rounds(ledger, &item, work)?;
-    one(
-        json!({"work_id": work, "pr": pr, "head": head, "created": created, "steps": steps,
-               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?}),
-    )
+    let mut out = json!({"work_id": work, "pr": pr, "head": head, "created": created, "steps": steps,
+        "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?});
+    if starts_review(&item) {
+        out["outside_review"] = json!(format!(
+            "in the background, unless the push only fixes this review's findings: `daisy-cli \
+             reviews wait --pr {pr} --timeout-secs 1200`, then `chaperone reviews record --work \
+             {work} --job <job_id>`, or `--none \"<why>\"` when it failed or gave none in time. \
+             Ready needs an outcome for each finding: `chaperone finding list --work {work}`, \
+             `chaperone finding label`"
+        ));
+    }
+    Ok(Outcome::One(out))
 }
 
 pub(crate) fn rewrite_body(
@@ -3521,10 +3533,22 @@ fn run_plan(
     no_code(&files, &globs, &not_code, &head)?;
     let user = user_profile()?;
     let user = user.as_ref().map(|(at, text)| (at.as_path(), &**text));
-    case_catalogue(Path::new("git"), &wt, user, Instant::now() + RUN_TIMEOUT)?;
+    let catalogue = case_catalogue(Path::new("git"), &wt, user, Instant::now() + RUN_TIMEOUT)?;
     let kept = Kept::of(&plan_text(file)?);
     let (hash, store) = (&pipeline.hash, Evidence::beside(db));
-    one(plan::keep(ledger, actor, input, hash, &kept, &store)??)
+    let mut out = value(plan::keep(ledger, actor, input, hash, &kept, &store)??)?;
+    let cases = out["payload"]["cases"].as_array().map_or(0, Vec::len);
+    let sized = !out["payload"]["estimate"].is_null();
+    if cases == 0 || !sized || !catalogue.is_empty() {
+        let size = if sized { "a" } else { "no" };
+        out["next"] = json!(format!(
+            "read {cases} case line(s) and {size} size line (`check run --help` has their form): where \
+             one is missing, or a state in `catalogue` applies and has no case, add it and store the \
+             plan again before any code"
+        ));
+        out["catalogue"] = json!(catalogue);
+    }
+    Ok(Outcome::One(out))
 }
 
 /// The plan is stored before any code.

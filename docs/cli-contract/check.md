@@ -5,6 +5,8 @@
 
 `check run`: write.
 
+`check run plan` has `next` and `catalogue`, the states the profile's `[cases]` names, when a case may be missing.
+
 `check waive`: write. `size` with no `--lines`: only a session that has held the lane. The others without the owner's yes: never
 such a session; an orchestrator up to the repo's tier, and at any tier for `recheck`, once per lane, and for the `size` of a lane
 that gave its own reason; while full send is on, any `size` and each further `recheck`, for the session that holds the repo's orchestrator lease. Once the owner
@@ -17,6 +19,6 @@ tier.
 
 `check prune`: read, removes directories. Hidden.
 
-`verify`: write; with `--hand-off` pushes and calls gh.
+`verify`: write; with `--hand-off` pushes and calls gh. `hand_off` has `pr open`'s `outside_review`.
 
 `evidence show`: read, no ledger.
