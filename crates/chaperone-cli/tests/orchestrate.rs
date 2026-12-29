@@ -1305,6 +1305,8 @@ fn its_session_merges_only_through_chaperone() {
         s.hook("orchestrator", "pre-bash", &input)
     };
     assert!(bash("cd x && gh pr merge 1").contains("deny"));
+    assert!(bash("bash -c 'gh pr merge 1'").contains("deny"));
+    assert_eq!(bash("git commit -m 'x\ngh pr merge 1'"), "");
     assert_eq!(bash("gh pr view 1"), "");
 }
 

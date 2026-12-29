@@ -75,7 +75,7 @@ fn before_merge(story: LaneStory, text: bool) -> Result<Outcome, CliError> {
     Ok(output::write_text(&out))
 }
 
-pub fn symbol(mark: Mark) -> &'static str {
+fn symbol(mark: Mark) -> &'static str {
     match mark {
         Mark::Ok => "✓",
         Mark::Bad => "!",

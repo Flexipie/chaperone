@@ -289,17 +289,18 @@ fn answer(
         }
         HookEvent::PreBash => {
             let command = input["tool_input"]["command"].as_str()?;
-            let parts = commands(command);
-            let starts = |seq: &[&str]| parts.iter().any(|p| p.starts_with(seq));
+            let run = without_texts(command);
+            let parts = commands(&run);
+            let starts = |seq: &[&str]| commands(command).iter().any(|p| p.starts_with(seq));
             let ready = ["chaperone", "work", "ready"];
             let said = |arg: &&str| {
                 let flag = arg.split('=').next();
                 matches!(flag, Some("--said" | "--asked"))
             };
-            let reason = if starts(&["gh", "pr", "merge"]) {
+            let reason = if merges(&run) {
                 format!(
                     "The owner merges. Once they said yes in this chat: `chaperone merge --work \
-                     {work} --said \"<their words>\"`."
+                     {work} --said \"<their words>\"`. {ONLY_TEXT}"
                 )
             } else if parts
                 .iter()
@@ -308,7 +309,7 @@ fn answer(
                 format!(
                     "`work ready --yes` is the owner's override. Run `chaperone verify --work \
                      {work}` and hand off ready, or once they said yes in this chat add `--said \
-                     \"<their words>\"`."
+                     \"<their words>\"`. {ONLY_TEXT}"
                 )
             } else if starts(&["chaperone", "verify"]) {
                 let ask = ask_words(&ledger, work).ok()?.unwrap_or_default();
@@ -538,12 +539,11 @@ fn orchestrator(event: HookEvent, db: &Path, input: &Value, repo: &str) -> Optio
     match event {
         HookEvent::PreBash => {
             let command = input["tool_input"]["command"].as_str()?;
-            let reason =
-                "Merge with `chaperone merge --work <id>`: it keeps to the repo's risk rules.";
-            commands(command)
-                .iter()
-                .any(|p| p.starts_with(&["gh", "pr", "merge"]))
-                .then(|| deny(reason))
+            let reason = format!(
+                "Merge with `chaperone merge --work <id>`: it keeps to the repo's risk rules. \
+                 {ONLY_TEXT}"
+            );
+            merges(&without_texts(command)).then(|| deny(&reason))
         }
         // Claude Code runs the second, not the first, after an API error.
         HookEvent::Stop | HookEvent::StopFailure => {
@@ -609,6 +609,216 @@ fn commands(command: &str) -> Vec<Vec<&str>> {
                 .collect()
         })
         .collect()
+}
+
+const ONLY_TEXT: &str = "If this is only a text, write it to a file with the Write tool and pass \
+    that file.";
+
+/// Whether a command merges a PR in a plain form. It stops a mistake, not a disguise.
+fn merges(command: &str) -> bool {
+    let merge = |text: &str| {
+        let mut parts = commands(text).into_iter();
+        parts.any(|p| p.starts_with(&["gh", "pr", "merge"]))
+    };
+    let fill = |mut text: String, (name, value): &(&str, &str)| {
+        for used in [
+            format!("\"${{{name}}}\""),
+            format!("\"${name}\""),
+            format!("${{{name}}}"),
+            format!("${name}"),
+        ] {
+            text = text.replace(&used, value);
+        }
+        text
+    };
+    let short = Some(command).filter(|c| c.len() <= LONG);
+    let sets: Vec<_> = short.into_iter().flat_map(plain_sets).collect();
+    let first = sets.iter().fold(command.to_owned(), fill);
+    let last = sets.iter().rev().fold(command.to_owned(), fill);
+    [command, &first, &last]
+        .iter()
+        .any(|c| merge(c) || scripts(c).any(merge))
+        || commands(command).iter().any(|p| api_merges(p, command))
+}
+
+/// The variables a command sets to a plain word.
+fn plain_sets(command: &str) -> impl Iterator<Item = (&str, &str)> {
+    let parts = command.split(['&', '|', ';', '\n', '(', ')', '`']);
+    let sets = parts.flat_map(|p| {
+        let words = p.split_whitespace().skip_while(|w| *w == "export");
+        words.map_while(|w| w.split_once('='))
+    });
+    sets.map(|(name, value)| (name, value.trim_matches(['\'', '"'])))
+        .filter(|(name, value)| !name.is_empty() && !value.is_empty())
+        .filter(|(_, value)| value.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// What a shell gets in quotes after its `-c`.
+fn scripts(command: &str) -> impl Iterator<Item = &str> {
+    let quotes = command.match_indices(['\'', '"']);
+    quotes.filter_map(|(at, quote)| {
+        let mut words = command[..at].split_whitespace().rev();
+        let flag = words.next()?;
+        let mut part = words.take_while(|w| !w.ends_with([';', '&', '|']));
+        let runs =
+            flag.starts_with('-') && flag.ends_with('c') && part.any(|w| SHELLS.contains(&w));
+        runs.then(|| command[at + 1..].split(quote).next())?
+    })
+}
+
+/// `gh api` with a PUT to a pull's merge path, or with a merge mutation.
+fn api_merges(part: &[&str], command: &str) -> bool {
+    let put = || part.iter().any(|w| w.to_lowercase().ends_with("put"));
+    let path = |w: &&str| {
+        let w = w.trim_matches(['\'', '"']);
+        w.contains("pulls/") && w.ends_with("/merge")
+    };
+    let mutations = [
+        "mergePullRequest",
+        "enablePullRequestAutoMerge",
+        "enqueuePullRequest",
+    ];
+    part.starts_with(&["gh", "api"])
+        && (put() && part.iter().any(path)
+            || part.contains(&"graphql") && mutations.iter().any(|m| command.contains(m)))
+}
+
+/// Past it only the plain rule reads a command: the hook has to answer in time.
+const LONG: usize = 10_000;
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
+
+/// The command less what is plainly text: a here-document with a quoted end word for cat, python3
+/// or git commit, and a quoted message or body of git commit, gh pr and gh issue. All of it stays
+/// when something in the command could run such a text.
+fn without_texts(command: &str) -> String {
+    if command.len() > LONG {
+        return command.to_owned();
+    }
+    let (rest, texts) = without_documents(command);
+    let rest = without_messages(&rest);
+    let starts_program = |text: &String| {
+        let calls = ["system(", "popen(", "Popen(", "exec("];
+        calls.iter().any(|c| text.contains(c))
+            // Only imported, it starts nothing.
+            || text.lines().any(|l| l.contains("subprocess") && l.trim() != "import subprocess")
+    };
+    let runs = [
+        "eval", "source", "xargs", "ssh", "chmod", "--smoke", "--run",
+    ];
+    let mut words = rest
+        .split([
+            ' ', '=', '\t', '\n', ';', '&', '|', '(', ')', '`', '\'', '"', '<',
+        ])
+        .peekable();
+    let runs_text = std::iter::from_fn(|| words.next().map(|w| (w, words.peek().copied()))).any(
+        |(word, next)| {
+            let name = word.rsplit('/').next().unwrap_or(word);
+            // A script the command names nowhere else is not one of its texts.
+            let other = |script: &str| {
+                let script = script.rsplit('/').next().unwrap_or(script);
+                script.contains('.')
+                    && !script.contains('$')
+                    && command.matches(script).count() == 1
+            };
+            runs.contains(&word)
+                || SHELLS.contains(&name) && !next.is_some_and(other)
+                || word.starts_with("./") && !other(word)
+        },
+    );
+    let sources = commands(&rest).iter().any(|p| p.starts_with(&["."]));
+    if runs_text || sources || texts.iter().any(starts_program) {
+        return command.to_owned();
+    }
+    rest
+}
+
+fn without_documents(command: &str) -> (String, Vec<String>) {
+    let (mut rest, mut texts) = (String::new(), vec![]);
+    let mut lines = command.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        rest.push_str(line);
+        let Some(end) = text_document(line, &rest) else {
+            continue;
+        };
+        let mut after = lines.clone();
+        let text: String = after
+            .by_ref()
+            .take_while(|l| l.trim_end_matches('\n') != end)
+            .collect();
+        if lines.clone().any(|l| l.trim_end_matches('\n') == end) {
+            texts.push(text);
+            lines = after;
+        }
+    }
+    (rest, texts)
+}
+
+/// The end word of the here-document this line opens, when what gets it takes it as text.
+fn text_document<'a>(line: &'a str, before: &str) -> Option<&'a str> {
+    let (opener, tail) = line.split_once("<<")?;
+    let quote = tail.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let (end, tail) = tail[1..].split_once(quote)?;
+    let mut separated = before[..before.len() - line.len() + opener.len()]
+        .rsplit(['&', '|', ';', '\n', '(', ')', '`']);
+    let words: Vec<_> = separated.next()?.split_whitespace().collect();
+    let text_kind = |file: &str| {
+        let kind = file.trim_matches(['\'', '"']).rsplit('.').next();
+        matches!(kind, Some("md" | "json" | "py" | "txt" | "rs" | "toml"))
+    };
+    let gets_text = match words[..] {
+        ["cat"] => !opener.contains('(') || separated.next().is_some_and(takes_message),
+        ["cat", .., file] => text_kind(file),
+        ["python3", ..] | ["git", "commit", ..] => true,
+        _ => false,
+    };
+    let mut files = tail.split('>').skip(1).filter(|f| !f.is_empty());
+    let plain_tail = !tail.contains(['|', '<', ')', '`'])
+        && files.all(|f| f.split_whitespace().next().is_some_and(text_kind));
+    (gets_text && plain_tail).then_some(end)
+}
+
+fn takes_message(command: &str) -> bool {
+    let words: Vec<_> = command.split_whitespace().take(2).collect();
+    matches!(words[..], ["git", "commit"] | ["gh", "pr" | "issue"])
+}
+
+fn without_messages(command: &str) -> String {
+    let (mut rest, mut left) = (String::new(), command);
+    while let Some(at) = left.find(['\'', '"', '\\']) {
+        let (before, quoted) = left.split_at(at);
+        rest.push_str(before);
+        let quote = &quoted[..1];
+        let mut escaped = false;
+        let close = quoted[1..].find(|c: char| {
+            let closes = quote.starts_with(c) && !escaped;
+            escaped = quote == "\"" && c == '\\' && !escaped;
+            closes
+        });
+        let len = match close {
+            _ if quote == "\\" => 1 + quoted[1..].chars().next().map_or(0, char::len_utf8),
+            Some(close) => close + 2,
+            None => quoted.len(),
+        };
+        let part = rest
+            .rsplit(['&', '|', ';', '\n', '(', ')', '`'])
+            .next()
+            .unwrap_or_default();
+        let flag = part
+            .trim_end_matches([' ', '='])
+            .split_whitespace()
+            .last()
+            .unwrap_or_default();
+        let message = matches!(flag, "--message" | "--body" | "--title")
+            || flag.starts_with('-') && !flag.starts_with("--") && flag.ends_with(['m', 'b', 't']);
+        let runs = quote == "\"" && {
+            let text = quoted[..len].replace("\\`", "").replace("\\$", "");
+            text.contains('`') || text.contains("$(")
+        };
+        let is_text = close.is_some() && quote != "\\" && takes_message(part) && message && !runs;
+        rest.push_str(if is_text { "''" } else { &quoted[..len] });
+        left = &quoted[len..];
+    }
+    rest + left
 }
 
 fn deny(reason: &str) -> Value {
