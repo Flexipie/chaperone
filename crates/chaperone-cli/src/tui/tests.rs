@@ -3504,6 +3504,30 @@ fn the_bots_fit_80_columns_and_a_tiny_screen_and_one_that_never_ran() {
 }
 
 #[test]
+fn a_run_whose_limit_cannot_be_read_says_so_and_is_not_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let ledger = Ledger::open_and_migrate(&db).unwrap();
+    let who = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let gone = dir.path().join("gone");
+    let level = chaperone_core::queue::Level::Auto;
+    let set = ledger.level_set(&who, "o/r", level, gone.to_str().unwrap(), None, false);
+    set.unwrap().unwrap();
+    let run = Job::Bot {
+        machine: None,
+        act: "run",
+        id: "checks".into(),
+        repo: "o/r".into(),
+    };
+    let why = run.run(&db, &owner(), false).unwrap_err();
+    assert!(why.contains("no run was queued"), "{why}");
+    assert!(ledger.bot_runs().unwrap().is_empty());
+}
+
+#[test]
 fn a_bot_shows_its_next_run_and_what_it_used_of_its_limit() {
     let shown = |of: &dyn Fn(&mut Value)| {
         let mut row = bot("laptop", "checks", true);

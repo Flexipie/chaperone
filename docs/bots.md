@@ -49,13 +49,14 @@ at `auto`, every time: one the repo switched on is on there too, one from your `
 
 It counts the new tokens of the run's lane: fresh input, cache writes and output, with its subagents and Chaperone's own reviews, as `new_tokens`
 in `lanes`. The limit is stored with the run when it is queued, so an edit counts from the next one. `bots run` takes the same limit where the
-bot is on, and has none elsewhere.
+bot is on, has none where it is off, and queues nothing where the setting cannot be read.
 
 A lane's tokens are counted after each round of its tool calls and at the end of its turn, so the last round, with the subagents and reviews in it, can
 pass the limit. The run is then stopped: its lane is
 cancelled with the reason, what it left running ends, and its result is `stopped past its token limit`. The bot starts again at its next time. You can
 still ask its session what it did. A run you cancel yourself ends the same way, after its next tool calls. A
-PR the run had opened stays open and holds the next run until you merge or close it. A run that is ready is not stopped: it only waits for its merge.
+PR the run had opened stays open and holds the next run until you merge or close it. A run that is ready is not stopped, as it only
+waits for its merge, nor one whose `verify` passed and that waits for its CI: when that fails and it works again, the limit counts again.
 The count is the Claude Code hook's, so a lane in another CLI is not stopped.
 
 ## A run

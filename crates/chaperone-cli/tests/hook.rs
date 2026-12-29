@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use chaperone_core::ledger::Ledger;
+use chaperone_core::ledger::{Actor, Ledger};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -1203,6 +1203,19 @@ fn past_its_limit(event: &str) {
     assert_eq!(status(), "review");
     db.execute("UPDATE lanes SET status = 'active' WHERE id = 2", [])
         .unwrap();
+    let session = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    let ci = |head: Option<&str>, why: Option<&str>| {
+        let ledger = Ledger::open(&lane.db).unwrap();
+        let wait = ledger.wait_for_ci(&session, 2, head, None, why);
+        wait.unwrap().unwrap();
+    };
+    ci(Some("abc1234"), None);
+    assert_eq!(turn(2), "", "its verify passed, and it waits for its CI");
+    assert_eq!(status(), "active");
+    ci(None, Some("CI is red"));
     let of_subagent = json!({"transcript_path": project.join("s1.jsonl"), "agent_id": "a1"});
     let out = lane.hook(Some("2"), "tool-batch", of_subagent);
     assert!(out.contains("20 new tokens of 10"), "{out}");

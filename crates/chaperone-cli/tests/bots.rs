@@ -58,6 +58,7 @@ impl Setup {
         let real = format!("exec '{BIN}' --db '{d}/server/ledger.db' \"$@\"");
         s.script("server/chaperone", &real);
         s.ok(&["queue", "limit", "9"]);
+        common::git(s.dir.path(), &["init", "-q"]);
         let auto = s
             .ledger()
             .level_set(&who("owner"), "o/r", Level::Auto, &d, None, false);
@@ -505,6 +506,27 @@ fn a_setting_that_cannot_be_read_is_said_and_starts_nothing() {
     assert!(
         queued == 0 && unread["o/r"].is_string(),
         "not fetched: {unread}"
+    );
+}
+
+#[test]
+fn a_run_by_hand_is_refused_where_its_limit_cannot_be_read() {
+    let s = Setup::new();
+    s.profile("[bots.checks]\nevery_days = 7\n");
+    let why = s.refused(&["bots", "run", "checks", "--repo", "o/r"]);
+    assert!(
+        why.contains("token_limit") && why.contains("no run was queued"),
+        "{why}"
+    );
+    assert_eq!(s.row()["runs"], json!([]));
+
+    let s = Setup::new();
+    s.profile("");
+    let run = s.ok(&["bots", "run", "checks", "--repo", "o/r"]);
+    assert_eq!(run["token_limit"], Value::Null, "it is off, so it has none");
+    assert!(
+        run["key"].is_string() && run.get("unread").is_none(),
+        "{run}"
     );
 }
 

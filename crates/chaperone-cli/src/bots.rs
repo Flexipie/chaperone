@@ -13,6 +13,7 @@ use chaperone_core::work::{pr_ref_ok, repo_slug_ok};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::checks::refuse;
 use crate::cli::{BotArgs, BotsCmd};
 use crate::issues::profile;
 use crate::lanes::{SHARED_SECS, in_repo, pulls};
@@ -112,13 +113,15 @@ pub fn run(
             let mut repos = ledger.bot_repos()?.into_iter();
             let on = repos.find(|(r, _)| r.eq_ignore_ascii_case(&repo));
             let on = on.map(|(repo, path)| settings(machines, &repo, &path));
-            let (on, unread) = match on.transpose() {
-                Ok(on) => (on.unwrap_or_default(), None),
-                Err(why) => (Settings::new(), Some(why)),
-            };
+            let on = on.transpose().map_err(|why| {
+                refuse(format!(
+                    "no run was queued: its token limit could not be read: {why}"
+                ))
+            })?;
+            let on = on.unwrap_or_default();
             let limit = on.get(bot.id).map(|s| s.token_limit.get().into());
             let queued = json!(ledger.queue_bot(&actor, bot, &repo, limit)??);
-            (done["token_limit"], done["unread"]) = (json!(limit), json!(unread));
+            done["token_limit"] = json!(limit);
             let level = ledger.levels()?.remove(&repo.to_lowercase());
             done["key"] = queued["payload"]["key"].clone();
             done["will_not_start"] = json!(level.unwrap_or(Level::Off).holds(&repo, None));

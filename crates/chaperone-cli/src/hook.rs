@@ -537,10 +537,12 @@ fn record_prompt(ledger: &Ledger, actor: &Actor, work: i64, prompt: &str) {
     let _ = ledger.attention_record(actor, &record);
 }
 
-/// Ends a bot's run that is past its token limit (#842). A ready one only waits for its merge.
+/// Ends a bot's run that is past its token limit (#842). A ready one only waits for its merge, and one
+/// whose verify passed for its CI, until that fails.
 fn past_limit(db: &Path, ledger: &Ledger, actor: &Actor, item: &WorkItem) -> Option<Value> {
     let (used, limit) = ledger.bot_past(item).ok()??;
-    if item.status == "review" {
+    let waits = ledger.ci_wait(item).ok()?;
+    if item.status == "review" || waits.is_some_and(|w| w.untold.is_none()) {
         return None;
     }
     let why = format!("past its token limit: it used {used} new tokens of {limit}");
