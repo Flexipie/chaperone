@@ -256,9 +256,9 @@ pub fn merge(
 /// it, a neutral or skipped one passes), each named, or no check at all. A run
 /// that never started its jobs, or has jobs still to start, shows only as a
 /// run. A cancelled run that a newer run of its workflow replaced does not
-/// count, nor do its checks, unless the newer one was skipped. An answer
-/// without the checks of `head`, or without all its runs, is an error. A job
-/// that never got a machine, alone, is a wait (#725).
+/// count, nor do its checks, unless the newer one or a job of it was skipped.
+/// An answer without the checks of `head`, or without all its runs, is an
+/// error. A job that never got a machine, alone, is a wait (#725).
 fn ci_refusal(
     cli: &impl Fn(&[&str]) -> Result<String, String>,
     repo: &str,
@@ -288,22 +288,25 @@ fn ci_refusal(
             ));
         }
     };
+    let is_of = |c: &Value, run: &Value| {
+        let url = c["detailsUrl"].as_str().unwrap_or_default();
+        let ids = url.split_once("/actions/runs/").map(|(_, ids)| ids);
+        let id = ids.and_then(|ids| ids.split('/').next()?.parse::<u64>().ok());
+        id.is_some_and(|id| run["id"] == id)
+    };
     let replaced = |run: &Value| {
+        let skipped = |c: &Value| c["conclusion"] == "SKIPPED";
         let newer = |r: &Value| {
             r["workflow_id"].is_u64()
                 && r["workflow_id"] == run["workflow_id"]
                 && r["id"].as_u64() > run["id"].as_u64()
                 && r["conclusion"] != "skipped"
+                && !checks.iter().any(|c| skipped(c) && is_of(c, r))
         };
         run["conclusion"] == "cancelled" && runs.iter().any(newer)
     };
     let (old, runs): (Vec<_>, Vec<_>) = runs.iter().cloned().partition(replaced);
-    let of_old = |c: &Value| {
-        let url = c["detailsUrl"].as_str().unwrap_or_default();
-        let ids = url.split_once("/actions/runs/").map(|(_, ids)| ids);
-        let id = ids.and_then(|ids| ids.split('/').next()?.parse::<u64>().ok());
-        id.is_some_and(|id| old.iter().any(|run| run["id"] == id))
-    };
+    let of_old = |c: &Value| old.iter().any(|run| is_of(c, run));
     let checks: Vec<_> = checks.iter().filter(|c| !of_old(c)).cloned().collect();
     // A run has a name, a status and a conclusion, as a check run does; a
     // commit status a context and a state.

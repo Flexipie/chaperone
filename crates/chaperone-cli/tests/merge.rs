@@ -1593,6 +1593,12 @@ fn an_orchestrator_merges_past_a_cancelled_run_only_when_a_newer_one_replaced_it
         lane.refused("orchestrator", &MERGE, why);
     }
     let runs = [new, old];
+    let mut skipped = job(2, "SKIPPED");
+    skipped["name"] = json!("test");
+    github(&runs, &[job(2, "SUCCESS"), skipped]);
+    lane.refused("orchestrator", &MERGE, old_named);
+    let log = std::fs::read_to_string(lane.dir.path().join("gh.log")).unwrap();
+    assert!(log.contains("workflow_id"), "{log}");
     github(&runs, &[job(1, "CANCELLED")]);
     lane.refused("orchestrator", &MERGE, "o/r#1 has no checks on its head");
     github(&runs, &[job(1, "CANCELLED"), job(2, "SUCCESS")]);
