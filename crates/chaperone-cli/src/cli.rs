@@ -649,7 +649,8 @@ pub enum Cmd {
     ///
     /// What would stop the first lane of each repo that is switched on: its
     /// checkout, Claude Code's trust in it, the gh and claude logins, and the
-    /// tools its base profile's `[tests]` and `[smoke]` start.
+    /// tools its base profile's `[tests]` and `[smoke]` start. Also each open
+    /// session whose hooks are older than the installed plugin's.
     /// Any finding is a `drift` error (exit 1) listing each. Read-only
     Doctor,
     /// Create the ledger, or migrate it to this binary's version

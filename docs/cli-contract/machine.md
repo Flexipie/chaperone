@@ -2,9 +2,10 @@
 
 `migrate`: write, no event. No actor.
 
-`doctor`: read.
+`doctor`: read, calls herdr.
 
 `install`: no ledger, writes the marketplace dir, calls claude.
+A session open while it changes `hooks.json` keeps the old hooks: `inbox` and `doctor` name it until it is resumed.
 
 `uninstall`: no ledger, removes the marketplace dir, calls claude.
 
@@ -25,7 +26,7 @@
 
 `hook`: read; `stop-failure`, `resume` and `prompt` write, as do `session-start` and `stop` that hand over an answer, and any that
 stops a session for its account. No actor. Hidden. The plugin sends `pre-bash` every Bash command. It denies a merge by gh in plain
-form, to stop a mistake: every other way to build one is open.
+form, to stop a mistake: every other way to build one is open. A lane that is done or cancelled keeps `pre-bash`.
 
 `suite wanted`: read; what `queue run` on another machine asks before it offers, `{items: [{work_id, repo, head, suite, needs}]}`.
 Hidden.
