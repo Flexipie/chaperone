@@ -1245,12 +1245,20 @@ fn a_bots_run_whose_tokens_cannot_be_counted_is_stopped_at_the_end_of_its_turn()
         input
     };
     let none = |lane: &Lane| json!({"transcript_path": lane.dir.path().join("projects/p/s.jsonl")});
+    let no_numbers = |lane: &Lane| {
+        let input = past(lane);
+        let transcript = input["transcript_path"].as_str().unwrap();
+        let text = std::fs::read_to_string(transcript).unwrap();
+        std::fs::write(transcript, text.replace("_tokens", "_of_a_newer_cli")).unwrap();
+        input
+    };
     let cases = [
         (
             &broken as &dyn Fn(&Lane) -> Value,
             "usage needs an absolute folder",
         ),
         (&none, "no transcript of its worktree has any"),
+        (&no_numbers, "no transcript of its worktree has any"),
     ];
     for (input, why) in cases {
         let lane = run_of_a_bot();

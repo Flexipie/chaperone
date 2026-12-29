@@ -186,12 +186,16 @@ impl Ledger {
             return Ok(None);
         };
         let used = self.usage_open()?.remove(&item.id);
-        let own = "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1
-             AND kind = 'usage.reported' AND payload_json->>'source' != 'harness')";
+        let own = format!(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1
+             AND kind = 'usage.reported' AND payload_json->>'source' != 'harness'
+             AND coalesce({FRESH}, 0) + coalesce(payload_json->>'cache_write', 0)
+               + coalesce(payload_json->>'output', 0) > 0)"
+        );
         Ok(Some(BotUse {
             tokens: used.and_then(|u| u.tokens[0]).unwrap_or(0),
             limit,
-            own: self.conn().query_row(own, [item.id], |r| r.get(0))?,
+            own: self.conn().query_row(&own, [item.id], |r| r.get(0))?,
         }))
     }
 
