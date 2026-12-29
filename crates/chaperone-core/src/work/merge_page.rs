@@ -346,8 +346,8 @@ fn explained(checks: &Checks, work: i64, head: &str) -> Vec<Point> {
 pub(crate) struct Judged {
     pub checked: String,
     pub advice: Option<String>,
-    /// Without it `merge` refuses.
-    pub yes: bool,
+    /// Why `merge` refuses this commit, as far as the ledger knows.
+    pub refused: Option<String>,
 }
 
 pub(crate) fn judged(
@@ -379,10 +379,14 @@ pub(crate) fn judged(
         };
         format!("{merge}: {}", why::short(why.into()))
     });
+    let refused = match yes {
+        true => unread_reviews(ledger, item.id, handed)?.map(why::short),
+        false => Some("the review gave no yes on this commit".into()),
+    };
     Ok(Judged {
         checked: rows.join("; "),
         advice,
-        yes,
+        refused,
     })
 }
 

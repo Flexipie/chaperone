@@ -41,7 +41,7 @@ Options:
           The answer you recommend, and why
 
       --checked <CHECKED>
-          What you checked before you asked, and what it showed. A question to the owner needs it
+          What you checked before you asked, and what it showed. A question to the owner, or with a command, needs it
 
       --option <OPTION>
           One possible answer (repeat the flag for more): give them where there are any to choose from

@@ -392,10 +392,11 @@ fn a_yes_says_the_command_it_lets_run() {
     let mut args = ASK;
     (args[2], args[5]) = ("1", "May I mark it ready?");
     (args[7], args[8]) = ("--option=yes, mark it", "--option=no");
-    s.ok(
-        "lane",
-        &[&args[..], &["--", "work", "ready", "1", "--yes"]].concat(),
-    );
+    args[3] = "--to=orchestrator";
+    let command = ["--", "work", "ready", "1", "--yes"];
+    let (_, why) = s.refused("lane", &[&args[..11], &command].concat());
+    assert!(why.contains("--checked"), "{why}");
+    s.ok("lane", &[&args[..], &command].concat());
     let inbox = s.inbox();
     let yes = inbox.lines().find(|l| l.starts_with("  a yes: ")).unwrap();
     assert!(yes.starts_with("  a yes: lets the lane run: "), "{yes}");
@@ -525,7 +526,7 @@ fn the_inbox_lists_what_needs_the_owner_in_order() {
     let text = s.inbox();
     let none = "not known: the lane handed off no commit";
     let ready = "ready  o/r#4  Merge o/r#14, \"t\"?\n  where: o/r#4, o/r#14\n  why: not known: ";
-    let parts = format!("  checked: {none}\n  a yes: merges nothing: ");
+    let parts = format!("  checked: {none}\n  a yes: merges nothing, ");
     assert!(text.contains(ready) && text.contains(&parts), "{text}");
     assert!(text.contains(&format!("  advice: {none}\n")), "{text}");
     let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with(' ')).collect();

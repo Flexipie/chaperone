@@ -64,25 +64,27 @@ impl Decide {
             None => None,
         };
         let no_commit = || not_known("the lane handed off no commit");
-        let (checked, advice, yes) = match judged {
+        let (checked, advice, refused) = match judged {
             Some(j) => (
                 format!("{}; CI is not read here", j.checked),
                 j.advice
                     .unwrap_or_else(|| not_known("no review gave a verdict on this commit")),
-                j.yes,
+                j.refused,
             ),
-            None => (no_commit(), no_commit(), false),
+            None => (
+                no_commit(),
+                no_commit(),
+                Some("the lane handed off no commit".into()),
+            ),
         };
         let at = commit.as_deref().map(short);
-        let yes = match (pr, at) {
-            (Some(pr), Some(at)) if yes => format!(
-                "merges {pr} at {at}, or puts it in the repo's merge queue; that cannot be undone"
+        let refused = refused.or_else(|| pr.is_none().then(|| "it has no PR".into()));
+        let yes = match refused {
+            Some(why) => format!("merges nothing, chaperone refuses it: {why}"),
+            None => format!(
+                "merges it at {}, or puts it in the repo's merge queue; that cannot be undone",
+                at.unwrap_or_default()
             ),
-            _ => {
-                "merges nothing: chaperone refuses it without a PR and a yes of the review on its \
-                  commit"
-                    .into()
-            }
         };
         let at = at.map_or(String::new(), |at| format!(" at {at}"));
         Ok(Decide {

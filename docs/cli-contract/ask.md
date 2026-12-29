@@ -1,6 +1,6 @@
 # `ask`, `attention`, `inbox`, `answer` and `overrule`
 
-`ask`: write. A question to the owner needs `--checked`; one an orchestrator passes on to the owner may lack it.
+`ask`: write. A question to the owner, or with a command, needs `--checked`; one an orchestrator passes on to the owner may lack it.
 
 `attention record`: write.
 

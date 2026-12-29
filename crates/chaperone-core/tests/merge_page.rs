@@ -767,6 +767,11 @@ fn a_pr_to_merge_says_what_was_checked_and_what_a_yes_does() {
         &head,
         json!({"decision": "yes", "why": "word ".repeat(99)}),
     );
+    lane.check("diff", &head, json!({"required_reviews": ["cost"]}));
+    let unread = decide(&lane).yes;
+    assert!(unread.starts_with("merges nothing") && unread.contains("cost: did not run"));
+
+    lane.check("diff", &head, json!({"required_reviews": []}));
     let yes = decide(&lane);
     assert!(
         yes.checked.contains("the review read aaaaaaa"),
@@ -776,11 +781,7 @@ fn a_pr_to_merge_says_what_was_checked_and_what_a_yes_does() {
     assert!(yes.checked.contains("the smoke passed") && yes.checked.contains("the tests passed"));
     assert!(yes.advice.starts_with("merge it: word") && yes.advice.ends_with(" ..."));
     assert!(yes.advice.chars().count() < 220);
-    assert!(
-        yes.yes.starts_with("merges o/r#9 at aaaaaaa"),
-        "{}",
-        yes.yes
-    );
+    assert!(yes.yes.starts_with("merges it at aaaaaaa"), "{}", yes.yes);
     assert_eq!(yes.by_hand, ["look at the menu"]);
 
     let text = json!({"changes": "c", "risks": "r", "look_at": "l", "merge": "yes",

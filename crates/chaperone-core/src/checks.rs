@@ -1317,7 +1317,9 @@ impl Ledger {
                  line of at most {NOTE_CHARS} characters"
             ));
         }
-        let owners = input.by == "owner" || input.reason.as_deref() == Some("question.one_way");
+        let owners = input.by == "owner"
+            || input.act.is_some()
+            || input.reason.as_deref() == Some("question.one_way");
         if kind == "asked"
             && owners
             && let Some(why) = unanswerable(
