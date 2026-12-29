@@ -342,7 +342,7 @@ pub fn says_yes(option: &str) -> bool {
     starts_with(option, "yes")
 }
 
-fn starts_with(text: &str, word: &str) -> bool {
+pub fn starts_with(text: &str, word: &str) -> bool {
     let mut words = text.split(|c: char| !c.is_alphanumeric());
     let first = words.find(|w| !w.is_empty());
     first.is_some_and(|w| w.eq_ignore_ascii_case(word))

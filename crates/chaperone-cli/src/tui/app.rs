@@ -19,7 +19,7 @@ use crate::inbox::decide;
 use crate::issues;
 use crate::lanes::MERGING;
 use crate::machines::{Machines, UNNAMED};
-use crate::said::says_yes;
+use crate::said::{says_yes, starts_with};
 use crate::suites;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,6 +49,8 @@ const REREAD_ISSUES: Duration = Duration::from_secs(60);
 const REREAD_MERGE_QUEUES: Duration = Duration::from_secs(60);
 const REREAD_KEPT_PLANS: Duration = Duration::from_secs(60);
 const REREAD_BOTS: Duration = Duration::from_secs(60);
+/// The second click of a double click is not for the dialog the first one opened.
+const NO_CLICKS: Duration = Duration::from_secs(1);
 const REREAD_DAILY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -492,6 +494,8 @@ pub struct App {
     pub daily: Value,
     pub daily_error: Option<String>,
     daily_read: Option<Instant>,
+    /// When the open dialog opened.
+    pub opened: Option<Instant>,
     /// The item that needs the owner as Home drew it.
     pub drawn: Option<Item>,
     /// The items put off, in that order.
@@ -1008,6 +1012,15 @@ impl App {
     }
 
     fn event(&mut self, event: Event) -> Option<Job> {
+        let had = self.dialog.is_some();
+        let job = self.takes(event);
+        if !had && self.dialog.is_some() {
+            self.opened = Some(Instant::now());
+        }
+        job
+    }
+
+    fn takes(&mut self, event: Event) -> Option<Job> {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Event::Paste(text) => {
@@ -1020,6 +1033,12 @@ impl App {
             Event::Mouse(mouse) => {
                 self.mouse = Position::new(mouse.column, mouse.row);
                 match mouse.kind {
+                    MouseEventKind::Down(MouseButton::Left)
+                        if self.dialog.is_some()
+                            && self.opened.is_some_and(|at| at.elapsed() < NO_CLICKS) =>
+                    {
+                        None
+                    }
                     MouseEventKind::Down(MouseButton::Left) => {
                         let on = |(area, _): &&(Rect, Act)| area.contains(self.mouse);
                         let act = self.hits.iter().rev().find(on)?.1;
@@ -1558,14 +1577,25 @@ impl App {
             self.toast = Some((Ok(format!("{not}{then}")), Instant::now()));
             return None;
         }
+        let options = row["options"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut options_no = options.iter().filter_map(Value::as_str);
+        let no = options_no.find(|o| starts_with(o, "no"));
+        // An older chaperone takes any answer but an option as a yes to the command.
+        let older = row["decide"]["plan"].is_null();
+        if act == Act::No && no.is_none() && older && !row["act"].is_null() {
+            let name = self.machine_name(str(&row, "machine"));
+            let why =
+                format!("Not answered: {name} could take a no as a yes. Update its chaperone");
+            self.toast = Some((Err(why), Instant::now()));
+            return None;
+        }
         self.act(Act::Answer);
         if let Some(Dialog::Answer { text, at, .. }) = &mut self.dialog {
-            let options = row["options"].as_array().map_or(&[][..], Vec::as_slice);
             let yeses = options.iter().filter(|o| o.as_str().is_some_and(says_yes));
             let plan = decide(&row).is_some_and(|d| d.plan);
             let takes_yes = yeses.count() == 1 || (options.is_empty() && plan);
             let said = match act {
-                Act::No => "no",
+                Act::No => no.unwrap_or("no"),
                 _ if takes_yes || !row["act"].is_null() => "yes",
                 _ => str(&row, "recommendation"),
             };

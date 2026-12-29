@@ -2643,6 +2643,14 @@ fn y_and_n_on_a_question_fill_the_answer_in_and_enter_sends_it() {
     choice["recommendation"] = json!("b, it is smaller");
     let mut command = choice.clone();
     command["act"] = json!("delete the branch");
+    command["decide"] = json!({"asks": "a or b?", "where": "w", "why": "w", "checked": "c",
+        "yes": "lets the lane run it", "plan": false, "advice": "a", "by_hand": []});
+    let mut older_command = command.clone();
+    older_command["decide"]
+        .as_object_mut()
+        .unwrap()
+        .remove("plan");
+    older_command["options"] = json!(["yes, do it", "No, keep it"]);
     let mut plain = choice.clone();
     plain["options"] = json!([]);
     let mut start = plain.clone();
@@ -2665,6 +2673,9 @@ fn y_and_n_on_a_question_fill_the_answer_in_and_enter_sends_it() {
         (&choice, 'n', "no"),
         (&command, 'y', "yes"),
         (&command, 'n', "no"),
+        (&older_command, 'n', "No, keep it"),
+        (&plan, 'n', "no: what else"),
+        (&plain, 'n', "no"),
         (&plain, 'y', "b, it is smaller"),
         (&start, 'y', "yes"),
         (&older, 'y', "start it, it is under the cap"),
@@ -2688,6 +2699,58 @@ fn y_and_n_on_a_question_fill_the_answer_in_and_enter_sends_it() {
             "{job:?}"
         );
     }
+}
+
+#[test]
+fn n_sends_no_bare_no_to_a_command_of_an_older_chaperone() {
+    let decide = json!({"asks": "Drop it?", "where": "w", "why": "w", "checked": "c",
+        "yes": "lets the lane run it", "advice": "a", "by_hand": []});
+    for (options, decide) in [
+        (json!([]), decide.clone()),
+        (json!(["yes", "later"]), decide),
+        (json!([]), Value::Null),
+    ] {
+        let mut asked = on("server", question(1, "Drop it?"));
+        asked["options"] = options;
+        asked["act"] = json!("drop the table");
+        asked["decide"] = decide;
+        let mut app = home(vec![asked], vec![]);
+        screen(&mut app, 120, 24);
+        assert_eq!(press(&mut app, KeyCode::Char('n')), None);
+        assert!(app.dialog.is_none());
+        let said = "Not answered: server could take a no as a yes. Update its chaperone";
+        at(&screen(&mut app, 120, 24), said);
+    }
+}
+
+fn click(app: &mut App, text: &str) -> Option<Job> {
+    let shown = screen(app, 80, 24);
+    let row = at(&shown, text);
+    let column = shown[row][..shown[row].find(text).unwrap()].chars().count();
+    click_at(app, column as u16, row as u16)
+}
+
+fn click_at(app: &mut App, column: u16, row: u16) -> Option<Job> {
+    app.on(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }))
+}
+
+#[test]
+fn a_double_click_on_yes_merges_nothing() {
+    let mut app = home(vec![ready(1)], vec![lane(1, "t", "idle")]);
+    assert_eq!(click(&mut app, "y yes"), None);
+    let spot = app.mouse;
+    screen(&mut app, 80, 24);
+    assert_eq!(click_at(&mut app, spot.x, spot.y), None);
+    assert_eq!(click(&mut app, "↵ merge"), None, "wherever it lands");
+    assert!(matches!(app.dialog, Some(Dialog::Merge { .. })) && !app.busy);
+    app.opened = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    let job = click(&mut app, "↵ merge");
+    assert!(matches!(job, Some(Job::Merge { work: 1, .. })), "{job:?}");
 }
 
 /// (case merge-asks)
