@@ -490,6 +490,11 @@ fn a_setting_that_cannot_be_read_is_said_and_starts_nothing() {
         queued == 0 && unread["o/r"].to_string().contains("bots.toml"),
         "{unread}"
     );
+    let no_repo = format!("[bots.checks]\n{ON}");
+    std::fs::write(s.path("laptop/bots.toml"), no_repo).unwrap();
+    let (queued, unread) = s.tick();
+    let why = unread["o/r"].to_string();
+    assert!(queued == 0 && why.contains("is no repo"), "{unread}");
     std::fs::remove_file(s.path("laptop/bots.toml")).unwrap();
     std::fs::rename(s.path("origin"), s.path("gone")).unwrap();
     let (queued, unread) = s.tick();
@@ -542,17 +547,22 @@ fn a_due_bot_waits_for_its_last_run_and_its_pr() {
 #[test]
 fn of_two_machines_one_runs_the_bot() {
     let s = Setup::new();
-    s.profile(&format!("[bots.checks]\n{ON}"));
+    s.profile("");
+    let (clone, theirs) = (s.path("clone"), s.path("theirs"));
+    let theirs = theirs.to_str().unwrap();
+    let origin = s.path("origin");
+    common::git(&clone, &["clone", "-q", origin.to_str().unwrap(), theirs]);
+    s.commit(&format!("[bots.checks]\n{ON}"));
     let file = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'host'\n[repos]\n";
     let on = |machines: &str| {
         let text = format!("{file}'o/r' = {machines}\n");
         std::fs::write(s.path("laptop/machines.toml"), text).unwrap();
     };
     on("['laptop', 'server']");
-    s.auto("server", "o/r", s.path("clone").to_str().unwrap());
+    s.auto("server", "o/r", theirs);
     for _ in 0..2 {
         assert_eq!(s.tick().0, 0);
-        assert_eq!(s.row()["waits"], "server runs it");
+        assert_eq!(s.row()["waits"], "server runs it", "it has not fetched yet");
     }
     s.script("bin/ssh", "echo 'no route' >&2; exit 255");
     std::fs::remove_dir_all(s.path("laptop/machines-last")).unwrap();

@@ -1152,9 +1152,15 @@ fn a_prompt_after_a_model_switch_is_not_stopped_for_the_old_model() {
     }
 }
 
-/// #842: tokens are known after a turn, so the limit is passed by one.
+/// #842: a lane can do all its work in one turn, so a batch of tool calls stops it too.
 #[test]
 fn a_bots_run_past_its_token_limit_is_stopped() {
+    for event in ["tool-batch", "stop"] {
+        past_its_limit(event);
+    }
+}
+
+fn past_its_limit(event: &str) {
     let lane = Lane::new();
     let project = lane.dir.path().join("projects/p");
     std::fs::create_dir_all(&project).unwrap();
@@ -1181,7 +1187,7 @@ fn a_bots_run_past_its_token_limit_is_stopped() {
         std::fs::write(project.join("s1.jsonl"), text).unwrap();
         lane.hook(
             Some("2"),
-            "stop",
+            event,
             json!({"transcript_path": project.join("s1.jsonl")}),
         )
     };
@@ -1197,7 +1203,12 @@ fn a_bots_run_past_its_token_limit_is_stopped() {
     assert_eq!(status(), "review");
     db.execute("UPDATE lanes SET status = 'active' WHERE id = 2", [])
         .unwrap();
+    lane.usage(Some(FULL));
     let out: Value = serde_json::from_str(&turn(2)).unwrap();
+    assert!(lane.holds().is_empty(), "its account cannot send it on");
+    lane.usage(Some("Current week (all models): 1% used"));
+    let next = lane.hook(Some("2"), "tool-batch", json!({}));
+    assert!(next.contains(r#""continue":false"#), "{next}");
     assert_eq!(out["continue"], false);
     assert!(
         out["stopReason"]

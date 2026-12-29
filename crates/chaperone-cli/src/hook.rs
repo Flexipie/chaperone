@@ -2,7 +2,8 @@
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
 //! --yes`, may block a stop or a prompt, and ends a full-login session's turn
-//! ([`stopped`]); anything else prints nothing. In a repo's
+//! ([`stopped`]) and that of a bot's run that is cancelled or past its token
+//! limit ([`past_limit`]); anything else prints nothing. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
 use std::ffi::OsStr;
@@ -96,7 +97,9 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
         HookEvent::StopFailure => input["error"] == "rate_limit",
         _ => false,
     };
-    if !asks {
+    // Its lane is over, so there is nothing to hold.
+    let ended = out.is_some_and(|o| o["continue"] == false);
+    if !asks || ended {
         return None;
     }
     let actor = ActorArgs::default().resolve();
@@ -219,7 +222,7 @@ fn answer(
     input: &Value,
     usage: &mut Option<(i64, PathBuf)>,
 ) -> Option<Value> {
-    if input.is_null() || matches!(event, HookEvent::ToolBatch) {
+    if input.is_null() {
         return None;
     }
     if let Ok(repo) = std::env::var("CHAPERONE_ORCHESTRATOR") {
@@ -234,6 +237,10 @@ fn answer(
     let actor = ActorArgs::default().resolve();
     let item = lane_now(&ledger, &actor, spawned)?;
     let work = item.id;
+    let of_bot = item.source == bots::SOURCE;
+    if matches!(event, HookEvent::ToolBatch) && !of_bot {
+        return None;
+    }
     if lane_pipeline(&item).ok()?.schema < 2 {
         return None;
     }
@@ -243,7 +250,11 @@ fn answer(
                 move_on(&ledger, work)
             }
             // What the stop ended says so, and the session would go on with it.
-            (HookEvent::Prompt, "cancelled") if item.source == bots::SOURCE => {
+            (HookEvent::ToolBatch, "cancelled") if of_bot => {
+                let why = "Chaperone stopped this session: its run of a bot is cancelled.";
+                Some(json!({"continue": false, "stopReason": why}))
+            }
+            (HookEvent::Prompt, "cancelled") if of_bot => {
                 let prompt = input["prompt"].as_str()?.trim_start();
                 let tool = TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t));
                 let reason = "this run of a bot is cancelled";
@@ -251,6 +262,16 @@ fn answer(
             }
             _ => None,
         };
+    }
+    // A lane can do all its work in one turn, so the limit is checked within it too (#842).
+    if of_bot && matches!(event, HookEvent::ToolBatch | HookEvent::Stop) {
+        let project = input["transcript_path"].as_str().map(Path::new);
+        if let Some(project) = project.and_then(Path::parent) {
+            report_usage(db, work, project.into());
+        }
+        if let Some(stop) = past_limit(db, &ledger, &actor, &item) {
+            return Some(stop);
+        }
     }
     let head = || observed_head(item.worktree_path.as_deref(), item.branch.as_deref());
     match event {
@@ -332,15 +353,6 @@ fn answer(
         HookEvent::Stop => {
             let project = input["transcript_path"].as_str().map(Path::new);
             *usage = project.and_then(Path::parent).map(|p| (work, p.into()));
-            if item.source == bots::SOURCE {
-                // Before the answer, which can send the session on.
-                if let Some((work, project)) = usage.take() {
-                    report_usage(db, work, project);
-                }
-                if let Some(stop) = past_limit(db, &ledger, &actor, &item) {
-                    return Some(stop);
-                }
-            }
             let moved = || -> Option<String> {
                 if input["stop_hook_active"] == true {
                     return None;

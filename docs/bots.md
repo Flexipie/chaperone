@@ -43,7 +43,7 @@ that one. A run you removed from the queue still counts as the last. A due run w
 - another machine runs the bot in that repo, or may and was not read.
 
 **One machine runs it.** Only the machine whose `machines.toml` names the others knows of them, so it leaves the bot to another that has the repo
-at `auto` and the bot on, every time. Two machines that can neither read the other do not know of each other: have the repo at `auto` on one.
+at `auto`, every time: one the repo switched on is on there too, one from your `bots.toml` only where that machine's own file has it. Two machines that can neither read the other do not know of each other: have the repo at `auto` on one.
 
 ## The token limit
 
@@ -51,7 +51,8 @@ It counts the new tokens of the run's lane: fresh input, cache writes and output
 in `lanes`. The limit is stored with the run when it is queued, so an edit counts from the next one. `bots run` takes the same limit where the
 bot is on, and has none elsewhere.
 
-A lane's tokens are known after each turn, so one turn, and the reviews it started, can pass the limit. The run is then stopped: its lane is
+A lane's tokens are counted after each round of its tool calls and at the end of its turn, so the last round, with the subagents and reviews in it, can
+pass the limit. The run is then stopped: its lane is
 cancelled with the reason, what it left running ends, and its result is `stopped past its token limit`. The bot starts again at its next time. A
 PR the run had opened stays open and holds the next run until you merge or close it. A run that is ready is not stopped: it only waits for its merge.
 The count is the Claude Code hook's, so a lane in another CLI is not stopped.
@@ -80,7 +81,8 @@ A row for each bot in each repo where it can start (level `auto`) or ran. With n
 | --- | --- |
 | `id`, `title`, `repo`, `machine` | `age_secs` too when the row is that machine's last reading |
 | `paused` | By `bots pause <id>`, which holds the bot in every repo of the machine until `bots resume <id>`. A lane that works goes on |
-| `every_days`, `token_limit` | The setting. Null: it is off there |
+| `auto` | Whether the repo is at `auto` there |
+| `every_days`, `token_limit`, `set_by` | The setting, and whether the `repo` or the `owner` made it. Null: it is off there |
 | `next_run_at` | When it runs next; in the past: it is due. Null: it is off there |
 | `waits` | Why it does not start then, though it is on |
 | `unread` | Why it is not known whether it is on |

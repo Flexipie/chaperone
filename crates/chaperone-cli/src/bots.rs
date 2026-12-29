@@ -9,7 +9,7 @@ use chaperone_core::bots::{self, BOTS, Bot, BotRun};
 use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::queue::Level;
-use chaperone_core::work::pr_ref_ok;
+use chaperone_core::work::{pr_ref_ok, repo_slug_ok};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,6 +31,9 @@ const MAX_RUNS: usize = 10;
 struct Setting {
     every_days: NonZeroU16,
     token_limit: NonZeroU32,
+    /// By the owner's bots.toml, which another machine does not have.
+    #[serde(skip)]
+    owners: bool,
 }
 
 /// By the bot's id.
@@ -48,7 +51,11 @@ fn settings(machines: &Machines, repo: &str, checkout: &str) -> Result<Settings,
     };
     let repos: toml::Table = toml::from_str(&text).map_err(|e| bad(e.message()))?;
     for (name, table) in repos {
-        let own = shipped(Some(table), &bad(&format!("[{name:?}]")))?;
+        if !repo_slug_ok(&name) {
+            return Err(bad(&format!("{name:?} is no repo, owner/name")));
+        }
+        let mut own = shipped(Some(table), &bad(&format!("[{name:?}]")))?;
+        own.values_mut().for_each(|set| set.owners = true);
         if name.eq_ignore_ascii_case(repo) {
             on.extend(own);
         }
@@ -199,7 +206,12 @@ fn waits(row: &Value, rows: &[Value], machines: &Machines, read: &Value) -> Opti
             return Some(ErrorBody::from_cli(&e).message);
         }
         let mut others = rows.iter().filter(same);
-        let on = |r: &&Value| r["next_run_at"].is_string() || r["unread"].is_string();
+        // The other may not have fetched yet what this one read of the repo's profile.
+        let on = |r: &&Value| {
+            r["next_run_at"].is_string()
+                || r["unread"].is_string()
+                || row["set_by"] == "repo" && r["auto"] == true
+        };
         if let Some(other) = others.find(|r| r["machine"] != row["machine"] && on(r)) {
             let name = text(other, "machine");
             return Some(match other["unread"].as_str() {
@@ -258,10 +270,12 @@ fn own(ledger: &Ledger, machines: &Machines) -> Result<Vec<Value>, CliError> {
         }
         for (name, (repo, runs)) in &repos {
             let mut row = row(bot, Some(repo), paused, runs);
+            row["auto"] = json!(on.contains_key(name));
             match on.get(name) {
                 Some(Ok(on)) => {
                     if let Some(set) = on.get(bot.id) {
                         let days = set.every_days.get();
+                        row["set_by"] = json!(if set.owners { "owner" } else { "repo" });
                         row["every_days"] = json!(days);
                         row["token_limit"] = json!(set.token_limit);
                         row["next_run_at"] = json!(ledger.bot_next(bot, repo, days)?);
@@ -300,7 +314,7 @@ fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
             "tokens": r.tokens, "token_limit": r.token_limit })
     });
     json!({ "id": bot.id, "title": bot.title, "repo": repo, "running": running, "paused": paused,
-        "every_days": null, "token_limit": null, "next_run_at": null, "waits": null, "unread": null,
+        "auto": false, "set_by": null, "every_days": null, "token_limit": null, "next_run_at": null, "waits": null, "unread": null,
         "runs": runs.collect::<Vec<_>>() })
 }
 
