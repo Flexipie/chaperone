@@ -441,7 +441,7 @@ fn stop(child: &mut Child) -> std::io::Result<()> {
 }
 
 /// `kill <signal> -- <target>`: a pid, or `-<pgid>` for a group.
-pub(crate) fn signal(signal: &str, target: String) -> std::io::Result<ExitStatus> {
+pub fn signal(signal: &str, target: String) -> std::io::Result<ExitStatus> {
     Command::new("/bin/kill")
         .args([signal, "--", &target])
         .stdout(Stdio::null())

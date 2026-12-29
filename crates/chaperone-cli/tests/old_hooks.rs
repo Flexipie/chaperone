@@ -35,11 +35,16 @@ impl Machine {
             json!({"name": name, "workspace_id": at, "agent_status": "idle",
                 "agent_session": {"value": format!("id-{name}")}})
         };
+        m.run("lane-3", &["work", "create", "--title", "t"]);
+        m.run("lane-3", &["work", "claim", "3", "--session", "w4"]);
+        let mut codex = agent("lane-3", "w4");
+        codex["agent"] = json!("codex");
         let agents = [
             agent("lane-1", "w1"),
             agent("lane-2", "w2"),
             agent("orch-o-r", "w3"),
             agent("mine", "w1"),
+            codex,
         ];
         let list = json!({"result": {"agents": agents}});
         std::fs::write(m.path("herdr.json"), list.to_string()).unwrap();
@@ -78,10 +83,22 @@ impl Machine {
 
     /// Runs `event` of the `hooks` a session read, with the names that session has.
     fn hook(&self, hooks: &Value, plugin: &PathBuf, event: &str, session: &[(&str, &str)]) {
+        self.hook_of(std::process::id(), hooks, plugin, event, session);
+    }
+
+    fn hook_of(
+        &self,
+        pid: u32,
+        hooks: &Value,
+        plugin: &PathBuf,
+        event: &str,
+        session: &[(&str, &str)],
+    ) {
         let command = hooks["hooks"][event][0]["hooks"][0]["command"].as_str();
         let mut cmd = self.command("sh");
         cmd.args(["-c", command.unwrap()]);
         cmd.env("CLAUDE_PLUGIN_ROOT", plugin);
+        cmd.env("CLAUDE_PID", pid.to_string());
         cmd.envs(session.iter().copied()).stdin(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
         serde_json::to_writer(child.stdin.take().unwrap(), &json!({})).unwrap();
@@ -147,7 +164,15 @@ fn an_open_session_is_named_until_it_runs_on_the_installed_hooks() {
     assert_eq!(m.named(), [two]);
     assert!(m.doctor()[0].starts_with("work 2 (lane-2): "));
     m.hook(&before, &plugin, "PreToolUse", &ONE);
+    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+    m.hook_of(child.id(), &new, &plugin, "PreToolUse", &ONE);
+    assert_eq!(m.named(), [one, two], "a `claude -p` it started is newer");
+    m.hook(&new, &plugin, "SessionStart", &ONE);
+    m.hook_of(child.id(), &before, &plugin, "PreToolUse", &ONE);
     assert_eq!(m.named(), [one, two]);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(m.named(), [two], "the older one has ended");
     m.hook(&other, &plugin, "SessionStart", &ONE);
     assert_eq!(
         m.named(),
@@ -163,6 +188,13 @@ fn an_open_session_is_named_until_it_runs_on_the_installed_hooks() {
     m.hook(&new, &plugin, "PreToolUse", &TWO);
     assert!(m.named().is_empty());
     assert!(m.doctor().is_empty());
+
+    let hooks = plugin.join("hooks/hooks.json");
+    std::fs::write(&hooks, before.to_string()).unwrap();
+    m.hook(&before, &plugin, "PreToolUse", &ONE);
+    assert!(m.named().is_empty(), "an older chaperone installed it");
+    std::fs::write(&hooks, &text).unwrap();
+    assert_eq!(m.named(), [one]);
 
     std::fs::remove_file(m.path("herdr.json")).unwrap();
     assert!(m.doctor()[0].contains("is not known"));

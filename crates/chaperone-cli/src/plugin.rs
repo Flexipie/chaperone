@@ -30,10 +30,14 @@ fn marketplace_dir() -> Result<PathBuf, CliError> {
         .ok_or_else(|| CliError::Internal("no user data directory".into()))
 }
 
-/// None when no plugin is installed.
+/// The hash in the installed hooks.json; None when no plugin is installed, or by a chaperone that
+/// wrote none.
 pub fn installed_hooks() -> Option<String> {
     let dir = marketplace_dir().ok()?;
-    std::fs::read_to_string(dir.join(NAME).join(HOOKS)).ok()
+    let text = std::fs::read_to_string(dir.join(NAME).join(HOOKS)).ok()?;
+    let sha = text.split("session-start ").nth(1)?.get(..64)?;
+    let is_hash = sha.chars().all(|c| c.is_ascii_hexdigit());
+    is_hash.then(|| sha.into())
 }
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> CliError {
