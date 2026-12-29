@@ -2362,6 +2362,11 @@ fn at_80_by_24_the_item_is_whole_beside_a_long_last_line() {
     for part in ["4 says why", "3 failed", "bots not read: five", "theadvice"] {
         at(&shown, part);
     }
+    app.bots_line = Some(json!({"group": "bots", "failed": 0, "unread": {"one": "x",
+        "two": "x", "three": "x", "four": "x", "five": "x", "six": "x", "seven": "x",
+        "eight": "x", "nine": "x", "ten": "x", "eleven": "x", "twelve": "x"}}));
+    app.plans_error = None;
+    at(&screen(&mut app, 80, 24), "! 0 queued. bots not read: ");
     let shown = screen(&mut app, 80, 20);
     at(&shown, "… more on its page");
     at(&shown, "y yes");

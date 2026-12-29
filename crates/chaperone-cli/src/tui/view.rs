@@ -24,7 +24,7 @@ use super::theme::{
 use chaperone_core::decide::Decide;
 
 use crate::inbox::{decide, span};
-use crate::lane::{COUNTED, spent, started, symbol};
+use crate::lane::{COUNTED, spent, started};
 use crate::lanes::MERGING;
 use crate::orchestrate::ago;
 use crate::suites;
@@ -2102,13 +2102,13 @@ fn before_merge(out: &mut Prose, page: &MergePage, commit: &str, github: Option<
             _ => &s.rows,
         };
         for r in rows {
-            let color = match r.mark {
-                Mark::Ok => GOOD,
-                Mark::Bad => BAD,
-                Mark::Unchecked => NEEDS,
-                Mark::Note => Color::Reset,
+            let (symbol, color) = match r.mark {
+                Mark::Ok => (DONE, GOOD),
+                Mark::Bad => (WRONG, BAD),
+                Mark::Unchecked => (ASKS, NEEDS),
+                Mark::Note => (WAITS, Color::Reset),
             };
-            out.point(symbol(r.mark).fg(color), &r.text, Style::new());
+            out.point(symbol.fg(color), &r.text, Style::new());
         }
     }
 }

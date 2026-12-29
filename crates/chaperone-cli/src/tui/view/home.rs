@@ -453,7 +453,7 @@ fn does(app: &App, row: &Value) -> String {
 }
 
 /// How the queue, the accounts and the machines are: more words only for what is wrong.
-/// Where the words do not fit in `most` lines, it names all that is wrong.
+/// Where the words do not fit in `most` lines, it first names all that is wrong.
 fn foot(app: &App, width: usize, most: usize) -> (&'static str, Vec<String>) {
     let mut wrong: Vec<(String, String)> = Vec::new();
     for machine in app.all_machines() {
@@ -497,15 +497,12 @@ fn foot(app: &App, width: usize, most: usize) -> (&'static str, Vec<String>) {
         return (" ", lines(&format!("{queued} queued. {fine}"), width, most));
     }
     let (names, says): (Vec<_>, Vec<_>) = wrong.into_iter().unzip();
-    let whole = format!("{queued} queued. {}", says.join(". "));
-    let whole = lines(&whole, width, usize::MAX);
-    if whole.len() <= most {
-        return (WRONG, whole);
+    let says = says.join(". ");
+    let whole = format!("{queued} queued. {says}");
+    if names.len() == 1 || lines(&whole, width, usize::MAX).len() <= most {
+        return (WRONG, lines(&whole, width, most));
     }
-    let short = format!(
-        "{queued} queued. {} wrong: {}",
-        names.len(),
-        names.join(", ")
-    );
-    (WRONG, lines(&short, width, most))
+    let (n, names) = (names.len(), names.join(", "));
+    let named = format!("{queued} queued. {n} wrong: {names}. {says}");
+    (WRONG, lines(&named, width, most))
 }
