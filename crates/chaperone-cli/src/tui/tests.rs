@@ -2646,8 +2646,13 @@ fn y_and_n_on_a_question_fill_the_answer_in_and_enter_sends_it() {
     let mut plain = choice.clone();
     plain["options"] = json!([]);
     let mut start = plain.clone();
-    start["reason"] = json!("question.one_way");
+    start["decide"] = json!({"asks": "Start?", "where": "w", "why": "w", "checked": "c",
+        "yes": "approves the plan", "plan": true, "advice": "a", "by_hand": []});
     start["recommendation"] = json!("start it, it is under the cap");
+    let mut older = start.clone();
+    older["decide"].as_object_mut().unwrap().remove("plan");
+    let mut one_way = plain.clone();
+    one_way["reason"] = json!("question.one_way");
     let mut hold = choice.clone();
     hold["recommendation"] = json!("no: split it first");
     let mut plan = hold.clone();
@@ -2660,8 +2665,10 @@ fn y_and_n_on_a_question_fill_the_answer_in_and_enter_sends_it() {
         (&choice, 'n', "no"),
         (&command, 'y', "yes"),
         (&command, 'n', "no"),
-        (&plain, 'y', "yes"),
+        (&plain, 'y', "b, it is smaller"),
         (&start, 'y', "yes"),
+        (&older, 'y', "start it, it is under the cap"),
+        (&one_way, 'y', "b, it is smaller"),
         (&two, 'y', "yes, but keep a backup"),
         (&hold, 'y', "no: split it first"),
         (&plan, 'y', "yes"),

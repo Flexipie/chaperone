@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::data::{Job, NONE_OPEN, Read, Snapshot, now, says, str, works};
 use super::theme::Theme;
+use crate::inbox::decide;
 use crate::issues;
 use crate::lanes::MERGING;
 use crate::machines::{Machines, UNNAMED};
@@ -1540,7 +1541,8 @@ impl App {
         if let Some(Dialog::Answer { text, at, .. }) = &mut self.dialog {
             let options = row["options"].as_array().map_or(&[][..], Vec::as_slice);
             let yeses = options.iter().filter(|o| o.as_str().is_some_and(says_yes));
-            let takes_yes = options.is_empty() || yeses.count() == 1;
+            let plan = decide(&row).is_some_and(|d| d.plan);
+            let takes_yes = yeses.count() == 1 || (options.is_empty() && plan);
             let said = match act {
                 Act::No => "no",
                 _ if takes_yes || !row["act"].is_null() => "yes",

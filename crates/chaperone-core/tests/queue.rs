@@ -544,7 +544,9 @@ fn yes_to(ledger: &Ledger, work: i64, id: i64) -> String {
     let q = questions.iter().find(|q| q.id == id).unwrap();
     let item = ledger.work_get(work, &ledger.now().unwrap());
     let decide = Decide::question(ledger, q, &item.unwrap().unwrap());
-    decide.unwrap().yes
+    let decide = decide.unwrap();
+    assert_eq!(decide.plan, decide.yes.contains("approves the plan"));
+    decide.yes
 }
 
 #[test]
