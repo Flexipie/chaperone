@@ -7753,7 +7753,6 @@ fn out_of_rechecks(title: &str, rules: &str) -> (Lane, Value) {
     assert_eq!(out["stopped"]["check"], "review", "{out}");
     let f = titled(&lane, title);
     for n in 1..=3 {
-        // The one past the pipeline's limit raises nothing of its own.
         match n {
             1 | 2 => recheck_raising(&lane, &runs, &[(&f, "open")], json!([]), "no"),
             _ => recheck(&lane, &runs, std::slice::from_ref(&f), "open", "no"),
