@@ -51,7 +51,6 @@ pub fn line(d: &OwnerDecision) -> String {
     format!("{}  {}  {repo}  {}  (why: {})", d.id, d.at, d.what, d.why)
 }
 
-/// Null when none holds for the lane's repo.
 pub fn of_lane(ledger: &Ledger, work: i64) -> Result<Value, CliError> {
     let all = ledger.lane_decisions(work)?;
     if all.is_empty() {

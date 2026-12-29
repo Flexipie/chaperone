@@ -199,8 +199,8 @@ A session's newest one stands.
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `bot.asked` | `bots run`, `bots pause`, `bots resume` | `bot` (its id), `act` (`run`, `pause` or `resume`): written before the command is called: no proof it worked |
-| `decision.recorded` | `decision add`, `decision replace` | `repo` (absent: all), `what`, `why`, `replaces` (an event). Never an approval |
-| `decision.withdrawn` | `decision withdraw` | `repo`, `decision` (an event) |
+| `decision.recorded` | `decision add`, `decision replace` | `repo` (absent: all), `what`, `why`, `replaces` (an id). No approval |
+| `decision.withdrawn` | `decision withdraw` | `repo`, `decision` (an id) |
 
 ### Usage
 
