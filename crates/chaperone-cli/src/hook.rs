@@ -97,7 +97,6 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
         HookEvent::StopFailure => input["error"] == "rate_limit",
         _ => false,
     };
-    // Nothing is sent, so there is nothing to hold.
     let ended = |o: &Value| {
         o["continue"] == false || matches!(event, HookEvent::Prompt) && o["decision"] == "block"
     };
