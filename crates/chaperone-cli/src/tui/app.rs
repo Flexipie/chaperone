@@ -553,7 +553,7 @@ impl App {
         }
     }
 
-    fn all(&self, tab: Tab) -> &[Value] {
+    pub fn all(&self, tab: Tab) -> &[Value] {
         if tab == Tab::Merges {
             return &self.merges;
         }
@@ -795,11 +795,14 @@ impl App {
         let selected = self.selected_row().filter(|_| self.page.is_none());
         let selected = selected.map(|(_, row)| row);
         let of_lane = self.at().into_iter().flat_map(|l| self.asks_of(l));
-        // Another machine's inbox and lanes are read apart: a merge needs both.
-        let may =
-            |r: &Value| act != Act::Merge || lane_id(r).is_some_and(|l| self.lane(l).is_some());
-        (selected.into_iter().chain(of_lane))
-            .find(|r| may(r) && r["group"] == group && r["state"] == state)
+        (selected.into_iter().chain(of_lane)).find(|r| {
+            r["group"] == group && r["state"] == state && (act != Act::Merge || self.may_merge(r))
+        })
+    }
+
+    /// Another machine's inbox and lanes are read apart: a merge needs both.
+    fn may_merge(&self, row: &Value) -> bool {
+        row["state"] == "ready" && lane_id(row).is_some_and(|l| self.lane(l).is_some())
     }
 
     pub fn opens(&self) -> Option<Tab> {
@@ -878,9 +881,10 @@ impl App {
             Act::PutOff => !self.needs().is_empty(),
             Act::Yes | Act::No => {
                 let needs = self.needs();
-                needs
-                    .first()
-                    .is_some_and(|r| matches!(str(r, "group"), "question" | "ready"))
+                needs.first().is_some_and(|r| match str(r, "group") {
+                    "ready" if act == Act::Yes => self.may_merge(r),
+                    group => matches!(group, "question" | "ready"),
+                })
             }
             Act::Pause if self.tab == Tab::Bots => self.bot_at().is_some(),
             Act::Pause => {
@@ -1228,6 +1232,9 @@ impl App {
             {
                 let why = match act.is_of_row() {
                     _ if of_item && self.needs().is_empty() => "Nothing waits for you here",
+                    _ if act == Act::Yes && self.offers(Act::No) => {
+                        "It cannot be merged from here yet: ↵ opens it"
+                    }
                     _ if act.is_of_item() => "This one takes no yes or no: ↵ opens it",
                     true => "Not on this row: the bar below shows the keys that work on it",
                     false => "That key works on the Queue page: 3 opens it",
@@ -1528,9 +1535,9 @@ impl App {
             let chooses = row["options"].as_array().is_some_and(|o| !o.is_empty());
             let said = match str(&row, "recommendation") {
                 _ if act == Act::No => "no".into(),
-                advice if chooses && row["act"].is_null() && !advice.is_empty() => {
-                    format!("yes, as advised: {advice}")
-                }
+                // A bare yes would choose none of them.
+                "" if chooses && row["act"].is_null() => String::new(),
+                advice if chooses && row["act"].is_null() => format!("yes, as advised: {advice}"),
                 _ => String::from("yes"),
             };
             (*text, *at) = (said.chars().collect(), said.chars().count());

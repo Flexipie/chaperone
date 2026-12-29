@@ -47,7 +47,13 @@ impl Ui<'_> {
             " " => self.theme.grey(),
             _ => Style::new(),
         };
-        let says = lines(&says, usize::from(area.width).saturating_sub(4), 3);
+        // On a small screen the item needs the lines.
+        let most = if gap == 0 && !app.needs().is_empty() {
+            1
+        } else {
+            3
+        };
+        let says = lines(&says, usize::from(area.width).saturating_sub(4), most);
         let height = (says.len() as u16).min(area.height);
         area.height -= height;
         let below = Rect {
@@ -166,7 +172,7 @@ impl Ui<'_> {
         let head = take(&mut area, 1);
         self.part(head, "Needs you", &more);
         let bar = match app.selected() == 0 {
-            true => "▌".fg(ACCENT),
+            true => BAR.fg(ACCENT),
             false => " ".into(),
         };
         let Some(row) = needs.first() else {
@@ -189,7 +195,10 @@ impl Ui<'_> {
         let mut fits = most.map(|most| self.need(app, row, width, most));
         let mut text = fits.find(|text| text.len() + lanes <= room + 1);
         let text = text.get_or_insert_with(|| self.need(app, row, width, 1));
-        text.truncate(room);
+        if text.len() > room {
+            text.truncate(room.saturating_sub(1));
+            text.push("… more on its page".into());
+        }
         let (symbol, style) = state(Some(row), None, app.frame);
         let place = take(&mut area, text.len() as u16);
         for ((n, line), at) in text.iter().enumerate().zip(place.rows()) {
@@ -218,7 +227,16 @@ impl Ui<'_> {
         let asks = lines(&marked(app, row, &decide.asks), width, most);
         (out.0).extend(asks.into_iter().map(|l| Line::from(Span::styled(l, BOLD))));
         let there = on(app, str(row, "machine"));
+        let order = str(row, "order");
+        if !order.is_empty() {
+            let order = lines(order, width.saturating_sub(LABEL), most);
+            out.strong("Order", &order.join(" "));
+        }
         for (label, text) in parts(&decide) {
+            // The first line names the PR.
+            if label == "Where" && most == 1 && !order.is_empty() {
+                continue;
+            }
             // Nobody presses `y` on half of what it does.
             let most = match label {
                 "A yes" | "Advice" => most.max(2),
@@ -248,7 +266,7 @@ impl Ui<'_> {
         let selected = app.selected().checked_sub(1);
         if rows.is_empty() {
             let none = none_of(app, "No lane is running", ". 3, then n, sends work");
-            let bar = selected.map_or(" ".into(), |_| "▌".fg(ACCENT));
+            let bar = selected.map_or(" ".into(), |_| BAR.fg(ACCENT));
             let line = take(&mut area, 1);
             self.line(line, vec![bar, "  ".into(), none.into()]);
             self.hit(line, Act::Row(1));
@@ -275,7 +293,7 @@ impl Ui<'_> {
             let (symbol, style) = state(waiting, Some(row), app.frame);
             let on = selected == Some(at);
             let mut spans = vec![
-                if on { "▌".fg(ACCENT) } else { " ".into() },
+                if on { BAR.fg(ACCENT) } else { " ".into() },
                 Span::styled(symbol, style),
                 " ".into(),
                 fit(&title(row), title_w, 2, Style::new()),
@@ -364,7 +382,9 @@ fn free_places(app: &App) -> String {
 fn waited(app: &App) -> String {
     let asked = |r: &&Value| r["asked_at"].as_str().map(String::from);
     let since = |r: &&Value| asked(r).or_else(|| updated(app, r));
-    let needs = app.needs();
+    // Whatever the filter, as the number above it.
+    let mut needs = app.all(Tab::Inbox).iter().collect::<Vec<_>>();
+    needs.retain(|r| needs_owner(r));
     match needs.iter().filter_map(since).min() {
         _ if app.data.is_none() => String::new(),
         Some(at) => format!("oldest waits {}", age(&at)),
@@ -440,7 +460,7 @@ fn foot(app: &App) -> (&'static str, String) {
     }
     for row in app.plans.iter().flatten() {
         let ((symbol, _), [name, says, resets, _]) = account(app, row);
-        if symbol == "!" || row["read_at"].is_null() {
+        if symbol == WRONG || row["read_at"].is_null() {
             wrong.push(format!("{name}: {says} {resets}").trim_end().into());
         }
     }
@@ -466,6 +486,6 @@ fn foot(app: &App) -> (&'static str, String) {
             " ",
             format!("{queued} queued. Accounts and machines are fine"),
         ),
-        false => ("!", format!("{queued} queued. {}", wrong.join(". "))),
+        false => (WRONG, format!("{queued} queued. {}", wrong.join(". "))),
     }
 }

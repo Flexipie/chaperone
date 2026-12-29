@@ -22,6 +22,18 @@ pub const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+pub const ASKS: &str = "?";
+pub const DONE: &str = "✓";
+pub const WRONG: &str = "!";
+pub const WAITS: &str = "·";
+pub const IDLE: &str = "○";
+pub const NEXT: &str = "▸";
+pub const PAUSED: &str = "‖";
+/// Full send is on.
+pub const SENT: &str = "»";
+/// Before the selected row.
+pub const BAR: &str = "▌";
+
 /// A PR that merged without the owner, and one they stepped in on.
 pub const SQUARES: [&str; 2] = ["■", "□"];
 

@@ -1,14 +1,14 @@
 # The look of the terminal UI
 
-`chaperone` with no command. Home (#753) has this look first; the next pages follow it. Colours, symbols, large digits
-and dots are in `crates/chaperone-cli/src/tui/theme.rs` and nowhere else.
+`chaperone` with no command. Home (#753) has this look first; the next pages follow it. The colours, the marks with
+a meaning, the large digits and the dots are in `crates/chaperone-cli/src/tui/theme.rs`.
 
 ![Home, 120 columns, dark](docs/design/home-120-dark.svg)
 
 - **One look.** The owner sees whether anything needs them before they read a word. What counts is large, what explains
   it is one short grey line. Details are a key away, on their own page.
 - **Space, not boxes.** A part starts with its name in bold in a thin line (`Ui::part`), and what else there is to say at
-  the end of that line. From 28 lines up an empty line is between the parts. Only a dialog has a border.
+  the end of that line. On a screen of 32 lines or more an empty line is between the parts. Only a dialog has a border.
 - **Colour never says it alone.** Yellow: it needs the owner. Green: done, or went without them. Blue: at work, or
   selected. Red: wrong. Each has a symbol or a shape of its own too: `■` and `□`, `●` `◐` `○`, `?` `✓` `!`.
 - **The terminal's own 16 colours,** so its theme holds, light or dark. Words are not coloured. Grey is a shade between

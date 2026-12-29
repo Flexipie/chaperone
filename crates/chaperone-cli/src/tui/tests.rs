@@ -2338,6 +2338,71 @@ fn what_a_yes_does_and_the_advice_are_whole_at_80_by_24() {
     }
 }
 
+#[test]
+fn at_80_by_24_the_item_is_whole_beside_a_long_last_line() {
+    let long = |end: &str| format!("{}{end}", "word ".repeat(20));
+    let mut asked = question(1, "which?");
+    asked["decide"] = json!({"asks": "which?", "where": "w", "why": "w", "checked": "w",
+        "yes": long("theyes"), "advice": long("theadvice"), "by_hand": []});
+    let mut app = home(vec![asked], vec![lane(1, "name1.", "idle")]);
+    app.plans_error = Some(long("why"));
+    app.bots_line = Some(json!({"group": "bots", "failed": 3,
+        "unread": {"one": "x", "two": "x", "three": "x", "four": "x", "five": "x"}}));
+    let shown = screen(&mut app, 80, 24);
+    for part in ["theyes", "theadvice", "y yes", "name1.", "! 0 queued"] {
+        at(&shown, part);
+    }
+    let shown = screen(&mut app, 80, 20);
+    at(&shown, "… more on its page");
+    at(&shown, "y yes");
+}
+
+#[test]
+fn home_says_which_pr_merges_first() {
+    let mut first = ready(1);
+    first["order"] = json!("merge o/r#5 before this: both change the same file");
+    first["decide"] = json!({"asks": "Merge o/r#9?", "where": "w", "why": "w", "checked": "w",
+        "yes": "merges it", "advice": "merge it", "by_hand": []});
+    let mut app = home(vec![first], vec![lane(1, "t", "idle")]);
+    for height in [24, 40] {
+        let shown = screen(&mut app, 80, height);
+        at(&shown, "merge o/r#5 before this");
+        at(&shown, "Advice");
+    }
+}
+
+#[test]
+fn a_filter_never_makes_home_say_all_clear() {
+    let mut app = home(vec![question(1, "which?")], vec![lane(1, "t", "idle")]);
+    app.filter = "nothing has this".into();
+    let shown = screen(&mut app, 120, 40);
+    at(&shown, "oldest waits");
+    at(&shown, "No match");
+    assert!(!shown.join("\n").contains("all clear"), "{shown:#?}");
+}
+
+#[test]
+fn home_offers_a_yes_to_a_pr_only_once_its_lane_was_read() {
+    let mut app = home(vec![ready(1)], vec![]);
+    let shown = screen(&mut app, 80, 24);
+    assert!(!shown.join("\n").contains("y yes"), "{shown:#?}");
+    at(&shown, "l later");
+    press(&mut app, KeyCode::Char('y'));
+    assert!(app.dialog.is_none());
+    at(
+        &screen(&mut app, 80, 24),
+        "It cannot be merged from here yet",
+    );
+}
+
+#[test]
+fn a_yes_to_options_without_advice_leaves_the_answer_to_the_owner() {
+    let mut app = home(vec![question(1, "which?")], vec![lane(1, "t", "idle")]);
+    screen(&mut app, 80, 24);
+    press(&mut app, KeyCode::Char('y'));
+    assert!(matches!(&app.dialog, Some(Dialog::Answer { text, .. }) if text.is_empty()));
+}
+
 /// (case many)
 #[test]
 fn home_says_what_it_has_no_room_for() {
@@ -2622,6 +2687,7 @@ fn a_new_item_never_takes_the_place_of_the_one_shown() {
     let both = || vec![question(1, "the first?"), question(2, "the second?")];
     app.load(Ok(rows(both(), lanes())));
     press(&mut app, KeyCode::Char('y'));
+    press(&mut app, KeyCode::Char('b'));
     let job = press(&mut app, KeyCode::Enter);
     assert!(matches!(job, Some(Job::Answer { id: 20, .. })), "{job:?}");
     app.done(false, Ok("Answered".into()));

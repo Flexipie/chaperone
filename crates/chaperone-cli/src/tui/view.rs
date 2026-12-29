@@ -17,7 +17,10 @@ use super::app::{
 use super::data::{
     REPOS, age, checks_itself, count, lasted, local, now, short, str, until, with_key, works,
 };
-use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
+use super::theme::{
+    ACCENT, ASKS, BAD, BAR, BOLD, DIM, DONE, GOOD, IDLE, NEEDS, NEXT, PAUSED, SENT, Theme, WAITS,
+    WRONG, spinner,
+};
 use chaperone_core::decide::Decide;
 
 use crate::inbox::{decide, span};
@@ -114,8 +117,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ui.rule(row(last.saturating_sub(1)));
     if let Some(news) = news {
         let (symbol, color, text) = match &news {
-            Ok(text) => ("✓", GOOD, text),
-            Err(text) => ("!", BAD, text),
+            Ok(text) => (DONE, GOOD, text),
+            Err(text) => (WRONG, BAD, text),
         };
         let lines = lines(text, area.width.saturating_sub(6).into(), NEWS_LINES);
         let first = last.saturating_sub(lines.len() as u16);
@@ -412,7 +415,7 @@ impl Ui<'_> {
                 Entry::Row(i, line) => {
                     let on = *i == app.selected();
                     let (symbol, lines) = row(*i, most);
-                    let mut spans = vec![if on { "▌".fg(ACCENT) } else { " ".into() }];
+                    let mut spans = vec![if on { BAR.fg(ACCENT) } else { " ".into() }];
                     spans.push(if *line == 0 { symbol } else { " ".into() });
                     spans.push(" ".into());
                     spans.extend(lines.into_iter().nth(*line).unwrap_or_default());
@@ -444,7 +447,7 @@ impl Ui<'_> {
     }
 
     fn row_keys(&mut self, app: &App, place: Rect) {
-        self.line(place, vec!["▌".fg(ACCENT)]);
+        self.line(place, vec![BAR.fg(ACCENT)]);
         let keys = Rect {
             x: place.x + 2,
             width: place.width.saturating_sub(2),
@@ -808,17 +811,17 @@ impl Ui<'_> {
                     false => "p on its line under l resumes",
                 };
                 let text = format!("Paused, {press}: no lane starts. {working} working{waiting}");
-                ("‖".fg(NEEDS), text)
+                (PAUSED.fg(NEEDS), text)
             }
             _ if queue["limits"].is_null() => (" ".into(), "not read yet".into()),
             (_, None, _) => (
-                "!".fg(BAD),
+                WRONG.fg(BAD),
                 format!(
                     "No limit is set, so no lane starts: l sets one. {working} working{waiting}"
                 ),
             ),
             (_, Some(n), Some(why)) => (
-                "!".fg(BAD),
+                WRONG.fg(BAD),
                 format!("{working} of {n} lanes working{waiting}. The last start failed: {why}"),
             ),
             (_, Some(n), None) => (
@@ -827,7 +830,7 @@ impl Ui<'_> {
             ),
         };
         if let Some(why) = queue["error"].as_str() {
-            (symbol, text) = ("!".fg(BAD), format!("{text}. Not read again: {why}"));
+            (symbol, text) = (WRONG.fg(BAD), format!("{text}. Not read again: {why}"));
         }
         let mut limits = String::new();
         for (repo, n) in queue["limits"]["repos"].as_object().into_iter().flatten() {
@@ -980,7 +983,7 @@ impl Ui<'_> {
     fn usage(&mut self, app: &App, area: Rect) -> usize {
         let reading = app.reading_plans();
         let (mark, said) = match (&app.plans_error, reading) {
-            (Some(why), _) => ("!".fg(BAD), why.as_str()),
+            (Some(why), _) => (WRONG.fg(BAD), why.as_str()),
             (None, true) => (
                 spinner(app.frame).fg(ACCENT),
                 "Asking every account what is left",
@@ -1051,7 +1054,7 @@ impl Ui<'_> {
                     None => "no reset named".into(),
                 };
                 let (symbol, color) = match left {
-                    _ if past || failed.is_some() => ("○", Style::new()),
+                    _ if past || failed.is_some() => (IDLE, Style::new()),
                     left => left_mark(left),
                 };
                 let full = (left / 100.0 * bar_w as f64).round() as usize;
@@ -1120,7 +1123,7 @@ impl Ui<'_> {
         let width = usize::from(area.width);
         let mut above = Prose::new(width.saturating_sub(2));
         if let Some(why) = &app.merge_queues_error {
-            above.point("!".fg(BAD), why, Style::new());
+            above.point(WRONG.fg(BAD), why, Style::new());
         } else if app.merge_queues.is_null() {
             let mark = spinner(app.frame).fg(ACCENT);
             above.point(mark, "Asking GitHub for the merge queues", Style::new());
@@ -1131,7 +1134,7 @@ impl Ui<'_> {
                 continue;
             }
             let (mark, none) = match read["error"].is_string() {
-                true => ("!".fg(BAD), ""),
+                true => (WRONG.fg(BAD), ""),
                 false => (" ".into(), "no PR in the merge queue, "),
             };
             let text = format!("{repo}: {none}{}", merge_queue_read(read));
@@ -1256,7 +1259,7 @@ impl Ui<'_> {
                 true => why.into(),
                 false => format!("{name}: {why}"),
             };
-            above.point("!".fg(BAD), &said, Style::new());
+            above.point(WRONG.fg(BAD), &said, Style::new());
         }
         let mut list = self.above(area, above);
         let rows = app.rows(Tab::Bots);
@@ -1310,9 +1313,9 @@ impl Ui<'_> {
             ];
             let (symbol, style) = match bot["runs"][0]["ok"].as_bool() {
                 _ if bot["running"].is_object() => (spinner(app.frame), Style::new().fg(ACCENT)),
-                Some(false) => ("!", BOLD.fg(BAD)),
-                _ if bot["paused"] == true || bot["stopped"] == true => ("‖", BOLD.fg(NEEDS)),
-                _ => ("○", Style::new()),
+                Some(false) => (WRONG, BOLD.fg(BAD)),
+                _ if bot["paused"] == true || bot["stopped"] == true => (PAUSED, BOLD.fg(NEEDS)),
+                _ => (IDLE, Style::new()),
             };
             (Span::styled(symbol, style), columns(texts, most))
         })
@@ -1468,13 +1471,13 @@ impl Ui<'_> {
                 }
                 out.gap();
                 let symbols = [
-                    ("?", NEEDS, "asks you a question"),
-                    ("✓", GOOD, "ready to merge"),
-                    ("!", BAD, "blocked or nearly used up"),
+                    (ASKS, NEEDS, "asks you a question"),
+                    (DONE, GOOD, "ready to merge"),
+                    (WRONG, BAD, "blocked or nearly used up"),
                     (spinner(app.frame), ACCENT, "its agent or check is working"),
-                    ("○", Color::Reset, "idle, or not known"),
-                    ("▸", GOOD, "starts next"),
-                    ("·", Color::Reset, "waits for something else"),
+                    (IDLE, Color::Reset, "idle, or not known"),
+                    (NEXT, GOOD, "starts next"),
+                    (WAITS, Color::Reset, "waits for something else"),
                     ("▾", NEEDS, "a quarter or less is left"),
                     (SENT, Color::Reset, "full send is on"),
                 ];
@@ -1526,9 +1529,9 @@ impl Ui<'_> {
                                 Some(Level::Auto) => {
                                     ("●".fg(GOOD), "auto: lanes start by themselves")
                                 }
-                                Some(Level::Watch) => ("○".fg(GOOD), "watch: its items wait"),
-                                Some(Level::Off) => (Span::raw("○"), "off: its items wait"),
-                                None => (Span::raw("○"), "its level was not read yet"),
+                                Some(Level::Watch) => (IDLE.fg(GOOD), "watch: its items wait"),
+                                Some(Level::Off) => (Span::raw(IDLE), "off: its items wait"),
+                                None => (Span::raw(IDLE), "its level was not read yet"),
                             };
                             let name = inner.saturating_sub(4 + what.len());
                             let on = if many { app.machine_name(machine) } else { "" };
@@ -1794,7 +1797,7 @@ impl Ui<'_> {
                             }
                             Some(Err(why)) => format!("What was checked cannot be read: {why}"),
                         };
-                        out.point("?".fg(NEEDS), &why, Style::new());
+                        out.point(ASKS.fg(NEEDS), &why, Style::new());
                         out.0.extend(self.item(app, row, inner));
                     }
                 }
@@ -1898,7 +1901,7 @@ fn account_name(row: &Value) -> String {
 
 fn left_mark(left: f64) -> (&'static str, Style) {
     match left {
-        ..=10.0 => ("!", Style::new().fg(BAD)),
+        ..=10.0 => (WRONG, Style::new().fg(BAD)),
         ..=25.0 => ("▾", Style::new().fg(NEEDS)),
         _ => (" ", Style::new().fg(ACCENT)),
     }
@@ -1930,10 +1933,10 @@ fn account(app: &App, row: &Value) -> ((&'static str, Style), [String; 4]) {
                 true => why.into(),
                 false => format!("{says}. Not read again: {why}"),
             };
-            ("!", Style::new().fg(BAD))
+            (WRONG, Style::new().fg(BAD))
         }
         (None, Some((left, _))) => left_mark(*left),
-        (None, None) => ("○", Style::new()),
+        (None, None) => (IDLE, Style::new()),
     };
     let all = app.plans.iter().flatten();
     let mut machines = all.map(|r| str(r, "machine"));
@@ -2033,7 +2036,7 @@ impl Prose {
     fn note(&mut self, frame: usize, read: Option<Result<&str, &str>>, what: &str, empty: bool) {
         let (mark, text) = match read {
             None => (spinner(frame).fg(ACCENT), format!("Reading {what}")),
-            Some(Err(why)) => ("!".fg(BAD), format!("Could not read {what}: {why}")),
+            Some(Err(why)) => (WRONG.fg(BAD), format!("Could not read {what}: {why}")),
             Some(Ok("")) if empty => (" ".into(), "No match".into()),
             Some(Ok(said)) => (" ".into(), said.into()),
         };
@@ -2082,7 +2085,7 @@ fn before_merge(out: &mut Prose, page: &MergePage, commit: &str, github: Option<
     out.strong("Who", &page.merges.said());
     if !page.head.as_deref().is_some_and(|h| h.starts_with(commit)) {
         let moved = "the lane handed off another commit since: esc, then m again";
-        out.point("!".fg(BAD), moved, Style::new());
+        out.point(WRONG.fg(BAD), moved, Style::new());
     }
     for s in &page.sections {
         out.head(&s.name);
@@ -2159,7 +2162,7 @@ fn prose(out: &mut Prose, s: &LaneStory) {
         out.head("Questions");
     }
     for q in &s.questions {
-        let mark = if q.open { "?".fg(NEEDS) } else { "·".into() };
+        let mark = if q.open { ASKS.fg(NEEDS) } else { WAITS.into() };
         out.point(mark, &q.question, Style::new());
         for answer in &q.answers {
             out.point(" ".into(), &format!("↳ {answer}"), Style::new());
@@ -2171,9 +2174,9 @@ fn prose(out: &mut Prose, s: &LaneStory) {
     for f in &s.findings {
         let became = f.outcome.as_ref().unwrap_or(&f.status);
         let mark = match became.as_str() {
-            _ if f.blocks => "!".fg(BAD),
-            "fixed" => "✓".fg(GOOD),
-            _ => "·".into(),
+            _ if f.blocks => WRONG.fg(BAD),
+            "fixed" => DONE.fg(GOOD),
+            _ => WAITS.into(),
         };
         out.point(mark, &f.title, Style::new());
         let line = f.line.map_or(String::new(), |n| format!(":{n}"));
@@ -2195,7 +2198,7 @@ fn prose(out: &mut Prose, s: &LaneStory) {
         out.head("Decisions");
     }
     for d in &s.decisions {
-        out.point("·".into(), d, Style::new());
+        out.point(WAITS.into(), d, Style::new());
     }
 }
 
@@ -2204,7 +2207,7 @@ fn checks(out: &mut Prose, s: &LaneStory) {
         out.head("Checks");
     }
     for cost in &s.costs {
-        out.point("·".into(), cost, Style::new());
+        out.point(WAITS.into(), cost, Style::new());
     }
     for c in s.checks.iter().rev() {
         let said = [&c.decision, &c.result, &c.outcome]
@@ -2213,10 +2216,10 @@ fn checks(out: &mut Prose, s: &LaneStory) {
             .next();
         let said = said.map_or("?", String::as_str);
         let mark = match said {
-            "yes" | "pass" => "✓".fg(GOOD),
-            "no" | "fail" => "!".fg(BAD),
-            _ if c.exit.is_some_and(|n| n != 0) => "!".fg(BAD),
-            _ => "·".into(),
+            "yes" | "pass" => DONE.fg(GOOD),
+            "no" | "fail" => WRONG.fg(BAD),
+            _ if c.exit.is_some_and(|n| n != 0) => WRONG.fg(BAD),
+            _ => WAITS.into(),
         };
         let name = c.check.as_deref().unwrap_or("?");
         let head = short(c.head_sha.as_deref().unwrap_or_default());
@@ -2245,24 +2248,24 @@ fn plan(out: &mut Prose, s: &LaneStory) {
 
 fn state(waiting: Option<&Value>, lane: Option<&Value>, frame: usize) -> (&'static str, Style) {
     match waiting.map(|r| (str(r, "group"), needs_owner(r))) {
-        Some(("question", true)) => ("?", BOLD.fg(NEEDS)),
-        Some(("ready", _)) => ("✓", BOLD.fg(GOOD)),
-        Some(("blocked" | "queue", _)) => ("!", BOLD.fg(BAD)),
-        Some(("repo", _)) => ("·", Style::new()),
+        Some(("question", true)) => (ASKS, BOLD.fg(NEEDS)),
+        Some(("ready", _)) => (DONE, BOLD.fg(GOOD)),
+        Some(("blocked" | "queue", _)) => (WRONG, BOLD.fg(BAD)),
+        Some(("repo", _)) => (WAITS, Style::new()),
         _ if lane.is_some_and(works) => (spinner(frame), Style::new().fg(ACCENT)),
-        Some(("question" | "choice", _)) => ("·", Style::new()),
-        _ => ("○", Style::new()),
+        Some(("question" | "choice", _)) => (WAITS, Style::new()),
+        _ => (IDLE, Style::new()),
     }
 }
 
 fn queue_state(item: &Value) -> (&'static str, Style) {
     if item["stage"] == "question" {
-        return ("?", BOLD.fg(NEEDS));
+        return (ASKS, BOLD.fg(NEEDS));
     }
     match item["waiting"].as_str() {
-        None => ("▸", BOLD.fg(GOOD)),
-        Some(why) if why.starts_with("its start failed") => ("!", BOLD.fg(BAD)),
-        Some(_) => ("·", Style::new()),
+        None => (NEXT, BOLD.fg(GOOD)),
+        Some(why) if why.starts_with("its start failed") => (WRONG, BOLD.fg(BAD)),
+        Some(_) => (WAITS, Style::new()),
     }
 }
 
@@ -2288,7 +2291,7 @@ fn machine_says(app: &App, machine: &str) -> (Span<'static>, String) {
         let symbol = if read_whole(read) {
             " ".into()
         } else {
-            "!".fg(BAD)
+            WRONG.fg(BAD)
         };
         let open = match read["age_secs"].is_u64() {
             true => format!(
@@ -2306,13 +2309,15 @@ fn machine_says(app: &App, machine: &str) -> (Span<'static>, String) {
         queue["limits"]["machine"].as_u64(),
         queue["stopped"].as_str(),
     ) {
-        _ if app.is_paused(machine) => ("‖".fg(NEEDS), format!("paused, no lane starts. {lanes}")),
+        _ if app.is_paused(machine) => {
+            (PAUSED.fg(NEEDS), format!("paused, no lane starts. {lanes}"))
+        }
         (None, _) => (
-            "!".fg(BAD),
+            WRONG.fg(BAD),
             format!("no limit is set, so no lane starts. {lanes}"),
         ),
         (_, Some(why)) => (
-            "!".fg(BAD),
+            WRONG.fg(BAD),
             format!("{lanes}. The last start failed: {why}"),
         ),
         (Some(n), None) => (
@@ -2413,8 +2418,8 @@ fn bot_item(app: &App, bot: &Value, width: usize) -> Vec<Line<'static>> {
     }
     for run in runs {
         let mark = match run["ok"] == true {
-            true => "✓".fg(GOOD),
-            false => "!".fg(BAD),
+            true => DONE.fg(GOOD),
+            false => WRONG.fg(BAD),
         };
         out.point(mark, &ran(run), Style::new());
         if let Some(said) = run["said"].as_str() {
@@ -2454,7 +2459,11 @@ fn window(selected: usize, len: usize, room: usize) -> usize {
 }
 
 fn pointer(on: bool) -> Span<'static> {
-    if on { "▌ ".fg(ACCENT) } else { "  ".into() }
+    if on {
+        format!("{BAR} ").fg(ACCENT)
+    } else {
+        "  ".into()
+    }
 }
 
 fn issue_line(new: &New, issue: &Issue, at: usize, width: usize) -> Line<'static> {
@@ -2606,8 +2615,6 @@ fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
     let next = str(row, "next_action");
     work::waits_for(str(row, "status"), row["blocker"].as_str(), next)
 }
-
-const SENT: &str = "»";
 
 const FULL_SEND: [&str; 4] = [
     "The repo's orchestrator merges this lane at any risk once its checks pass, without asking you.",
