@@ -47,7 +47,6 @@ impl Ui<'_> {
             " " => self.theme.grey(),
             _ => Style::new(),
         };
-        // On a small screen the item needs the lines.
         let most = if gap == 0 && !app.needs().is_empty() {
             1
         } else {
