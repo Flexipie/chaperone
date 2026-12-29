@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::child;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::output::{CliError, Outcome};
 
@@ -18,12 +19,21 @@ const FILES: &[(&str, &[u8], bool)] = include!(concat!(env!("OUT_DIR"), "/plugin
 /// The plugin's name and its marketplace's.
 const NAME: &str = "chaperone";
 const ID: &str = "chaperone@chaperone";
+const HOOKS: &str = "hooks/hooks.json";
+/// Where `install` puts the file's hash, which each hook call then passes on.
+const HOOKS_SHA: &str = "HOOKS_SHA";
 const CLAUDE_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn marketplace_dir() -> Result<PathBuf, CliError> {
     dirs::data_dir()
         .map(|d| d.join("chaperone").join("marketplace"))
         .ok_or_else(|| CliError::Internal("no user data directory".into()))
+}
+
+/// None when no plugin is installed.
+pub fn installed_hooks() -> Option<String> {
+    let dir = marketplace_dir().ok()?;
+    std::fs::read_to_string(dir.join(NAME).join(HOOKS)).ok()
 }
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> CliError {
@@ -94,6 +104,10 @@ pub fn install(bin: &Path) -> Result<Outcome, CliError> {
             let mut v: Value = serde_json::from_slice(bytes).expect("plugin.json is JSON");
             v["version"] = json!(version);
             write(path, format!("{v:#}\n").as_bytes(), exec)?;
+        } else if rel == HOOKS {
+            let sha = format!("{:x}", Sha256::digest(bytes));
+            let text = String::from_utf8_lossy(bytes).replace(HOOKS_SHA, &sha);
+            write(path, text.as_bytes(), exec)?;
         } else {
             write(path, bytes, exec)?;
         }
