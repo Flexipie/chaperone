@@ -9,30 +9,31 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checks::{Recorded, check_event, invalid, one_line, recorded};
+use crate::full_send::{orchestrated, settles};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Ledger, LedgerError, Payload, Refusal, has_held,
 };
-use crate::orchestrators::{PAUSED, holds};
-use crate::queue::LANE_REPO;
+use crate::orchestrators::holds;
 use crate::work::OWNER_UI;
 
 /// The first answer to question `q.id`; the ones after it never count.
 const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
     AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'answered'
     AND json_extract(payload_json, '$.answers') = q.id)";
-/// A lane's product or scope question goes to a running orchestrator, not the owner, but for one
-/// that asks for a yes to a command (#632).
+/// A lane's product or scope question, and with full send on any but a one-way one, goes to a
+/// running orchestrator, not the owner, but for one that asks for a yes to a command (#632).
 static OWNERS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "(json_extract(q.payload_json, '$.reason') = 'question.one_way'
     OR json_extract(q.payload_json, '$.act') IS NOT NULL
     OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:question:' || q.id)
     OR (json_extract(q.payload_json, '$.by') = 'owner' AND NOT (
-      json_extract(q.payload_json, '$.reason') IN ('question.product', 'question.scope')
+      (json_extract(q.payload_json, '$.reason') IN ('question.product', 'question.scope') AND {}
+        OR {})
       AND EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND actor_session = q.actor_session
-        AND kind IN ('lane.claimed', 'lane.taken_over'))
-      AND EXISTS (SELECT 1 FROM lanes JOIN orchestrators o ON o.repo = {LANE_REPO}
-        WHERE lanes.id = q.lane_id AND NOT {PAUSED}))))"
+        AND kind IN ('lane.claimed', 'lane.taken_over')))))",
+        orchestrated("q.lane_id"),
+        settles("q.lane_id")
     )
 });
 /// `q` is a question, or a handoff that lists some. A reopened lane keeps its old ones closed.

@@ -165,7 +165,7 @@ pub enum QueueCmd {
     /// Let the repo's orchestrator merge one queued issue or open lane at any risk
     ///
     /// Let the repo's orchestrator merge one queued issue or open lane at any risk, without your
-    /// yes for each commit. Set on a queued issue, it holds for the lane that starts from it.
+    /// yes for each commit, answer its questions and waive its risks, size and rechecks. Set on a queued issue, it holds for the lane that starts from it.
     /// The verdict, the CI checks, a second review and people's threads hold a merge as before,
     /// and a repo whose `[risk] orchestrator` is "none" stays yours to merge. It ends when the
     /// lane is merged, done or cancelled. `on` is the owner's: an agent's session needs --said or

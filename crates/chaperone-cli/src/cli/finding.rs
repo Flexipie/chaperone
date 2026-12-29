@@ -65,7 +65,7 @@ pub struct WaiveArgs {
     pub finding: FindingArgs,
     /// fixed and disproved need --ref. scope, deferred and accepted are
     /// countersigned: written by a fresh session, one with no event on the
-    /// lane but its own such waivers
+    /// lane but its own such waivers, or the orchestrator while full send is on
     #[arg(long, value_parser = PossibleValuesParser::new(WAIVER_KINDS))]
     pub kind: String,
     /// The commit and test, the file:line, the owner text or the follow-up
@@ -75,7 +75,7 @@ pub struct WaiveArgs {
     /// Who you act as. A review's risk from lean7 on needs `owner` or
     /// `orchestrator` here; on a high-risk lane any session but the lane's own
     /// needs `owner`, as an `owner:` finding does on any lane, and --agent orchestrator is refused with it too,
-    /// but on a `cut:` finding of a lane that gave its own size reason
+    /// but on a `cut:` finding of a lane that gave its own size reason, or with full send on
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub by: Option<String>,
 }

@@ -74,14 +74,26 @@ pub struct Before {
     pub typed_after: bool,
 }
 
-/// What an orchestrator chose for the owner: an answer with its `why`, or a decision with its `what`.
+/// How the key of each waiver [`Ledger::choices`] lists starts. An answer's starts with
+/// `attention:choice:`, where an older binary reads no other event.
+pub(crate) const WAIVED: &str = "full_send:waived:";
+
+/// What an orchestrator chose for the owner: an answer with its `why`, or a waiver while full send
+/// was on.
 #[derive(Clone, Debug, Serialize)]
 pub struct Choice {
     pub id: i64,
     pub repo: String,
     pub work_id: i64,
     pub key: Option<String>,
-    pub question: i64,
+    /// None for a waiver.
+    pub question: Option<i64>,
+    /// The waived finding: the check that raised it, and its key.
+    #[serde(skip)]
+    pub finding: Option<(i64, String)>,
+    /// The commit a limit was waived on.
+    #[serde(skip)]
+    pub head: Option<String>,
     pub choice: String,
     pub why: String,
     pub chosen_at: String,
@@ -522,19 +534,29 @@ impl Ledger {
         limit: usize,
     ) -> Result<Vec<Choice>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
-            "SELECT id, repo, work, key, question, choice, why, at, instead, overruled_at FROM (
+            "SELECT id, repo, work, key, question, choice, why, at, instead, overruled_at,
+               check_event, finding, head FROM (
                SELECT a.id, coalesce({LANE_REPO}, '') AS repo, lanes.id AS work, source_id AS key,
                  json_extract(a.payload_json, '$.answers') AS question,
-                 json_extract(a.payload_json, '$.note') AS choice,
-                 json_extract(a.payload_json, '$.why') AS why, a.at,
+                 json_extract(a.payload_json, '$.check_event_id') AS check_event,
+                 json_extract(a.payload_json, '$.finding_key') AS finding,
+                 json_extract(a.payload_json, '$.head_sha') AS head,
+                 CASE a.kind WHEN 'finding.updated' THEN 'waived the finding: ' || f.title
+                   WHEN 'check.finished' THEN 'granted a ' || replace(json_extract(a.payload_json, '$.check'), '_', ' ')
+                   ELSE json_extract(a.payload_json, '$.note') END AS choice,
+                 coalesce(json_extract(a.payload_json, '$.why'), json_extract(a.payload_json, '$.reason'),
+                   json_extract(a.payload_json, '$.note')) AS why, a.at,
                  json_extract(o.payload_json, '$.note') AS instead, o.at AS overruled_at,
                  row_number() OVER (PARTITION BY lower(coalesce({LANE_REPO}, ''))
                    ORDER BY o.id IS NOT NULL, a.id DESC) AS place
                FROM events a JOIN lanes ON lanes.id = a.lane_id
+               LEFT JOIN findings f ON f.check_event_id = json_extract(a.payload_json, '$.check_event_id')
+                 AND f.finding_key = json_extract(a.payload_json, '$.finding_key')
                LEFT JOIN events o ON o.idempotency_key >= 'overruled:' || a.id || ':'
                  AND o.idempotency_key < 'overruled:' || a.id || ';'
-               WHERE a.idempotency_key >= 'attention:choice:'
-                 AND a.idempotency_key < 'attention:choice;' AND (?1 IS NULL OR a.id = ?1))
+               WHERE (a.idempotency_key >= 'attention:choice:' AND a.idempotency_key < 'attention:choice;'
+                   OR a.idempotency_key >= 'full_send:waived:' AND a.idempotency_key < 'full_send:waived;')
+                 AND (?1 IS NULL OR a.id = ?1))
              WHERE (?2 IS NULL OR repo = ?2 COLLATE NOCASE) AND place <= ?3
              ORDER BY overruled_at IS NOT NULL, id DESC"
         ))?;
@@ -545,6 +567,8 @@ impl Ledger {
                 work_id: r.get(2)?,
                 key: r.get(3)?,
                 question: r.get(4)?,
+                finding: Option::zip(r.get(10)?, r.get(11)?),
+                head: r.get(12)?,
                 choice: r.get(5)?,
                 why: r.get(6)?,
                 chosen_at: r.get(7)?,
@@ -553,6 +577,17 @@ impl Ledger {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether the choice is a waiver, and still what its finding or size rests on: a newer one,
+    /// the owner's too, is not this choice's to take back. A lane's own size reason lifts nothing.
+    pub fn waiver_stands(&self, choice: &Choice) -> Result<bool, LedgerError> {
+        let sql = "SELECT 1 FROM findings WHERE event_id = ?1 AND status = 'waived'
+             UNION ALL SELECT 1 WHERE ?1 = (SELECT max(id) FROM events WHERE lane_id = ?2
+               AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'size_waiver'
+               AND coalesce(json_extract(payload_json, '$.lines'),
+                 json_extract(payload_json, '$.reason')) IS NOT NULL)";
+        exists(self.conn(), sql, params![choice.id, choice.work_id])
     }
 
     /// The owner's words over a choice, once: a second is refused.

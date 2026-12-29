@@ -89,7 +89,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | --- | --- | --- |
 | `check.requested` | `reviews record`, job not done | `check` (`local_review` or `pr_review`), `job`, `head_sha`, `review {status, phase, source, pr_ref, branch, repo}` |
 | `check.finished` | `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `explain`, `reviews record`, a ready `work handoff` `queue run` (a `tests` pass read from CI) and `suite record` (a suite another machine ran) | `check`, `outcome`, `head_sha`, `producer`, optional `evidence_ref`, and the check's own fields (next section) |
-| `finding.updated` | `finding dispute`, `waive`, `answer`, `overturn`, `label`; a recheck in `check run review` | `check_event_id`, `finding_key`, `status`, `reason`, `head_sha` (the commit that fixes it, with `fixed`), `waiver {kind, ref}` (with `waived`; `kind` is `fixed`, `disproved`, `scope`, `deferred` or `accepted`), `label` (`wrong`, `intentional`, `did_not_matter` or `fixed`; `status` is then unchanged; `wrong` on a risk that blocks is the lane's proof, which a recheck rules on), `producer` (a recheck's ruling) |
+| `finding.updated` | `finding dispute`, `waive`, `answer`, `overturn`, `label`; a recheck in `check run review` | `check_event_id`, `finding_key`, `status`, `reason`, `head_sha` (the commit that fixes it, with `fixed`), `waiver {kind, ref}` (with `waived`; `kind` is `fixed`, `disproved`, `scope`, `deferred` or `accepted`), `label` (`wrong`, `intentional`, `did_not_matter` or `fixed`; `status` is then unchanged; `wrong` on a risk that blocks is the lane's proof, which a recheck rules on), `producer` (a recheck's ruling), `full_send` (an orchestrator's waiver while it was on, as on `pr.merged`) |
 
 A finding starts `open`. `open`, `verified` and `disputed` are unsettled. "Lane" is a session that has
 held the lane, "independent" one that never has, and the owner's words count as either.
@@ -182,7 +182,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `orchestrator.summarized` | `summarize` | `repo`, `session`, `summary` |
 | `orchestrator.paused` | `queue pause --orchestrator`, `queue resume --orchestrator` | `repo`, `on` (false is a resume); the newest stands |
 | `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (queued keys put first), `start_after` (keys), `merge_before` and `merge_after` (work ids whose PRs merge after and before the ready lane's) |
-| `orchestrator.overruled` | `overrule` | `repo`, `choice` (the answer's event id), `what` (the choice), `note` (what to do instead), `question` (the `asked` that tells the lane, or null) |
+| `orchestrator.overruled` | `overrule` | `repo`, `choice` (the event id of the answer, or of the waiver made while full send was on), `what` (the choice), `note` (what to do instead), `question` (the `asked` that tells the lane, or null) |
 
 A repo's level is `auto` when its `queue.switched` is on, else `watch` when its
 `orchestrator.switched` is, else `off`.
@@ -276,6 +276,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `evidence_files` | claim | `{path, sha256, bytes, truncated, redactions}` each |
 | `small_change` | claim | `{from, code_lines, note}`: the last commit whose smoke passed, the code lines since, why it still holds |
 | `note` | waivers | The reason, one line |
+| `full_send` | waivers | Only an orchestrator's while it was on: `{event, by, at}`, as on `pr.merged`. The `idempotency_key` starts `full_send:waived:`; that of an answer the owner can overrule starts `attention:choice:` |
 | `lines` | `size_waiver` | The raised `code_lines` limit; none on the lane's own reason, which lifts no gate |
 | `rounds` | `rounds_waiver` | The raised `review_rounds` limit |
 | `threads` | `threads_waiver` | How many unresolved threads of people it merged over |

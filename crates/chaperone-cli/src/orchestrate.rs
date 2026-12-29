@@ -9,13 +9,13 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use chaperone_core::checks::{AskInput, AttentionInput, NOTE_CHARS};
+use chaperone_core::checks::{AskInput, AttentionInput, FindingMove, NOTE_CHARS};
 use chaperone_core::child;
 use chaperone_core::extra;
 use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal, lock_orchestrators};
 use chaperone_core::merge::{prompt_agent, runs_agent, short};
-use chaperone_core::orchestrators::{Before, Orchestrator, Order, is_off};
+use chaperone_core::orchestrators::{Before, Choice, Orchestrator, Order, is_off};
 use chaperone_core::overlap;
 use chaperone_core::pipeline;
 use chaperone_core::queue::{Elsewhere, Level, Mark, QueueItem, refused_plan};
@@ -1567,6 +1567,30 @@ fn tell_lane(
     }
 }
 
+/// A recheck stays granted: it may have run.
+fn take_back(ledger: &Ledger, who: &Actor, choice: &Choice, why: &str) -> Result<(), CliError> {
+    if !ledger.waiver_stands(choice)? {
+        return Ok(());
+    }
+    match (&choice.finding, &choice.head) {
+        (Some((event, key)), _) => {
+            let input = FindingMove {
+                check_event_id: *event,
+                finding_key: key.clone(),
+                status: "verified".into(),
+                reason: Some(why.into()),
+                ..FindingMove::default()
+            };
+            ledger.finding_update(who, &input, false)??;
+        }
+        (None, Some(head)) => {
+            ledger.size_overturn(who, choice.work_id, head, why)??;
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
 pub fn overrule(
     ledger: &Ledger,
     db: &Path,
@@ -1595,9 +1619,15 @@ pub fn overrule(
     let work = open.map(|l| l.item.id);
     let (mut question, mut told) = (None, Value::Null);
     if let Some(work) = work {
+        take_back(ledger, &who, &choice, instead)?;
         let what = format!(
             "What replaces the orchestrator's choice, which the owner overruled: {}",
-            choice.choice
+            // A finding's title is the reviewer's, and may break the line.
+            choice
+                .choice
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
         );
         let (id, answer) = tell_lane(
             ledger,

@@ -7416,15 +7416,65 @@ fn a_granted_recheck_counts_for_the_high_risk_review() {
         fix(n, "open");
         assert_eq!(lane.prompts(RECHECK).len(), n);
     }
-    let out = fix(4, "fixed");
-    assert!(
-        out["stopped"]["why"]
-            .to_string()
-            .contains("no recheck is left"),
-        "{out}"
-    );
+    let none_left = |out: &Value| {
+        let why = out["stopped"]["why"].to_string();
+        assert!(why.contains("no recheck is left"), "{why}");
+        why
+    };
+    let why = none_left(&fix(4, "open"));
+    assert!(why.contains("--to owner"), "{why}");
     assert_eq!(lane.prompts(RECHECK).len(), 3);
     let (code, out) = lane.run("owner", &grant);
+    assert_eq!(code, 0, "{out}");
+    lane.verify();
+    assert_eq!(lane.prompts(RECHECK).len(), 4);
+
+    none_left(&fix(5, "fixed"));
+    let (_, err) = lane.run("orchestrator", &grant);
+    assert!(err.to_string().contains("another is the owner's"), "{err}");
+    let on = ["queue", "full-send", "on", "1"];
+    assert_eq!(lane.run("owner", &on).0, 0);
+    let theirs = |why: String| {
+        assert!(
+            why.contains("the owner decides") && why.contains("finding waive"),
+            "{why}"
+        );
+    };
+    theirs(none_left(&lane.verify()));
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    db.execute_batch(
+        "UPDATE lanes SET repo_slug = 'o/r';
+         INSERT INTO orchestrators (repo, path, max_context, session)
+           VALUES ('o/r', '/', 1000, 'orchestrator')",
+    )
+    .unwrap();
+    let gh = lane.dir.path().join("bin/gh");
+    let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let tip = format!(
+        "case \"$*\" in *defaultBranchRef*|*qualifiedName*) \
+         echo main $(git -C {wt:?} rev-parse refs/remotes/origin/main); exit;; esac\n",
+        wt = lane.wt
+    );
+    common::program(&gh, tip + &was);
+    // `queue resume` would start another session in the lease.
+    let paused = |on: bool| {
+        let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
+        let owner = chaperone_core::ledger::Actor {
+            agent: Some("owner".into()),
+            session: Some("cli".into()),
+        };
+        let done = ledger.orchestrator_pause(&owner, "o/r", on, false);
+        done.unwrap().unwrap();
+    };
+    paused(true);
+    theirs(none_left(&lane.verify()));
+    paused(false);
+    let why = none_left(&lane.verify());
+    let asks = why.contains("the orchestrator decides")
+        && why.contains("--to owner")
+        && !why.contains("finding waive");
+    assert!(asks, "{why}");
+    let (code, out) = lane.run("orchestrator", &grant);
     assert_eq!(code, 0, "{out}");
     assert_eq!(lane.verify()["stopped"], Value::Null);
     assert_eq!(lane.high("x")["status"], "fixed");
