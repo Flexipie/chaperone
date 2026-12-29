@@ -89,7 +89,8 @@ impl Setup {
     /// The answer 15 hours into 2026-06-10.
     fn daily(&self) -> Value {
         let now = self.at(TODAY, "+15 hours");
-        self.ledger.daily(&now).unwrap().unwrap()
+        let prs = self.ledger.merged_prs(&now).unwrap();
+        self.ledger.daily(&now, "here", prs).unwrap().unwrap()
     }
 }
 
@@ -357,4 +358,51 @@ fn each_pr_of_a_lane_has_the_tier_of_its_own_head() {
         by_pr(&s.daily()),
         [("p#1", vec!["merged"]), ("p#2", vec![])]
     );
+}
+
+#[test]
+fn the_median_over_machines_is_of_the_lanes_behind_it() {
+    let s = Setup::new();
+    let pr = |machine: &str, hours: f64, repo: Value| {
+        json!({"machine": machine, "work_id": 1, "repo": repo, "pr": "p", "new_tokens": 10,
+            "merged_at": s.at(TODAY, "+1 hour"), "start_to_merge_h": hours, "stepped_in": []})
+    };
+    let mut prs = vec![
+        pr("here", 1.0, json!("o/r")),
+        pr("server", 2.0, json!("O/R")),
+        pr("server", 9.0, json!("o/other")),
+    ];
+    prs[2]["work_id"] = json!(2);
+    let mut old = pr("server", 100.0, json!("o/old"));
+    old["merged_at"] = json!(s.at(0, "-8 days"));
+    let mut no_time = pr("server", 100.0, json!("o/none"));
+    no_time["merged_at"] = Value::Null;
+    prs.extend([old, no_time]);
+    let now = s.at(TODAY, "+15 hours");
+    let out = s.ledger.daily(&now, "here", prs).unwrap().unwrap();
+    let all = json!([1, "server:1", "server:2"]);
+    assert_eq!(
+        out["total"]["today"]["now"]["start_to_merge_h"],
+        json!({"value": 2.0, "lanes": all})
+    );
+    let repos = out["repos"].as_array().unwrap();
+    let names: Vec<&Value> = repos.iter().map(|r| &r["repo"]).collect();
+    assert_eq!(names, ["o/other", "o/r"]);
+    let shared = &repos[1]["week"]["now"]["merged"];
+    assert_eq!(*shared, json!({"value": 2, "lanes": [1, "server:1"]}));
+    assert_eq!(out["prs"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn the_rows_for_another_machine_reach_a_day_further_back() {
+    let s = Setup::new();
+    let now = s.at(TODAY, "+15 hours");
+    for by in ["-161 hours", "-200 hours"] {
+        let lane = s.lane("o/r", "low", "low");
+        s.merged(lane, &format!("p#{lane}"), "queue", &s.at(0, by));
+    }
+    let rows = s.ledger.merged_prs(&now).unwrap();
+    let lanes: Vec<&Value> = rows.iter().map(|r| &r["work_id"]).collect();
+    assert_eq!(lanes, [1]);
+    assert_eq!(s.daily()["prs"], json!([]));
 }

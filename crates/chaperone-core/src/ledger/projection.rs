@@ -37,10 +37,10 @@ pub(crate) fn project(
     head: Option<&str>,
 ) -> Result<FactBundle, LedgerError> {
     let mut f = FactBundle::default();
-    let (id, hash, kind): (Option<String>, Option<String>, String) = conn.query_row(
-        "SELECT pipeline_id, pipeline_hash, kind FROM lanes WHERE id = ?1",
+    let (id, hash): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT pipeline_id, pipeline_hash FROM lanes WHERE id = ?1",
         [lane_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     // The write rule alone does not cover a record from before the claim or
     // from an older binary.
@@ -51,9 +51,6 @@ pub(crate) fn project(
         f.set("pipeline.id", id.as_str())
             .set("pipeline.hash", hash.as_str());
     }
-    // The declared kind; the pipelines read the harness diff's
-    // `commit.changes_code` instead.
-    f.set("lane.changes_code", kind == "code");
     if let Some(head) = head {
         f.set("commit.sha", head);
     }
@@ -72,9 +69,6 @@ pub(crate) fn project(
     // The newest daisy job finished per review check. Daisy's ids only go
     // up, so a late finish of an older job never moves the lane back.
     let mut newest_job = BTreeMap::new();
-    // The first time each quality gate (outcome, reason) was recorded, and
-    // the latest one's key.
-    let (mut qg_first, mut qg_latest) = (BTreeMap::new(), None);
     let mut review_state = "absent";
     // What the pipelines read: the harness's newest result of each check on
     // the commit handed off, the newest smoke a session claimed there, the
@@ -125,10 +119,6 @@ pub(crate) fn project(
                 }
             }
         }
-        let pr_set = p.changed.get("pr_ref").is_some_and(|c| !c.to.is_null());
-        if pr_set && matches!(f.get("pr.opened_at"), Fact::Absent) {
-            f.set("pr.opened_at", Fact::Time(e.at.clone()));
-        }
         let job = p.rest.get("job").map(Value::to_string);
         match (e.kind, p.check.as_deref()) {
             (EventKind::CheckRequested, _) => {
@@ -138,17 +128,7 @@ pub(crate) fn project(
                 let ran = p.outcome.as_deref() == Some("ran");
                 let text = |key: &str| p.rest.get(key).and_then(Value::as_str);
                 match check {
-                    "plan_check" | "merge_verdict"
-                        if harness_only && !harness && plan_waiver(p).is_none() => {}
-                    "plan_check" | "quality_gate" => {
-                        set(&mut f, &format!("{check}.outcome"), p.outcome.as_deref());
-                        set(&mut f, &format!("{check}.reason"), text("reason"));
-                        if check == "quality_gate" {
-                            let key = (p.outcome.clone(), text("reason").map(String::from));
-                            qg_first.entry(key.clone()).or_insert_with(|| e.at.clone());
-                            qg_latest = Some(key);
-                        }
-                    }
+                    "merge_verdict" if harness_only && !harness => {}
                     "merge_verdict" if ran => {
                         set(&mut f, "verdict.decision", text("decision"));
                         set(&mut f, "verdict.sha", p.head_sha.as_deref());
@@ -193,11 +173,6 @@ pub(crate) fn project(
             }
             _ => {}
         }
-    }
-    // Recording the same result again after the PR keeps its first time; a
-    // different result is timed from when it was first recorded.
-    if let Some(at) = qg_latest.and_then(|k| qg_first.remove(&k)) {
-        f.set("quality_gate.at", Fact::Time(at));
     }
     f.set("smoke.recorded", smoke)
         .set("kept_tests.recorded", kept)
@@ -427,7 +402,6 @@ mod tests {
 
     use super::*;
     use crate::ledger::{Actor, Applied, Change, Finding, Findings, Ledger, Mutation, Payload};
-    use crate::pipeline::{Phase, Pipeline, Route};
 
     const T: [&str; 4] = [
         "2026-11-03T00:00:00.000Z",
@@ -481,13 +455,6 @@ mod tests {
                 Applied::Committed(e) => e,
                 other => panic!("{other:?}"),
             }
-        }
-
-        fn change(&self, kind: EventKind, field: &str, from: Value, to: Value, at: &str) {
-            let mut p = Payload::default();
-            p.changed.insert(field.into(), Change { from, to });
-            p.lease_secs = kind.leases().then_some(60);
-            self.apply(kind, p, at);
         }
 
         fn claim(&self) {
@@ -547,11 +514,10 @@ mod tests {
     }
 
     #[test]
-    fn stamp_kind_and_head() {
+    fn stamp_and_head() {
         let lane = Lane::new("code");
         let f = lane.facts();
         assert_eq!(f.get("pipeline.id"), &Fact::Absent);
-        assert_eq!(f.get("lane.changes_code"), &Fact::Bool(true));
         assert_eq!(f.get("commit.sha"), &Fact::Absent);
         lane.claim();
         let newest = crate::pipeline::current();
@@ -559,109 +525,6 @@ mod tests {
         assert_eq!(f.get("pipeline.id"), &s(&newest.id));
         assert_eq!(f.get("pipeline.hash"), &s(&newest.hash));
         assert_eq!(f.get("commit.sha"), &s("abc1234def"));
-        assert_eq!(
-            Lane::new("docs").facts().get("lane.changes_code"),
-            &Fact::Bool(false)
-        );
-    }
-
-    #[test]
-    fn plan_check_and_quality_gate_take_the_latest_outcome() {
-        let lane = Lane::new("docs");
-        for check in ["plan_check", "quality_gate"] {
-            lane.check(check, "skipped", json!({"reason": "docs"}), T[1]);
-            let f = lane.facts();
-            assert_eq!(f.get(&format!("{check}.outcome")), &s("skipped"));
-            assert_eq!(f.get(&format!("{check}.reason")), &s("docs"));
-            lane.check(check, "ran", json!({}), T[2]);
-            let f = lane.facts();
-            assert_eq!(f.get(&format!("{check}.outcome")), &s("ran"));
-            assert_eq!(f.get(&format!("{check}.reason")), &Fact::Absent);
-        }
-        assert_eq!(
-            lane.facts().get("quality_gate.at"),
-            &Fact::Time(T[2].into())
-        );
-        assert_eq!(lane.facts().get("plan_check.at"), &Fact::Absent);
-    }
-
-    /// v19's `quality_gate_before_pr` on projected times: the first quality
-    /// gate counts, so one recorded again after the PR does not deny.
-    #[test]
-    fn quality_gate_before_pr_on_projected_times() {
-        let doc = r#"
-schema = 1
-id = "t"
-
-[[gate]]
-id = "quality_gate_before_pr"
-fn = "event_before"
-args = { earlier = "quality_gate", later = "pr.opened" }
-
-[[transition]]
-id = "handoff"
-routes = ["code_pr"]
-to = "done"
-requires = ["quality_gate_before_pr"]
-"#;
-        let p = Pipeline::load(doc).unwrap();
-        let eval = |f: &FactBundle| p.evaluate("handoff", Route::CodePr, Phase::Done, f).is_ok();
-        let lane = Lane::new("code");
-        assert!(eval(&lane.facts()), "no PR yet: vacuous");
-        lane.change(
-            EventKind::LaneUpdated,
-            "pr_ref",
-            json!(null),
-            json!("o/r#1"),
-            T[1],
-        );
-        assert_eq!(lane.facts().get("pr.opened_at"), &Fact::Time(T[1].into()));
-        assert!(!eval(&lane.facts()), "PR with no quality gate");
-        lane.check("quality_gate", "ran", json!({}), T[2]);
-        assert!(!eval(&lane.facts()), "quality gate after the PR");
-
-        let lane = Lane::new("code");
-        lane.check("quality_gate", "ran", json!({}), T[1]);
-        lane.change(
-            EventKind::LaneUpdated,
-            "pr_ref",
-            json!(null),
-            json!("o/r#1"),
-            T[2],
-        );
-        lane.check("quality_gate", "ran", json!({}), T[3]);
-        assert!(eval(&lane.facts()));
-        // A later PR change does not move the time it opened.
-        lane.change(
-            EventKind::LaneUpdated,
-            "pr_ref",
-            json!("o/r#1"),
-            json!("o/r#2"),
-            T[3],
-        );
-        assert_eq!(lane.facts().get("pr.opened_at"), &Fact::Time(T[2].into()));
-
-        // A skip before the PR does not time a gate that ran after it.
-        let skip = Lane::new("code");
-        skip.check(
-            "quality_gate",
-            "skipped",
-            json!({"reason": "no_code"}),
-            T[1],
-        );
-        skip.change(
-            EventKind::LaneUpdated,
-            "pr_ref",
-            json!(null),
-            json!("o/r#1"),
-            T[2],
-        );
-        skip.check("quality_gate", "ran", json!({}), T[3]);
-        assert_eq!(
-            skip.facts().get("quality_gate.at"),
-            &Fact::Time(T[3].into())
-        );
-        assert!(!eval(&skip.facts()));
     }
 
     #[test]

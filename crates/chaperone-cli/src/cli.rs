@@ -390,9 +390,13 @@ pub enum Cmd {
         /// days beside the 7 before: how many, how many without the owner stepping
         /// in, the median hours from claim to merge and the mean of new tokens
         /// (not from the cache) a PR, each with its lanes; `prs` says by what the
-        /// owner stepped in
+        /// owner stepped in. Over every machine in machines.toml, of another one as
+        /// last read: `meta.source_freshness` has the age and why one was not read
         #[arg(long, group = "cohort", conflicts_with = "scan_reverts")]
         daily: bool,
+        /// This machine's merged PRs alone, for another machine's `--daily`
+        #[arg(long, hide = true, requires = "daily")]
+        rows: bool,
         /// First record each revert of a merged lane's PR on its repo's
         /// default branch (gh api), so `reverts` is known
         #[arg(long)]
