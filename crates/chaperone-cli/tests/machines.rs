@@ -2252,7 +2252,11 @@ fn without_the_owners_words_nothing_is_approved_or_merged_there() {
             let mut cmd = s.command("laptop", "lane", &[&args[..], more].concat());
             let out = cmd.env("CHAPERONE_WORK", "1").output().unwrap();
             let err = String::from_utf8(out.stderr).unwrap();
-            let why = if more.is_empty() { why } else { "cannot read" };
+            let why = if more.is_empty() {
+                why
+            } else {
+                "pass what they type with `--said"
+            };
             assert!(!out.status.success() && err.contains(why), "{err}");
         }
     }

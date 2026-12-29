@@ -380,11 +380,16 @@ fn here(db: &Path, cmd: &Cmd) -> Result<(), CliError> {
         _ => None,
     };
     if machine.is_some() && !matches!(Machines::named(db, machine), Ok(None)) {
-        return Err(refuse(
+        let instead = match cmd {
+            Cmd::Merge { .. } | Cmd::Approve { .. } => {
+                "ask them in this chat, and pass what they type with `--said \"<their words>\"`"
+            }
+            _ => "run it in a session on that machine",
+        };
+        return Err(refuse(format!(
             "the owner's yes is in this session's chat or this machine's ledger, which another \
-             machine cannot read: run it in a session on that machine"
-                .into(),
-        ));
+             machine cannot read: {instead}"
+        )));
     }
     Ok(())
 }
