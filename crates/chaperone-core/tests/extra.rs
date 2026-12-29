@@ -31,7 +31,6 @@ fn facts() -> Facts {
         stack: None,
         notes: None,
         max_nits: None,
-        rules: None,
         skipped: Vec::new(),
     }
 }

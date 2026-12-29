@@ -3,6 +3,8 @@
 December 2026, for #746. Does a review find more when its prompt has the base branch's rule files
 that match the changed files? Not on these changes: no gain, no loss.
 
+Taken out again in #830: it showed no gain, as reviewers open those files themselves.
+
 ## How
 
 `chaperone review eval`, 3 runs per build: main at b49280f7 and this change. 15 past changes:

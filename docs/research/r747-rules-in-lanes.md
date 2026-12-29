@@ -3,6 +3,8 @@
 December 2026, for #747. How many tokens does a lane use more when it is told which of the repo's rule
 files match its files, and reads them?
 
+Taken out again in #830: nothing showed that it helps, and agents get fewer rules and more trust.
+
 ## What Claude Code loads by itself
 
 Read in 349 transcripts of Claude Code 2.1.358 on one machine. It writes there what it puts in the

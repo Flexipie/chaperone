@@ -66,7 +66,6 @@ When a package.json of the repo has the `convex` package and the change touches 
 
 `chaperone check run plan --work $2 --file "$G/plan.md"`, again only after a real change to the plan, before any code. A lane
 that changes no code (all but `.md` files and `docs/`, plus the base profile's `[diff] code`) skips step 3, and 5 unless the profile has `[smoke]`.
-Read the files its `rules` names before you go on.
 
 For a bug, write the smoke script of step 5 now and record it before the first code commit; it must fail because of the bug:
 `chaperone check record --work $2 --check smoke --head "$(git rev-parse HEAD)" --outcome ran --run smoke-$2.sh`. The merge
@@ -113,7 +112,6 @@ watch. Only `verify` limits itself.
 With no question open, first say what the PR needs: `chaperone work words $2 "$G/words.json"`, `{"summary": .., "brief": {..}}`:
 what changed and what proves it; `goal`, `merge_case` (why it is safe to merge, or what is still open and why), `decisions`, `look_at`
 (`[{path, line, why}]`) and `check_by_hand` (only a person can). Store it again, whole, when a fix makes it untrue.
-Before each verify run `chaperone check run diff --work $2` and read the files its `rules` names.
 Then `chaperone verify --work $2 --hand-off`, plus `--smoke smoke-$2.sh` for your own smoke, a `--title` that fits when the base
 profile's `[pr]` has one, and `--ci-fix` when the commit only fixes a red CI, with `run_in_background: true` and its output not
 piped or redirected (a hook reads it). End the turn (up to 45 minutes) and commit nothing while it runs. `stopped` null: go to 7.

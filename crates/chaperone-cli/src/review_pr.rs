@@ -162,7 +162,7 @@ pub fn run(
         facts.over_cap = cap.map(|cap| (added as i64, cap));
     }
     let (test_bar, notes) = (facts.test_bar.as_deref(), facts.notes.as_deref());
-    plan.require(pipeline, &required, test_bar, notes, facts.rules.as_deref());
+    plan.require(pipeline, &required, test_bar, notes);
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
     let review = review::run(
         &plan.lenses,

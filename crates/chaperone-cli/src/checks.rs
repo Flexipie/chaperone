@@ -52,7 +52,6 @@ use crate::cli::{
 };
 use crate::entry::glob;
 use crate::high_risk;
-use crate::lane_rules;
 use crate::machines::ran_on;
 use crate::merge::risk;
 use crate::orchestrate::wake_for_lane;
@@ -64,8 +63,8 @@ use crate::tail;
 use crate::timer;
 use crate::work::{items, observed_head, one};
 use crate::worktree::{
-    Companion, RULE_DIRS, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in,
-    declares, pr_rules, repo_rules, review_notes,
+    Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
+    pr_rules, review_notes,
 };
 
 /// Where spawn and the skills call daisy (R15); `CHAPERONE_DAISY_CLI`
@@ -177,7 +176,6 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 }
                 return ran;
             }
-            let plan = file.clone();
             let ran = match (kind, file) {
                 (RunKind::Plan, Some(file)) => run_plan(ledger, db, work, &file, &actor),
                 (RunKind::Plan | RunKind::HighRiskReview, None) | (_, Some(_)) => Err(refuse(
@@ -193,20 +191,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             if let Err(CliError::Refused(Refusal::InvalidInput(why))) = &ran {
                 no_room_stops(ledger, &actor, work, why)?;
             }
-            match ran? {
-                Outcome::One(mut recorded) => {
-                    let told = match (kind, &plan) {
-                        (RunKind::Plan, Some(plan)) => lane_rules::for_plan(ledger, work, plan),
-                        (RunKind::Diff, _) => lane_rules::for_diff(ledger, db, work),
-                        _ => None,
-                    };
-                    if let Some(told) = told {
-                        recorded["rules"] = json!(told);
-                    }
-                    Ok(Outcome::One(recorded))
-                }
-                ran => Ok(ran),
-            }
+            ran
         }
         CheckCmd::Waive {
             kind,
@@ -658,17 +643,11 @@ pub fn verify(
     }
     let elapsed_ms = round.elapsed().as_millis() as u64;
     let rounds = pr_rounds(ledger, &item, work)?;
-    let mut out = json!({"work_id": work, "steps": steps, "stopped": stopped,
-        "elapsed_ms": elapsed_ms, "pr_rounds": rounds,
-        "unclosed_questions": ledger.answered_in_chat(work)?,
-        "words": ask_words(ledger, work)?, "hand_off": handed});
-    let measured = out["steps"].as_array().into_iter().flatten();
-    if measured.into_iter().any(|s| s["check"] == "diff")
-        && let Some(note) = lane_rules::note(ledger, db, work)
-    {
-        out["rules"] = json!(note);
-    }
-    one(out)
+    one(
+        json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
+               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?,
+               "words": ask_words(ledger, work)?, "hand_off": handed}),
+    )
 }
 
 fn runs_tests(facts: &FactBundle) -> bool {
@@ -700,11 +679,14 @@ const NITS: &str = "fix each of the `nits`, or keep it where it is wrong, and la
                     finding label <event> <key> --outcome fixed --commit <sha> --reason <what>`, \
                     or `--outcome wrong|intentional --reason <why it is wrong>`";
 const KEPT: &str = "Tidy-kept";
-const RULE_FILES: [&str; 5] = [
+const RULE_FILES: [&str; 8] = [
     ":(glob)**/AGENTS.md",
     ":(glob)**/CLAUDE.md",
     "CONTRIBUTING.md",
     "REVIEW.md",
+    ".agents/rules",
+    ".claude/rules",
+    ".cursor/rules",
     "docs/CONTRIBUTING.md",
 ];
 
@@ -1035,7 +1017,7 @@ fn same_code(dir: &Path, from: &str, head: &str, path: &str) -> bool {
 
 fn comment_rules(dir: &Path, base: &str) -> Result<String, CliError> {
     let args = ["grep", "-nIiwE", "comments|docstrings?|(code|doc) comment"];
-    let args = [&args[..], &[base, "--"], &RULE_FILES, &RULE_DIRS].concat();
+    let args = [&args[..], &[base, "--"], &RULE_FILES].concat();
     let deadline = Instant::now() + RUN_TIMEOUT;
     match git::git(Path::new("git"), dir, &args, deadline, DIFF_BYTES) {
         Ok((out, _)) => Ok(String::from_utf8_lossy(&out)
@@ -2946,14 +2928,7 @@ fn run_review(
     let (required, not_needed) = extra_lenses(pipeline, &wt, &input.head, &files)?;
     let bar = test_bar(&wt)?;
     let notes = notes(&wt)?.map(|n| n.text);
-    let rules = rules(&wt, &files)?;
-    plan.require(
-        pipeline,
-        &required,
-        bar.as_deref(),
-        notes.as_deref(),
-        rules.as_deref(),
-    );
+    plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
     plan.not_needed = not_needed;
     if ledger.risk(work, &input.head)?.tier == Tier::High {
         plan.second = review::second(pipeline).map_err(refuse)?;
@@ -3100,14 +3075,6 @@ pub(crate) fn notes(wt: &Path) -> Result<Option<ReviewNotes>, CliError> {
         wt,
         Instant::now() + RUN_TIMEOUT,
     )?)
-}
-
-/// The section on the base branch's rule files that match `files`.
-pub(crate) fn rules(wt: &Path, files: &[ChangedFile]) -> Result<Option<String>, CliError> {
-    let changed: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
-    let deadline = Instant::now() + RUN_TIMEOUT;
-    let (found, notes) = repo_rules(Path::new("git"), wt, deadline, &changed)?;
-    Ok(review::rules_section(&found, &notes))
 }
 
 /// Of `files`, the paths `notes`' `skip` names.
@@ -3375,7 +3342,6 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
         &required,
         test_bar(&wt)?.as_deref(),
         notes.as_deref(),
-        rules(&wt, &files)?.as_deref(),
     );
     let smoke = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
     let stands_in = matches!(
@@ -3465,7 +3431,7 @@ fn user_profile() -> Result<Option<(PathBuf, String)>, CliError> {
 /// most [`PLAN_BYTES`] of UTF-8 text that is not blank. It may sit outside
 /// the worktree, as plans are kept in the agent's own folder; it is the
 /// lane's text, given to the reviewer as fenced data and stored redacted.
-pub(crate) fn plan_text(path: &Path) -> Result<String, CliError> {
+fn plan_text(path: &Path) -> Result<String, CliError> {
     let bad = |why: &str| refuse(format!("plan {}: {why}", path.display()));
     match text_file(path, PLAN_BYTES) {
         Ok(text) if !text.trim().is_empty() => Ok(text),
@@ -3781,7 +3747,6 @@ pub(crate) fn change(
     let cap = review::cut_cap(lane_pipeline(item)?);
     let notes = notes(wt)?;
     let skipped = skipped(&files, notes.as_ref());
-    let rules = rules(wt, &files)?;
     let facts = Facts {
         base,
         head: head.into(),
@@ -3800,7 +3765,6 @@ pub(crate) fn change(
         skipped,
         max_nits: notes.as_ref().and_then(|n| n.max_nits),
         notes: notes.map(|n| n.text),
-        rules,
     };
     Ok((checkout, facts))
 }
