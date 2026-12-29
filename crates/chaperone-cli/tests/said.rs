@@ -990,23 +990,34 @@ fn a_question_opens_its_command_to_the_lane_that_asked_alone() {
     not_its_own("lane");
 }
 
+/// (case word-edge)
 #[test]
 fn of_the_options_only_the_yes_opens_the_command() {
     let chat = Chat::new();
     for (lanes, text, opens) in [
         ("4", "No", false),
         ("5", "yes,  do it", true),
-        ("6", "fine by me", true),
+        ("6", "fine by me", false),
         ("7", "no: not before the release", false),
+        ("8", "yes", true),
+        ("9", "\"OK\", go", true),
+        ("10", "Approved.", true),
+        ("11", "not now", false),
+        ("12", "yesterday", false),
     ] {
         let limit = ["queue", "limit", lanes];
         let id = chat.asked(&limit);
         chat.owner_answers(&id, text);
         match opens {
             true => assert!(chat.with(&limit, &id).0, "{text}"),
-            false => chat.opens_nothing(&limit, &id, "the owner answered question"),
+            false => chat.opens_nothing(&limit, &id, "starts with yes or ok or approved"),
         }
     }
+    let limit = ["queue", "limit", "13"];
+    let (_, out) = chat.asks_to("question.scope", &["yes", "ok, but later"], &limit);
+    let id = out["event_id"].to_string();
+    chat.owner_answers(&id, "ok, but later");
+    chat.opens_nothing(&limit, &id, "only its yes option");
     let before = chat.count("1");
     for options in [&["no", "later"][..], &["yes", "yes, later"]] {
         let (ok, out) = chat.asks_to("question.scope", options, &["queue", "limit", "7"]);
