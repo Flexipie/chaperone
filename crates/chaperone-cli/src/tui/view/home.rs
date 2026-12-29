@@ -246,7 +246,12 @@ impl Ui<'_> {
                 _ => most,
             };
             let text = match label {
-                "Where" => format!("{text}{there}"),
+                "Where" => {
+                    let key = str(row, "key");
+                    let named = bot_run(key).map(|run| format!("{run} in {}", str(row, "repo")));
+                    let text = named.map_or(text.into(), |named| text.replacen(key, &named, 1));
+                    format!("{text}{there}")
+                }
                 _ => text.into(),
             };
             out.field(

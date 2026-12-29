@@ -7,6 +7,7 @@ use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chaperone_core::bots;
 use chaperone_core::checks::{MergedInput, Recorded, never_held};
 use chaperone_core::child;
 use chaperone_core::cursor::{MAX_LIMIT, Page};
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 use crate::checks::refuse;
 use crate::cleanup;
 use crate::cli::{ActorArgs, WorkCmd};
+use crate::decision;
 use crate::explain;
 use crate::holds;
 use crate::lane_settings;
@@ -313,6 +315,7 @@ pub fn run(ledger: &Ledger, db: &Path, cmd: WorkCmd, meta: &mut Meta) -> Result<
                 None => None,
             };
             let mut item = value(got)?;
+            item["owner_decisions"] = decision::of_lane(ledger, id)?;
             item["slice"] = value(slice)?;
             let text = review::source_text(ledger, id)?;
             item["issue_text"] = match (&text["error"], &text["title"]) {
@@ -619,10 +622,17 @@ const SOURCE_TEXT_BYTES: usize = 64 * 1024;
 
 /// A github lane's issue as `gh` reads it now (`from: harness`), else the
 /// caller's text, else why gh could not (`{error}`): a lane starts either
-/// way, and its review is told which. A lane of another source has only the
+/// way, and its review is told which. A bot's lane has the task Chaperone ships. A lane of another source has only the
 /// caller's text, or none; `work create` refuses a github one whose
 /// `source_id` is not `owner/repo#N`.
 fn source_text(item: &WorkItem, supplied: Option<Value>) -> Option<Value> {
+    if item.source == bots::SOURCE {
+        let bot = bots::named(bots::of_key(item.source_id.as_deref()?)?);
+        return Some(match bot {
+            Ok(bot) => json!({"title": bot.title, "body": bot.task, "from": "chaperone"}),
+            Err(gone) => json!({"error": gone.to_string()}),
+        });
+    }
     let Some((repo, n)) = item
         .source_id
         .as_deref()

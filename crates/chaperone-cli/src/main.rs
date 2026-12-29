@@ -7,6 +7,7 @@ mod checks;
 mod cleanup;
 mod cli;
 mod counts;
+mod decision;
 mod entry;
 mod eval;
 mod evidence;
@@ -167,15 +168,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
             let there = machines::argv();
-            bots::run(
-                &ledger,
-                &path,
-                &machines,
-                machine.as_deref(),
-                cmd,
-                &there,
-                meta,
-            )
+            bots::run(&ledger, &machines, machine.as_deref(), cmd, &there, meta)
         }
         Cmd::Issues {
             search,
@@ -356,6 +349,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             orchestrate::wake_now(&open(&path)?, &path, &machines, &repo, turn_ended)?;
             Ok(Outcome::Written)
         }
+        Cmd::Decision(cmd) => decision::run(&open(&path)?, cmd),
         Cmd::Brief { repo, json } => {
             let machines = Machines::load(&path)?;
             orchestrate::brief(&open(&path)?, &path, &machines, repo, json)

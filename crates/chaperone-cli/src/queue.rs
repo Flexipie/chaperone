@@ -18,7 +18,7 @@ use chaperone_core::queue::{
     Spawned, unafter,
 };
 use chaperone_core::why::Cause;
-use chaperone_core::work::issue_key_ok;
+use chaperone_core::work::{issue_key_ok, pr_ref_ok};
 use serde_json::{Value, json};
 
 use crate::blockers;
@@ -742,7 +742,7 @@ fn start_all(
             }
         };
         if let Spawned::Failed(why) = &spawned
-            && item.key.contains('#')
+            && pr_ref_ok(&item.key)
             && github::is_limit(why)
             && ledger.queue()?.items.iter().any(|i| i.key == item.key)
         {
@@ -796,7 +796,7 @@ fn spawn(
         cmd.args(["--account", account]);
     }
     let mut input = None;
-    if !item.key.contains('#') {
+    if !pr_ref_ok(&item.key) {
         match &item.title {
             Some(title) => drop(cmd.args(["--title", &format!("{}={title}", item.key)])),
             None if daisy_here() => {}

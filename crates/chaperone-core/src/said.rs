@@ -4,8 +4,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::checks::{Recorded, recorded};
-use crate::ledger::{Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload};
+use crate::ledger::{EventKind, Ledger, LedgerError, Mutation};
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Said {
@@ -42,23 +41,6 @@ impl Ledger {
         let sql = "SELECT max(at) FROM events WHERE payload_json->>'$.said.act' = ?1
              OR payload_json->>'$.said.act' LIKE ?1 || ' at %'";
         Ok(self.conn().query_row(sql, [act], |r| r.get(0))?)
-    }
-
-    /// Before `act` is done to a bot of the owner's: [`Ledger::last_said`] then has their yes as used.
-    pub fn bot_asked(&self, actor: &Actor, bot: &str, act: &str) -> Checked<Recorded> {
-        let event = Mutation::Event {
-            kind: EventKind::BotAsked,
-            lane_id: None,
-            spec_id: None,
-            payload: Payload {
-                rest: serde_json::from_value(json!({ "bot": bot, "act": act }))
-                    .map_err(std::io::Error::other)?,
-                ..Payload::default()
-            },
-        };
-        let plan = |_: &_, _: &str| Ok(Ok(event));
-        let (applied, _) = self.apply_planned(actor, None, None, false, plan, |_, _, _| Ok(()))?;
-        Ok(recorded(applied, None))
     }
 
     pub fn event_at(&self, id: i64) -> Result<Option<String>, LedgerError> {

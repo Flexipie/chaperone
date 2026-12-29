@@ -5,7 +5,7 @@ Usage: chaperone [OPTIONS] [COMMAND]
 Commands:
   work         Create, claim, hand off and read work items
   queue        The issues to work on next, from every repo, in one order
-  bots         Your scheduled bots on every machine, and what came of their runs
+  bots         The bots Chaperone ships and what became of their runs
   issues       A repo's open issues, from its tracker
   draft        Hand new work to a repo's orchestrator, in your words
   spec         A parent issue's versioned spec, with its slices and decisions
@@ -15,6 +15,7 @@ Commands:
   ask          Ask the owner or the orchestrator a question on a lane
   inbox        What needs you, across repos and machines
   answer       Answer a question and prompt its lane
+  decision     What the owner decided, for one repo or for all
   brief        The one page of a repo an orchestrator starts from
   orchestrate  Keep one orchestrator session for a repo
   decide       The orchestrator's decision on something `brief` lists

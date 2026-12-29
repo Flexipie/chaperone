@@ -93,7 +93,7 @@ const FINDING_MOVES: &[(&str, &str, By)] = &[
     ("waived", "verified", By::Independent),
 ];
 
-pub const SOURCES: &[&str] = &["linear", "github", "note", "issue", "manual"];
+pub const SOURCES: &[&str] = &["linear", "github", "note", "issue", "bot", "manual"];
 pub const KINDS: &[&str] = &["code", "docs", "measure", "investigation"];
 pub const PR_FLOWS: &[&str] = &["pr", "direct", "none"];
 /// A spec body is a document a person reads; this is far above any real one.
@@ -492,7 +492,7 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         | OrchestratorOverruled => {
             check!(orchestrators::guard(tx, event));
         }
-        SessionHeld | BotAsked => {}
+        SessionHeld | BotAsked | DecisionRecorded | DecisionWithdrawn => {}
         FullSendSwitched if event.lane_id.is_none() => check!(queue::guard(tx, event)),
         _ => {
             if event.spec_id.is_some() {

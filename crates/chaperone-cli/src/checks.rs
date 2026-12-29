@@ -15,6 +15,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chaperone_core::backend::{self, BACKENDS};
+use chaperone_core::bots;
 use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FITS, FindingMove,
@@ -1741,7 +1742,9 @@ fn pr_body(
         body += &format!("Open questions at merge:\n{}\n", lines.concat());
     }
     if let Some(key) = &item.source_key {
-        body += &format!("Tracker: {key}\n\n");
+        // Bare, GitHub links the end of a bot's key as an issue.
+        let code = if item.source == bots::SOURCE { "`" } else { "" };
+        body += &format!("Tracker: {code}{key}{code}\n\n");
     }
     let issue = item
         .source_id

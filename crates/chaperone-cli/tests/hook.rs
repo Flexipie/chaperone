@@ -217,6 +217,21 @@ fn session_start_names_the_lane_and_what_is_missing() {
     assert!(!context.contains("check run smoke"), "{context}");
 }
 
+#[test]
+fn a_bots_lane_starts_with_the_task_chaperone_ships() {
+    let lane = Lane::new();
+    let run = lane.cli(&["bots", "run", "checks", "--repo", "o/r"]);
+    let key = run["key"].as_str().unwrap();
+    let create = ["work", "create", "--title", "t", "--source", "github"];
+    lane.cli(&[&create[..], &["--source-id", key]].concat());
+    lane.cli(&["work", "claim", "2"]);
+    let out = lane.json("session-start", json!({"source": "startup"}));
+    let context = out["hookSpecificOutput"]["additionalContext"].to_string();
+    for want in ["work 2", "It has no issue", "One rule, one PR"] {
+        assert!(context.contains(want), "{want}: {context}");
+    }
+}
+
 /// An install that edits a prompt of the id edited in place moves its hash
 /// (#244): a lane stamped before it still loads by id, and keeps the hash it ran.
 #[test]
