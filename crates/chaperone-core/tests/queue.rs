@@ -539,17 +539,19 @@ fn answer(ledger: &Ledger, id: i64, text: &str) {
     answered.unwrap().unwrap();
 }
 
+fn yes_to(ledger: &Ledger, work: i64, id: i64) -> String {
+    let questions = ledger.questions(None).unwrap();
+    let q = questions.iter().find(|q| q.id == id).unwrap();
+    let item = ledger.work_get(work, &ledger.now().unwrap());
+    let decide = Decide::question(ledger, q, &item.unwrap().unwrap());
+    decide.unwrap().yes
+}
+
 #[test]
-fn a_yes_says_it_approves_the_plan_only_while_no_lane_has_the_item() {
+fn a_yes_says_it_approves_the_plan_only_when_the_queue_waits_for_it() {
     let (_dir, _path, ledger, _) = planned_repo();
     let work = work_item(&ledger);
-    let says = |id: i64| {
-        let questions = ledger.questions(None).unwrap();
-        let q = questions.iter().find(|q| q.id == id).unwrap();
-        let item = ledger.work_get(work, &ledger.now().unwrap());
-        let decide = Decide::question(&ledger, q, &item.unwrap().unwrap());
-        decide.unwrap().yes
-    };
+    let says = |id: i64| yes_to(&ledger, work, id);
     let plan = ask(&ledger, work, "question.one_way", "Drop the table?");
     let scope = ask(&ledger, work, "question.scope", "CSV too?");
     let yes = says(plan);
@@ -559,9 +561,23 @@ fn a_yes_says_it_approves_the_plan_only_while_no_lane_has_the_item() {
     );
     assert!(yes.contains("yes or ok or approved holds it"), "{yes}");
     assert!(says(scope).starts_with("runs no command"));
+    let direct = ledger.queue_mark(&agent("owner"), "o/p#1", Mark::Direct, false);
+    direct.unwrap().unwrap();
+    assert!(
+        says(plan).starts_with("runs no command"),
+        "no answer holds it"
+    );
+}
+
+#[test]
+fn a_question_of_a_lane_approves_no_plan() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    let plan = ask(&ledger, work, "question.one_way", "Drop the table?");
     let claimed = ledger.work_claim(&actor("1"), work, &ClaimInput::default(), None, false);
     claimed.unwrap().unwrap();
-    assert!(says(plan).starts_with("runs no command"), "{}", says(plan));
+    let yes = yes_to(&ledger, work, plan);
+    assert!(yes.starts_with("runs no command"), "{yes}");
 }
 
 #[test]

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::ledger::{Ledger, LedgerError};
 use crate::merge::short;
 use crate::questions::Question;
-use crate::queue::{APPROVES, asks_for_plan};
+use crate::queue::APPROVES;
 use crate::why;
 use crate::work::{WorkItem, judged};
 
@@ -41,7 +41,7 @@ impl Decide {
             .act
             .as_ref()
             .map(|act| format!("lets the lane run: {act}"));
-        let plan = (item.status == "queued" && asks_for_plan(q)).then(|| {
+        let plan = (item.status == "queued" && ledger.decides_plan(q)?).then(|| {
             format!(
                 "approves the plan, and the queue starts the lane once it is released; an answer \
                  that does not start with {} holds it",
