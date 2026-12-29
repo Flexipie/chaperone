@@ -5577,9 +5577,9 @@ fn tail_lane_on(rules: &str) -> Lane {
     let gh = format!(
         r#"echo "$*" >> {at}/gh.log
 case "$1 $2" in
-"pr create") cat > /dev/null; [ ! -e {at}/during ] || sh {at}/during; echo https://github.com/o/r/pull/7;;
+"pr create") cat > {at}/body; [ ! -e {at}/during ] || sh {at}/during; echo https://github.com/o/r/pull/7;;
 "api graphql") cat {at}/pr.json; [ ! -e {at}/once ] || rm {at}/pr.json;;
-"api repos/o/r/pulls/7") cat > /dev/null; [ ! -e {at}/nopatch ] || exit 1;;
+"api repos/o/r/pulls/7") cat > /dev/null; [ "$3" != --jq ] || exec cat {at}/body; [ ! -e {at}/nopatch ] || exit 1;;
 "run view") [ ! -e {at}/log ] || exec cat {at}/log
   printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
 "run rerun") [ ! -e {at}/norerun ] || {{ echo no rights >&2; exit 1; }};;
@@ -6423,6 +6423,46 @@ fn a_wait_ends_when_a_gate_refuses_or_the_lane_moves_on() {
     assert_eq!(lane.run("owner", &told).0, 0);
     assert_eq!(lane.queue_run(), "", "the update prompt said it");
     assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn a_ready_handoff_gives_the_pr_the_steps_of_its_card() {
+    for (step, mine, patch) in [
+        ("first", true, false),
+        ("second", true, true),
+        ("second", false, false),
+    ] {
+        let lane = tail_lane();
+        let words = |step: &str| {
+            let file = lane.dir.path().join("words.json");
+            let words = json!({"summary": "s", "brief": {"goal": "g", "merge_case": "m",
+                "problem": "p", "solution": "s", "check_by_hand": [step]}});
+            std::fs::write(&file, words.to_string()).unwrap();
+            let args = ["work", "words", "1", file.to_str().unwrap()];
+            assert_eq!(lane.run("lane", &args).0, 0);
+        };
+        words("first");
+        lane.hands_off();
+        let bin = lane.dir.path().join("bin");
+        if !mine {
+            std::fs::write(bin.join("body"), "a person wrote this").unwrap();
+        }
+        words(step);
+        lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+        assert_eq!(lane.queue_run(), "handed off");
+        let asked = std::fs::read_to_string(bin.join("gh.log")).unwrap();
+        assert_eq!(asked.contains("PATCH"), patch, "{step} {mine}: {asked}");
+        let new = "- before the merge, no deadline: second\n";
+        assert_eq!(asked.contains(new), patch, "{step} {mine}: {asked}");
+    }
+
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    std::fs::remove_file(lane.dir.path().join("bin/body")).unwrap();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    let ran = lane.run("lane", &["queue", "run"]).1.to_string();
+    assert!(ran.contains("the steps in its PR may be older"), "{ran}");
 }
 
 #[test]

@@ -1702,6 +1702,45 @@ pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome
     one(ledger.merge_approve(work, head)??)
 }
 
+const MADE_BY: &str = "Made by `chaperone pr open` from the ledger.";
+const BY_HAND_HEAD: &str = "\nCheck by hand:\n";
+
+fn by_hand(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliError> {
+    let steps = Card::of(ledger, item.id, Some(head))?.by_hand();
+    let steps: String = steps.iter().map(|step| format!("- {step}\n")).collect();
+    Ok(match steps.is_empty() {
+        true => steps,
+        false => BY_HAND_HEAD.to_string() + &steps,
+    })
+}
+
+/// Writes the body `pr open` gave `pr` again when its steps by hand are not the card's.
+pub(crate) fn same_steps(
+    ledger: &Ledger,
+    db: &Path,
+    item: &WorkItem,
+    pr: &str,
+    head: &str,
+) -> Result<(), CliError> {
+    if review::pr_rounds(ledger, item.id)?.is_none() {
+        return Ok(());
+    }
+    let (repo, n) = pr.rsplit_once('#').unwrap_or_default();
+    let path = format!("repos/{repo}/pulls/{n}");
+    let args = ["api", &path, "--jq", ".body"];
+    let body = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "");
+    let body = body.map_err(CliError::Internal)?.replace("\r\n", "\n");
+    let hand = by_hand(ledger, item, head)?;
+    let same = match hand.is_empty() {
+        true => !body.contains(BY_HAND_HEAD),
+        false => body.contains(&(hand + "\n")),
+    };
+    if same || !body.contains(MADE_BY) {
+        return Ok(());
+    }
+    rewrite_body(ledger, db, item, pr, head)
+}
+
 /// A GitHub lane's issue is closed as `#N` only when `pr` (the PR, once it
 /// exists) is in the issue's repo.
 fn pr_body(
@@ -1753,11 +1792,7 @@ fn pr_body(
         let local = pr_repo.is_some_and(|r| r.eq_ignore_ascii_case(repo));
         body += &format!("Closes {}#{n}\n\n", if local { "" } else { repo });
     }
-    let steps = Card::of(ledger, item.id, Some(head))?.by_hand();
-    let mut hand: String = steps.iter().map(|step| format!("- {step}\n")).collect();
-    if !hand.is_empty() {
-        hand = format!("\nCheck by hand:\n{hand}");
-    }
+    let hand = by_hand(ledger, item, head)?;
     let mut reviewed = String::new();
     if let Some((_, v)) = verdict::newest(ledger, item.id, verdict::EVENT_CHECK, head)? {
         let why = v
@@ -1982,7 +2017,7 @@ fn pr_body(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
          {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
-         Made by `chaperone pr open` from the ledger.\n",
+         {MADE_BY}\n",
         diff["code_lines"],
         diff["test_lines"],
         diff["files"],

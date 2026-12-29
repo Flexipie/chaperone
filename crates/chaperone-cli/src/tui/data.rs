@@ -187,7 +187,7 @@ pub fn snapshot(
     };
     let others = Others::read(ledger, db, false, |view| machines.last(view, None))?;
     let mut inbox = inbox::rows(ledger, db, &others, agents)?;
-    inbox::merge_queues(&mut inbox, &own, prs);
+    inbox::merge_queues(ledger, &mut inbox, &own, prs)?;
     let inbox_read = inbox::gather(&mut inbox, machines, machines.last(INBOX, None));
     let inbox_read = inbox_read.unwrap_or_default();
     let mut state = json!(ledger.queue_with(&others.held())?);

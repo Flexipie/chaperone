@@ -496,7 +496,15 @@ fn one_lane(
             };
             let read = read.get(pr).and_then(|read| read.as_ref().ok());
             match hand_off(ledger, db, id, input, read, false, &holder) {
-                Ok(_) => return Ok(("handed off", format!("CI is green on {}", wait.head))),
+                Ok(done) => {
+                    let mut said = format!("CI is green on {}", wait.head);
+                    if let Outcome::One(done) = done
+                        && let Some(why) = done["pr_body_error"].as_str()
+                    {
+                        said += &format!("; the steps in its PR may be older than its card: {why}");
+                    }
+                    return Ok(("handed off", said));
+                }
                 Err(CliError::Refused(r)) => format!("the ready handoff was refused: {r}"),
                 Err(e) => return Err(e),
             }

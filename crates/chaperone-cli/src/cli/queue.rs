@@ -45,7 +45,7 @@ pub enum QueueCmd {
         #[arg(long)]
         source_text_stdin: bool,
         /// Why the work exists, in one to three plain sentences on one line: what happened or who
-        /// asked, and what goes wrong without it. The merge page and the review start with it
+        /// asked, and what goes wrong without it. The merge page shows it and the review starts with it
         #[arg(long, value_name = "TEXT")]
         reason: Option<String>,
         /// When that happened or was asked

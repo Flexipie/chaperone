@@ -2,6 +2,7 @@
 
 `queue add`: write, `--dry-run`; at `auto` starts `wake-orchestrator`. The owner by default. `--direct`, `--approve`
 and `--full-send` are the owner's: no lane and no orchestrator without their yes. `--agent` is the lane's CLI, `--actor-agent` the caller.
+It reads a GitHub issue with gh; `no_text` says why when it could not.
 
 `queue list`: read, unpaged, with `source_freshness`.
 

@@ -184,7 +184,7 @@ pub fn inbox(
     };
     let agents = agents.as_ref().and_then(|(a, _)| a.as_array());
     let mut rows = rows(ledger, db, &queues, agents.map(Vec::as_slice))?;
-    merge_queues(&mut rows, &lanes, &pr_states(&lanes));
+    merge_queues(ledger, &mut rows, &lanes, &pr_states(&lanes))?;
     let unread = gather(&mut rows, machines, others);
     if as_json {
         meta.source_freshness = unread.map(|m| json!({ "machines": m }));
@@ -370,7 +370,12 @@ pub fn pr_states(lanes: &[LaneRow]) -> PrStates {
     pulls(&prs, MERGE_QUEUE, SHARED_SECS)
 }
 
-pub fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow], read: &PrStates) {
+pub fn merge_queues(
+    ledger: &Ledger,
+    rows: &mut Vec<Value>,
+    lanes: &[LaneRow],
+    read: &PrStates,
+) -> Result<(), CliError> {
     let mut unread = BTreeMap::new();
     for (lane, pr) in in_review(lanes) {
         let found = match read.get(pr) {
@@ -394,6 +399,7 @@ pub fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow], read: &PrStates) {
         let mut row = lane_row(lane, state, Some(&why));
         if state == MERGING {
             row["group"] = json!("ready");
+            row["card"] = card(ledger, lane)?;
         }
         match at {
             Some(at)
@@ -403,10 +409,7 @@ pub fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow], read: &PrStates) {
                 let stuck = rows[at]["why"].as_str().unwrap_or_default();
                 rows[at]["why"] = json!(format!("{stuck}; {why}"));
             }
-            Some(at) => {
-                row["card"] = rows[at]["card"].take();
-                rows[at] = row;
-            }
+            Some(at) => rows[at] = row,
             None => rows.push(row),
         }
     }
@@ -414,6 +417,7 @@ pub fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow], read: &PrStates) {
         let why = format!("whether a PR is in the merge queue is not known: {why}");
         rows.push(json!({"group": "queue", "state": "not read", "why": why, "repo": repo}));
     }
+    Ok(())
 }
 
 pub fn gather(rows: &mut Vec<Value>, machines: &Machines, others: Asked) -> Option<Value> {

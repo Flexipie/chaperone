@@ -31,7 +31,7 @@ use crate::lanes;
 use crate::machines::Machines;
 use crate::merge::in_agent_session;
 use crate::orchestrate;
-use crate::output::{CliError, Meta, Outcome};
+use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::tail;
 use crate::update;
 
@@ -465,9 +465,14 @@ pub(crate) fn hand_off(
     let wt = item.worktree_path.as_deref().map(Path::new);
     let wt = wt.filter(|wt| wt.is_absolute());
     let url = input.pull_request.as_deref().and_then(crate::checks::pr_of);
-    let (Some(pr), Some(wt)) = (item.pr_ref.or(url), wt) else {
+    let (Some(pr), Some(wt)) = (item.pr_ref.clone().or(url), wt) else {
         return one(out);
     };
+    if let Some(at) = head.or(input.commit)
+        && let Err(e) = crate::checks::same_steps(ledger, db, &item, &pr, &at)
+    {
+        out["pr_body_error"] = json!(ErrorBody::from_cli(&e).message);
+    }
     out["reviewers"] = match crate::checks::request_reviewers(wt, &pr) {
         Ok(requested) => json!({"requested": requested}),
         Err(error) => json!({"error": error}),
