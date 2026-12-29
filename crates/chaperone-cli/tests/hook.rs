@@ -46,6 +46,11 @@ impl Lane {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
     }
 
+    fn sql(&self, sql: &str) {
+        let db = rusqlite::Connection::open(&self.db).unwrap();
+        db.execute_batch(sql).unwrap();
+    }
+
     fn taken(&self) {
         let other = ["--agent", "other", "--session", "other"];
         self.cli(&[&["work", "claim", "1", "--takeover"][..], &other].concat());
@@ -1186,22 +1191,106 @@ fn a_bots_run_past_its_token_limit_is_stopped() {
     }
 }
 
-fn past_its_limit(event: &str) {
+/// Lane 2, a run of a bot with a limit of 10 tokens, in the folder `wt`.
+fn run_of_a_bot() -> Lane {
     let lane = Lane::new();
-    let project = lane.dir.path().join("projects/p");
-    std::fs::create_dir_all(&project).unwrap();
     let wt = lane.dir.path().join("wt");
-    let cwd = wt.to_str().unwrap();
     let run = lane.cli(&["bots", "run", "checks", "--repo", "o/r"]);
     let key = run["key"].as_str().unwrap();
-    let db = rusqlite::Connection::open(&lane.db).unwrap();
     let limit = "UPDATE events SET payload_json = json_set(payload_json, '$.token_limit', 10)
         WHERE kind = 'queue.added'";
-    db.execute(limit, []).unwrap();
+    lane.sql(limit);
     let create = ["work", "create", "--title", "t", "--source-id", key];
     lane.cli(&create);
-    lane.cli(&["work", "claim", "2", "--worktree", cwd]);
+    lane.cli(&["work", "claim", "2", "--worktree", wt.to_str().unwrap()]);
     lane.cli(&["work", "cancel", "1"]);
+    std::fs::create_dir_all(lane.dir.path().join("projects/p")).unwrap();
+    lane
+}
+
+/// A transcript of the run with 20 new tokens, as the hook's input.
+fn past(lane: &Lane) -> Value {
+    let transcript = lane.dir.path().join("projects/p/s1.jsonl");
+    let usage = json!({"input_tokens": 10, "output_tokens": 10});
+    let said = json!({"id": "m", "model": "claude-x", "usage": usage, "stop_reason": "end_turn"});
+    let text = format!(
+        "{}\n{}\n",
+        json!({"type": "user", "cwd": lane.dir.path().join("wt")}),
+        json!({"type": "assistant", "message": said})
+    );
+    std::fs::write(&transcript, text).unwrap();
+    json!({"transcript_path": transcript})
+}
+
+#[test]
+fn a_bots_run_that_became_ready_during_the_count_is_not_stopped() {
+    for event in ["tool-batch", "stop"] {
+        let lane = run_of_a_bot();
+        lane.sql(
+            "CREATE TRIGGER ready AFTER INSERT ON events WHEN NEW.kind = 'usage.reported'
+             BEGIN UPDATE lanes SET status = 'review' WHERE id = 2; END",
+        );
+        assert_eq!(lane.hook(Some("2"), event, past(&lane)), "", "{event}");
+        assert_eq!(lane.cli(&["work", "get", "2"])["status"], "review");
+        let used = &lane.cli(&["bots", "list"])["items"][0]["runs"][0]["tokens"];
+        assert_eq!(used, 20, "it was counted, and past its limit");
+    }
+}
+
+#[test]
+fn a_bots_run_whose_tokens_cannot_be_counted_is_stopped_at_the_end_of_its_turn() {
+    let broken = |lane: &Lane| {
+        let input = past(lane);
+        lane.sql("UPDATE lanes SET worktree_path = 'wt' WHERE id = 2");
+        input
+    };
+    let none = |lane: &Lane| json!({"transcript_path": lane.dir.path().join("projects/p/s.jsonl")});
+    let cases = [
+        (
+            &broken as &dyn Fn(&Lane) -> Value,
+            "usage needs an absolute folder",
+        ),
+        (&none, "no transcript of its worktree has any"),
+    ];
+    for (input, why) in cases {
+        let lane = run_of_a_bot();
+        let input = input(&lane);
+        let hook = |event: &str| lane.hook(Some("2"), event, input.clone());
+        let status = |to: &str| lane.sql(&format!("UPDATE lanes SET status = '{to}' WHERE id = 2"));
+        assert_eq!(hook("tool-batch"), "", "the next batch counts again");
+        status("review");
+        assert_eq!(hook("stop"), "", "a ready run waits for its merge");
+        status("active");
+        let session = Actor {
+            agent: Some("lane".into()),
+            session: Some("lane".into()),
+        };
+        let ci = |head: Option<&str>, why: Option<&str>| {
+            let ledger = Ledger::open(&lane.db).unwrap();
+            let wait = ledger.wait_for_ci(&session, 2, head, None, why);
+            wait.unwrap().unwrap();
+        };
+        ci(Some("abc1234"), None);
+        assert_eq!(hook("stop"), "", "it waits for its CI");
+        ci(None, Some("CI is red"));
+        let out: Value = serde_json::from_str(&hook("stop")).unwrap();
+        assert_eq!(out["continue"], false);
+        let said = out["stopReason"].as_str().unwrap();
+        assert!(
+            said.contains("could not be counted") && said.contains(why),
+            "{said}"
+        );
+        assert_eq!(lane.cli(&["work", "get", "2"])["status"], "cancelled");
+        let run = lane.cli(&["bots", "list"])["items"][0]["runs"][0].take();
+        assert!(run["result"].as_str().unwrap().contains(why), "{run}");
+    }
+}
+
+fn past_its_limit(event: &str) {
+    let lane = run_of_a_bot();
+    let project = lane.dir.path().join("projects/p");
+    let cwd = lane.dir.path().join("wt");
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
     let turn = |n: u32| {
         let usage = json!({"input_tokens": 5, "cache_read_input_tokens": 700, "output_tokens": 5});
         let mut text = format!("{}\n", json!({"type": "user", "cwd": cwd}));

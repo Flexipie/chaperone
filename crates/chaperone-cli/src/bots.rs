@@ -309,7 +309,7 @@ fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
             (_, "review") => "its PR is ready",
             (_, "blocked") => "blocked",
             (_, "cancelled") if past => "stopped past its token limit",
-            (_, "cancelled") => "cancelled",
+            (_, "cancelled") => r.uncounted.as_deref().unwrap_or("cancelled"),
             (_, "done") if r.pr.is_none() => "ended without a PR",
             (_, "done") => "ended",
             _ => "being built",

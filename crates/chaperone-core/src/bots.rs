@@ -12,6 +12,9 @@ use crate::work::{CreateInput, IS_HANDOFF, WorkItem, repo_slug_ok};
 
 pub const SOURCE: &str = "bot";
 
+/// How the reason of a run that was stopped for it starts; what went wrong follows.
+pub const UNCOUNTED: &str = "its tokens could not be counted: ";
+
 #[derive(Debug)]
 pub struct Bot {
     pub id: &'static str,
@@ -109,6 +112,8 @@ pub struct BotRun {
     pub tokens: Option<i64>,
     /// None: it was queued without one.
     pub token_limit: Option<i64>,
+    /// The reason of its cancel, when that is [`UNCOUNTED`].
+    pub uncounted: Option<String>,
 }
 
 /// A run as it was queued, still there or not.
@@ -165,14 +170,15 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [work], |r| r.get(0))?)
     }
 
-    /// What the open lane `item`, a run of a bot, used and its limit, once it is past it.
-    pub fn bot_past(&self, item: &WorkItem) -> Result<Option<(i64, i64)>, LedgerError> {
+    /// What the open lane `item`, a run of a bot, used (None: nothing is recorded) and its limit, when
+    /// it has one.
+    pub fn bot_used(&self, item: &WorkItem) -> Result<Option<(Option<i64>, i64)>, LedgerError> {
         let key = item.source_id.as_deref();
         let asked = self.bot_asks()?.into_iter().rfind(|a| Some(&*a.key) == key);
         let used = self.usage_open()?.remove(&item.id);
         let used = used.and_then(|u| u.tokens[0]);
-        let past = used.zip(asked.and_then(|a| a.token_limit));
-        Ok(past.filter(|(used, limit)| used > limit))
+        let limit = asked.and_then(|a| a.token_limit);
+        Ok(limit.map(|limit| (used, limit)))
     }
 
     /// Every run of a bot, newest first.
@@ -185,14 +191,17 @@ impl Ledger {
                  WHERE lane_id = lanes.id AND {IS_HANDOFF} ORDER BY id DESC LIMIT 1), NULL,
                (SELECT sum(coalesce({FRESH}, 0) + coalesce(payload_json->>'cache_write', 0)
                    + coalesce(payload_json->>'output', 0)) FROM events
-                 WHERE lane_id = lanes.id AND kind = 'usage.reported')
+                 WHERE lane_id = lanes.id AND kind = 'usage.reported'),
+               (SELECT payload_json->>'reason' FROM events
+                 WHERE lane_id = lanes.id AND kind = 'lane.cancelled' ORDER BY id DESC LIMIT 1)
              FROM lanes WHERE source = 'bot' AND source_id NOT IN (SELECT key FROM queue_items)
              UNION ALL SELECT key, repo, added_at, 'queued', NULL, 0, NULL,
-               iif(failed >= {TRIES}, error, NULL), NULL FROM queue_items
+               iif(failed >= {TRIES}, error, NULL), NULL, NULL FROM queue_items
              ORDER BY at DESC"
         ))?;
         let runs = stmt.query_map([], |r| {
             let key: String = r.get(0)?;
+            let reason: Option<String> = r.get(9)?;
             Ok(BotRun {
                 token_limit: limit(&key),
                 key,
@@ -204,6 +213,7 @@ impl Ledger {
                 said: r.get(6)?,
                 error: r.get(7)?,
                 tokens: r.get(8)?,
+                uncounted: reason.filter(|why| why.starts_with(UNCOUNTED)),
             })
         })?;
         let mut runs = runs.collect::<rusqlite::Result<Vec<_>>>()?;
