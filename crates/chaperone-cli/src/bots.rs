@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use chaperone_core::bots::{self, BOTS, Bot, BotRun};
 use chaperone_core::ledger::Ledger;
 use chaperone_core::queue::Level;
+use chaperone_core::work::pr_ref_ok;
 use serde_json::{Value, json};
 
 use crate::cli::{BotArgs, BotsCmd};
@@ -82,30 +83,28 @@ fn list(
 /// A row for each bot in each repo where it can start or ran, or one with no repo.
 fn own(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
     let runs = ledger.bot_runs()?;
-    let levels = ledger.levels()?.into_iter();
-    let auto: Vec<String> = levels
-        .filter(|(_, level)| *level == Level::Auto)
-        .map(|(repo, _)| repo)
-        .collect();
+    let auto = ledger.bot_repos()?;
     let mut rows = Vec::new();
     for bot in BOTS {
         let of = |r: &&BotRun| bots::of_key(&r.key).is_some_and(|id| id == bot.id);
-        let mut repos: BTreeMap<String, Vec<&BotRun>> =
-            auto.iter().map(|repo| (repo.clone(), Vec::new())).collect();
+        let named = |repo: &String| (repo.to_lowercase(), (repo.clone(), Vec::new()));
+        let mut repos: BTreeMap<String, (String, Vec<&BotRun>)> = auto.iter().map(named).collect();
         for run in runs.iter().filter(of) {
-            repos.entry(run.repo.to_lowercase()).or_default().push(run);
+            let repo = repos.entry(run.repo.to_lowercase());
+            let of = repo.or_insert_with(|| (run.repo.clone(), Vec::new()));
+            of.1.push(run);
         }
         let paused = ledger.bot_held(bot)?.is_some();
         if repos.is_empty() {
             rows.push(row(bot, None, paused, &[]));
         }
-        rows.extend((repos.iter()).map(|(repo, runs)| row(bot, Some(repo), paused, runs)));
+        rows.extend((repos.values()).map(|(repo, runs)| row(bot, Some(repo), paused, runs)));
     }
     Ok(rows)
 }
 
 fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
-    let works = |r: &&&BotRun| !r.merged && !matches!(&*r.status, "queued" | "done" | "cancelled");
+    let works = |r: &&&BotRun| !r.merged && matches!(&*r.status, "claimed" | "active");
     let running = runs.iter().find(works);
     let running = running.map(|r| json!({ "since": r.at, "on": r.pr.as_ref().unwrap_or(&r.key) }));
     let runs = runs.iter().take(MAX_RUNS).map(|r| {
@@ -131,7 +130,8 @@ fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
 /// What GitHub says of each PR no ledger has as merged.
 fn became(rows: &mut [Value], fresh: &mut Value) {
     let runs = rows.iter_mut().filter_map(|b| b["runs"].as_array_mut());
-    let open = |r: &&mut Value| r["opened"].is_string() && r["became"].is_null();
+    let open =
+        |r: &&mut Value| r["opened"].as_str().is_some_and(pr_ref_ok) && r["became"].is_null();
     let mut runs: Vec<&mut Value> = runs.flatten().filter(open).collect();
     let prs = runs.iter().filter_map(|r| r["opened"].as_str());
     let prs: Vec<String> = prs.map(String::from).collect();

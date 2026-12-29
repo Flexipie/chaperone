@@ -239,6 +239,7 @@ fn a_run_says_what_became_of_its_pr() {
         let (rows, fresh) = s.list();
         let run = &rows[0]["runs"][0];
         assert_eq!(run["opened"], pr);
+        assert!(rows[0]["running"].is_null(), "it waits for its merge");
         json!([run["became"], fresh["github"]["status"]])
     };
     assert_eq!(run("o/r#9"), json!([null, "error"]));
@@ -263,7 +264,6 @@ fn a_run_says_what_became_of_its_pr() {
     let at = ledger.now().unwrap();
     ledger.apply(&who("owner"), None, &at, merged).unwrap();
     assert_eq!(run("o/r#9"), json!(["merged", null]));
-    assert!(s.list().0[0]["running"].is_null());
 }
 
 #[test]
@@ -298,4 +298,54 @@ fn an_act_reaches_the_named_machine_alone() {
     );
     let why = fresh["machines"]["server"]["error"].as_str().unwrap();
     assert!(why.contains("no route"), "{why}");
+}
+
+#[test]
+fn a_repo_keeps_its_own_spelling_however_it_is_typed() {
+    let s = Setup::new();
+    let d = s.dir.path().display().to_string();
+    let auto = Level::Auto;
+    let set = s
+        .ledger()
+        .level_set(&who("owner"), "Own/Repo", auto, &d, None, false);
+    set.unwrap().unwrap();
+    assert_eq!(s.list().0[1]["repo"], "Own/Repo");
+    let run = s.ok(&["bots", "run", "checks", "--repo", "own/repo"]);
+    let key = run["key"].as_str().unwrap();
+    assert!(key.starts_with("Own/Repo/bot/checks#"), "{key}");
+    assert_eq!(s.ok(&["queue", "list"])["items"][0]["repo"], "Own/Repo");
+    let (rows, _) = s.list();
+    assert_eq!((rows.len(), &rows[1]["runs"][0]["key"]), (2, &json!(key)));
+}
+
+#[test]
+fn a_run_that_cannot_start_says_how_to_run_it_again() {
+    let s = Setup::new();
+    s.script("bin/spawn", "echo 'spawn: no wifi' >&2; exit 1");
+    let key = s.start();
+    s.ok(&["queue", "run"]);
+    s.ok(&["queue", "run"]);
+    let next = s.ok(&["queue", "next"]);
+    let why = next["waiting"][0]["waiting"].as_str().unwrap();
+    let again =
+        format!("`chaperone queue remove {key}`, then `chaperone bots run checks --repo o/r`");
+    assert!(why.contains(&again), "{why}");
+    let run = &s.list().0[0]["runs"][0];
+    assert_eq!(
+        (&run["ok"], &run["result"]),
+        (&json!(false), &json!("spawn: no wifi"))
+    );
+}
+
+#[test]
+fn what_is_no_pr_is_not_asked_of_github() {
+    let s = Setup::new();
+    let both = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'host'\n";
+    std::fs::write(s.path("laptop/machines.toml"), both).unwrap();
+    let old = json!({ "ok": true, "meta": {}, "data": { "items": [
+        { "id": "old", "machine": "server", "runs": [{ "opened": "T-1" }] }] } });
+    s.script("server/chaperone", &format!("echo '{old}'"));
+    let (rows, fresh) = s.list();
+    assert_eq!(rows[1]["runs"][0]["opened"], "T-1");
+    assert!(fresh["github"].is_null(), "{fresh}");
 }

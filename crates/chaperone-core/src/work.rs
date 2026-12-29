@@ -114,7 +114,7 @@ pub struct WorkItem {
 }
 
 /// `?1` is now. `source_key` is the source id for a tracker source, as
-/// daisy shows it. The idempotency key is the lane's first event's, which
+/// daisy shows it, and for a bot's. The idempotency key is the lane's first event's, which
 /// is its `lane.created` (one seek on `events_lane`), as the caller gave
 /// it: less the `create:` it is stored under ([`create_key`]).
 const SELECT: &str = "SELECT id, title, source, source_id,
@@ -200,7 +200,7 @@ pub struct BoardItem {
 #[derive(Clone, Debug, Default)]
 pub struct CreateInput {
     pub title: String,
-    /// linear | github | note | issue | manual (default manual).
+    /// linear | github | note | issue | manual (default manual); a bot run's key makes it bot.
     pub source: Option<String>,
     pub source_id: Option<String>,
     /// Stored as given.

@@ -32,11 +32,11 @@ pub fn named(id: &str) -> Result<&'static Bot, Refusal> {
     })
 }
 
-/// `owner/repo/bot/<id>#<yymmddhhmm>`, `at` in UTC: two machines give two runs two keys, and the
+/// `owner/repo/bot/<id>#<yymmddhhmmss>`, `at` in UTC: two machines give two runs two keys, and the
 /// owner's `spawn` takes it as it takes an issue's.
 pub(crate) fn run_key(repo: &str, bot: &Bot, at: &str) -> String {
     let digits: String = at.chars().filter(char::is_ascii_digit).collect();
-    format!("{repo}/bot/{}#{}", bot.id, &digits[2..12])
+    format!("{repo}/bot/{}#{}", bot.id, &digits[2..14])
 }
 
 /// The bot's id in the key of a run, in any case: `spawn` uppercases a key for some trackers.
@@ -105,6 +105,13 @@ pub struct BotRun {
 }
 
 impl Ledger {
+    /// The repos where a run can start (level auto), as their owner writes them.
+    pub fn bot_repos(&self) -> Result<Vec<String>, LedgerError> {
+        let mut stmt = self.conn().prepare("SELECT repo FROM queue_repos")?;
+        let repos = stmt.query_map([], |r| r.get(0))?;
+        Ok(repos.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Every run of a bot, newest first.
     pub fn bot_runs(&self) -> Result<Vec<BotRun>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(

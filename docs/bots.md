@@ -16,7 +16,7 @@ No bot runs by itself yet: `bots run` starts each run.
 limits, the cap of ready PRs, `queue pause`), but for no plan of the repo's orchestrator. The repo's level is told as `will_not_start` when
 it holds the run. `queue move` and `queue remove` work on it by its key.
 
-The key is `owner/repo/bot/<bot>#<yymmddhhmm>`, the minute it was queued in UTC. `spawn` takes it as it takes an issue's key and gives the
+The key is `owner/repo/bot/<bot>#<yymmddhhmmss>`, the second it was queued in UTC. `spawn` takes it as it takes an issue's key and gives the
 title it was called with. What `spawn` or anyone else says the work is does not count: `work create` with such a key stores the source `bot`,
 the title Chaperone ships and the repo it was queued for, and the first claim stores the task Chaperone ships. A key that `bots run` did not
 queue is refused. The lane gets its task when its session starts, and its reviewers read the same text.
@@ -33,7 +33,7 @@ A row for each bot in each repo where it can start (level `auto`) or ran. With n
 | --- | --- |
 | `id`, `title`, `repo`, `machine` | `age_secs` too when the row is that machine's last reading |
 | `paused` | By `bots pause <id>`, which holds the bot in every repo of the machine until `bots resume <id>`. A lane that works goes on |
-| `running` | The lane that works now: `since`, and `on`, its PR or its key. Null when there is none |
+| `running` | The lane that works now: `since`, and `on`, its PR or its key. Null when there is none, or it is blocked or waits for its merge |
 | `runs` | The last 10, newest first: `at`, `key`, `ok` (false: it was cancelled or could not start), `result` in a few words, `said` (what its last handoff says), `opened` (its PR) and `became` |
 
 `became` is `merged`, `open` or `closed without a change`: the ledger says a merge, GitHub the rest. Null: no PR, or not known.

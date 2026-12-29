@@ -456,6 +456,9 @@ impl Ledger {
         if let Some(why) = self.bot_held(bot)? {
             return conflict(why);
         }
+        let mut known = self.bot_repos()?.into_iter();
+        let known = known.find(|r| r.eq_ignore_ascii_case(repo));
+        let repo = known.as_deref().unwrap_or(repo);
         let cause = Cause {
             why: format!("a run of the bot {}, which Chaperone ships", bot.id),
             ..Cause::default()
@@ -1053,8 +1056,15 @@ impl Ledger {
             item.waiting = why
                 .or_else(|| {
                     let error = item.error.as_ref().filter(|_| item.failed >= TRIES)?;
+                    let again = match bots::of_key(&item.key) {
+                        Some(bot) => format!(
+                            "to run it again: `chaperone queue remove {}`, then `chaperone bots run {bot} --repo {}`",
+                            item.key, item.repo
+                        ),
+                        None => "to try again: queue remove, then queue add".into(),
+                    };
                     let why = format!(
-                        "its start failed {} times: {error} (to try again: queue remove, then queue add)",
+                        "its start failed {} times: {error} ({again})",
                         item.failed
                     );
                     Some(needs(&item.repo, Some(&item.key), why))
