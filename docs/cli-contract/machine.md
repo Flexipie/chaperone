@@ -5,10 +5,8 @@
 `doctor`: read. With the plugin installed it also calls herdr, and names each open lane or orchestrator session that runs on
 older hooks than the installed ones.
 
-`install`: no ledger, writes the marketplace dir, calls claude. It puts the hash of `hooks.json` in each hook's command, so that a
-session says which hooks it runs on. Claude Code reads that file only when a session starts or is resumed: a session open during an
-install that changes it keeps the old hooks, and `/reload-plugins`, `/compact` and `/clear` did not change that (2.1.358, headless).
-`inbox` and `doctor` name it until it is resumed.
+`install`: no ledger, writes the marketplace dir, calls claude. It puts the hash of `hooks.json` in each hook's command. A session
+open during an install that changes that file keeps its old hooks: `inbox` and `doctor` name it until it is resumed.
 
 `uninstall`: no ledger, removes the marketplace dir, calls claude.
 
@@ -28,10 +26,8 @@ install that changes it keeps the old hooks, and `/reload-plugins`, `/compact` a
 `pipeline limits`: read (the ledger only with `--work`). Hidden.
 
 `hook`: read; `stop-failure`, `resume` and `prompt` write, as do `session-start` and `stop` that hand over an answer, and any that
-stops a session for its account. No actor. Hidden. Each call of a session with a
-terminal, so not of a `claude -p`, keeps the hash it was passed in `<ledger>.hooks-<agent>`, written when it changed. The plugin sends `pre-bash` every Bash command. It denies a merge by gh in plain
-form, to stop a mistake: every other way to build one is open. A lane that is done or cancelled keeps `pre-bash`;
-of its other hooks only `stop` still answers, with its lane's next item.
+stops a session for its account. No actor. Hidden. A session with a terminal keeps the hash it was
+passed in `<ledger>.hooks-<agent>`. The plugin sends `pre-bash` every Bash command. It denies a merge by gh in plain form, to stop a mistake: every other way to build one is open. A lane that is done or cancelled keeps `pre-bash`.
 
 `suite wanted`: read; what `queue run` on another machine asks before it offers, `{items: [{work_id, repo, head, suite, needs}]}`.
 Hidden.

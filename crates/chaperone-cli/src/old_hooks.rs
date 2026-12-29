@@ -1,5 +1,6 @@
 //! Which open sessions run on older hooks than the installed plugin's (#859): Claude Code reads
-//! hooks.json when a session starts or is resumed, and at no other time.
+//! hooks.json when a session starts or is resumed. `/reload-plugins`, `/compact` and `/clear` kept the old
+//! ones in a headless session (2.1.358).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
