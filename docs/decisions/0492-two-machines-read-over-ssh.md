@@ -46,4 +46,8 @@ laptop alone, so a personal repo cannot land on the shared server by mistake.
   GitHub has it. It does run the PR's code as the owner with no sandbox, as a lane there does. The result is taken only from
   another machine's call (`CHAPERONE_LOCAL`) as the owner, never from a session that has held the lane. Whoever has the
   owner's account on the server can still write one, as they can write the ledger.
+- A decision of the owner's (#839) is kept by one machine: one for a repo by the first other machine the repo may run on, one
+  for all repos by the first `[[remote]]`, any other by the laptop. The laptop shows the server's with its own; the server
+  shows only what it keeps, so one made on the laptop before #839, or before its repo was given to the server, is not seen
+  there until it is recorded again. With two servers neither sees what the other keeps.
 - The server holds no key to the laptop. Whoever can write the owner's files on the server can change what its rows say.

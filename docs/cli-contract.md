@@ -31,8 +31,8 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 - **Success:** one `{ok: true, data, meta}` on stdout.
 - **Failure:** one `{ok: false, error: {code, message, retryable, details}, meta}` on stderr.
 - **`meta`:** `{cli_version, schema_version, source_freshness}`. `schema_version` is the ledger's `PRAGMA user_version`.
-  `source_freshness` is null but on the commands marked with it, `inbox`, `queue list` and `stats --daily` only when they
-  read another machine.
+  `source_freshness` is null but on the commands marked with it, `inbox`, `queue list`, `decision list` and `stats --daily`
+  only when they read another machine.
 - Text output (`lane`, `report` and the like without `--format` or `--json`) and `--help` are for people and are not part
   of the contract. Nor is the terminal UI that `chaperone` opens with no command.
 
@@ -121,8 +121,8 @@ This guards honest agents: names and sessions are read as declared, and a proces
 - **The owner's yes.** The commands with `--said` in their help are the owner's, whole or in part. An agent runs one on their
   yes: `--said` with their words as typed in its chat ([ADR 0577](decisions/0577-the-owners-yes-in-chat.md)), or `--asked`
   with the question that had the command. It then runs as `owner`, with every gate as it is. For another machine only
-  `answer <machine>:<id> --said` does: the words are checked here, and that machine
-  compares them with its question.
+  `answer <machine>:<id> --said` and a `decision` it keeps do: the words are checked here, and that machine
+  compares them with its question or its decisions.
 - **A held lane.** `work update`, `work handoff` and its other writes take the pair with its live lease, else `conflict`.
 
 The repo's tier is `[risk] orchestrator` in the base branch's `.chaperone/profile.toml`: `none`, `low` (the default) or

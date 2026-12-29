@@ -1782,3 +1782,214 @@ fn a_machine_too_old_for_full_send_is_named() {
     }
     assert_eq!(s.events("server"), before);
 }
+
+const KEPT_THERE: &str = "[repos]\n'o/r' = ['laptop', 'server']\n";
+
+impl Setup {
+    /// What `decision list` shows on `machine`, each as `<machine>:<id> <what>`, and how the server was read.
+    fn decided(&self, machine: &str, args: &[&str]) -> (Vec<String>, Value) {
+        let mut out = self.on(machine, &[&["decision", "list"], args].concat());
+        let rows = out["data"]["items"].as_array().unwrap().iter();
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        let row = |d: &Value| format!("{}:{} {}", text(&d["machine"]), d["id"], text(&d["what"]));
+        let rows = rows.map(row).collect();
+        let read = out["meta"]["source_freshness"]["machines"]["server"].take();
+        (rows, read)
+    }
+
+    fn decide(&self, machine: &str, args: &[&str]) -> String {
+        let out = self.run(machine, "owner", &[&["decision"], args].concat());
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let done: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let on = done["data"]["machine"].as_str().unwrap();
+        format!("{on}:{}", done["data"]["event_id"])
+    }
+}
+
+#[test]
+fn a_decision_made_on_one_machine_is_there_on_the_other() {
+    let s = Setup::shared("");
+    s.config("laptop", &format!("{BOTH}{KEPT_THERE}"));
+    let checkout = s.path("checkout").display().to_string();
+    let text = "it's $HOME; `id`";
+    let ours = s.decide(
+        "laptop",
+        &["add", text, "--why=-y", &format!("--repo={checkout}")],
+    );
+    let every = s.decide("laptop", &["add", "every", "--why=y", "--all-repos"]);
+    let own = s.decide("laptop", &["add", "own", "--why=y", "--repo=o/laptop"]);
+    let there = s.decide("server", &["add", "there", "--why=y", "--repo=O/R"]);
+    let there = there.replace("local:", "server:");
+    assert!(ours.starts_with("server:") && every.starts_with("server:"));
+    assert!(own.starts_with("laptop:"), "{own}");
+
+    let row = |id: &str, what: &str| format!("{id} {what}");
+    let all = [
+        row(&there, "there"),
+        row(&own, "own"),
+        row(&every, "every"),
+        row(&ours, text),
+    ];
+    assert_eq!(s.decided("laptop", &["--live"]).0, all);
+    let of_repo = [&all[0], &all[2], &all[3]].map(String::as_str);
+    assert_eq!(s.decided("laptop", &["--live", "--repo=o/r"]).0, of_repo);
+    let on_server = s.decided("server", &[]).0;
+    assert_eq!(on_server.len(), 3, "{on_server:?}");
+
+    let new = s.decide("laptop", &["replace", &ours, "ours now", "--why=y"]);
+    assert!(new.starts_with("server:"), "{new}");
+    s.decide("laptop", &["withdraw", &every]);
+    s.decide("laptop", &["withdraw", &own]);
+    let left = [row(&new, "ours now"), row(&there, "there")];
+    assert_eq!(s.decided("laptop", &["--live"]).0, left);
+    assert_eq!(s.decided("laptop", &["--live", "--all"]).0.len(), 5);
+    let (_, code, why) = s.refused(&["decision", "withdraw", &every]);
+    assert!(
+        code == "invalid_input" && why.starts_with("server: "),
+        "{why}"
+    );
+    let (_, code, _) = s.refused(&["decision", "withdraw", "moon:1"]);
+    assert_eq!(code, "invalid_input");
+}
+
+/// (cases never read, failed read)
+#[test]
+fn a_machine_that_does_not_answer_is_named_and_takes_no_decision() {
+    let s = Setup::new(&format!(
+        "{BOTH}[repos]\n'o/laptop' = ['laptop', 'server']\n"
+    ));
+    let lane = || s.on("laptop", &["work", "get", "1"])["data"]["owner_decisions"].take();
+    let brief = || {
+        let brief = s.on("laptop", &["brief", "--repo=o/laptop", "--json"]);
+        brief["data"]["owner_decided"].clone()
+    };
+    s.down(true);
+    let (rows, read) = s.decided("laptop", &["--live"]);
+    assert!(rows.is_empty() && read["error"].as_str().unwrap().contains("no route"));
+    assert_eq!(lane()["newest"], json!([]));
+    assert_eq!(lane()["machines"]["server"]["age_secs"], Value::Null);
+    let never = brief()[0].as_str().unwrap().to_string();
+    assert!(never.starts_with("server not read: ") && never.contains("never read"));
+
+    s.down(false);
+    let kept = s.decide("laptop", &["add", "kept", "--why=y", "--all-repos"]);
+    s.on("laptop", &["queue", "run"]);
+    let decided = brief();
+    assert_eq!(decided[0], "server read under 1m ago");
+    let line = decided[1].as_str().unwrap();
+    assert!(line.starts_with(&format!("{kept}  ")), "{line}");
+    let shown = lane();
+    assert_eq!(shown["newest"][0]["machine"], "server");
+    assert_eq!(shown["newest"][0]["what"], "kept");
+
+    s.down(true);
+    let before = (s.events("laptop"), s.events("server"));
+    for args in [
+        &["decision", "add", "lost", "--why=y", "--all-repos"][..],
+        &["decision", "replace", &kept, "lost", "--why=y"],
+        &["decision", "withdraw", &kept],
+    ] {
+        let (exit, code, why) = s.refused(args);
+        assert_eq!((exit, code.as_str()), (5, "runtime_unavailable"));
+        assert!(why.contains("server did not answer: no route"), "{why}");
+        assert!(why.contains("may not be stored"), "{why}");
+    }
+    assert_eq!((s.events("laptop"), s.events("server")), before);
+    let (rows, read) = s.decided("laptop", &["--live"]);
+    assert_eq!(rows, [format!("{kept} kept")]);
+    assert!(read["age_secs"].is_u64() && read["error"].as_str().unwrap().contains("no route"));
+    assert_eq!(lane()["newest"][0]["what"], "kept");
+    assert!(
+        brief()[0]
+            .as_str()
+            .unwrap()
+            .starts_with("server not read: ")
+    );
+}
+
+#[test]
+fn an_older_chaperone_there_stores_no_decision() {
+    let s = Setup::new(BOTH);
+    let before = (s.events("laptop"), s.events("server"));
+    s.chat(&[(true, "tabs", TYPED)]);
+    let add = ["decision", "add", "tabs", "--why=y", "--all-repos"];
+    for message in [
+        "error: unrecognized subcommand 'decision'",
+        "error: unexpected argument '--said-stdin' found",
+    ] {
+        let error = json!({"ok": false, "error": {"code": "usage", "message": message}});
+        let error = error.to_string().replace('\'', "'\\''");
+        s.script("server/chaperone", &format!("echo '{error}' >&2; exit 2"));
+        for why in [s.refused(&add).2, s.pass_on(&add, "tabs").unwrap_err().1] {
+            assert!(why.contains("update chaperone on server"), "{why}");
+            assert!(why.contains("nothing was stored"), "{why}");
+        }
+    }
+    assert_eq!((s.events("laptop"), s.events("server")), before);
+}
+
+#[test]
+fn the_owners_words_here_decide_there_once() {
+    let s = Setup::shared("");
+    s.config("laptop", &format!("{BOTH}{KEPT_THERE}"));
+    let repo = format!("--repo={}", s.path("checkout").display());
+    let add = |what| ["decision", "add", what, "--why=y", &repo];
+    s.chat(&[(true, "use tabs", TYPED)]);
+    let bare = s.run("laptop", "orchestrator", &add("tabs"));
+    let bare = String::from_utf8(bare.stderr).unwrap();
+    assert!(bare.contains("--said") && s.calls() == 0, "{bare}");
+    let (_, why) = s.pass_on(&add("tabs"), "use spaces").unwrap_err();
+    assert!(why.contains("no message the owner typed"), "{why}");
+    assert_eq!(s.calls(), 0);
+
+    let first = s.pass_on(&add("tabs"), "use tabs").unwrap();
+    let said = &first["payload"]["said"];
+    for (field, is) in [
+        ("words", "use tabs"),
+        ("machine", "laptop"),
+        ("chat", "chat"),
+    ] {
+        assert_eq!(said[field], is, "{field}");
+    }
+    assert_eq!(first["payload"]["repo"], "o/r");
+    assert!(!s.told_there().contains("use tabs"), "{}", s.told_there());
+
+    let id = format!("server:{}", first["event_id"]);
+    let replace = ["decision", "replace", &id, "spaces", "--why=y"];
+    let second = s.pass_on(&replace, "use tabs").unwrap();
+    let id = format!("server:{}", second["event_id"]);
+    s.decide("laptop", &["withdraw", &id]);
+    assert!(s.decided("server", &[]).0.is_empty());
+
+    s.chat(&[(true, "use tabs", "2020-01-01T00:01:00.000Z")]);
+    let (_, why) = s.pass_on(&add("tabs again"), "use tabs").unwrap_err();
+    let ended = "before a decision there was replaced or withdrawn";
+    assert!(why.contains(ended), "{why}");
+    let (_, why) = s.pass_on(&add("tabs"), "use tabs").unwrap_err();
+    assert!(why.contains("before there was this to approve"), "{why}");
+    assert!(s.decided("server", &[]).0.is_empty());
+}
+
+#[test]
+fn the_owners_answer_here_decides_there() {
+    let s = Setup::new(BOTH);
+    let decision = ["decision", "add", "tabs", "--why=y", "--all-repos"];
+    let ask = [&ASK[..], &["Tabs?", "--"], &decision].concat();
+    let id = s.on("laptop", &ask)["data"]["event_id"].to_string();
+    let asked = format!("--asked={id}");
+    let run = || s.run("laptop", "lane", &[&decision[..], &[&asked]].concat());
+    assert!(!run().status.success());
+    let db = s.path("laptop/ledger.db").display().to_string();
+    let mut cmd = common::in_terminal(BIN, &["--db", &db, "answer", &id, "yes"]);
+    for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+        cmd.env_remove(var);
+    }
+    let path = std::env::var("PATH").unwrap();
+    cmd.env("PATH", format!("{}:{path}", s.dir.path().display()));
+    assert!(cmd.output().unwrap().status.success());
+    let out = run();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(s.decided("server", &[]).0.len(), 1);
+    assert!(!run().status.success());
+    assert_eq!(s.decided("server", &[]).0.len(), 1);
+}
