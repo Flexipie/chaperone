@@ -225,11 +225,11 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
         let _ = SPOKEN.set(said);
         return Ok(());
     }
-    if let (Cmd::Answer { id, text, .. }, Some(words)) = (cmd, &asked.said)
-        && let Some((machines, remote)) = Machines::named(db, id.0.as_deref())?
+    if let Some(words) = &asked.said
+        && let Some((act, machine)) = act_there(db, cmd)?
     {
-        let mut said = spoken(words, &asked_there(&remote, id.1, text)?, Vec::new())?;
-        said.machine = Some(machines.machine);
+        let mut said = spoken(words, &act, Vec::new())?;
+        said.machine = Some(machine);
         let _ = SPOKEN.set(said);
         return Ok(());
     }
@@ -287,6 +287,34 @@ fn decided_there(db: &Path, cmd: &Cmd) -> Result<Option<(Act, String)>, CliError
         one_way: false,
     };
     Ok(Some((act, machines.machine)))
+}
+
+fn act_there(db: &Path, cmd: &Cmd) -> Result<Option<(Act, String)>, CliError> {
+    let named = |machine: &Option<String>| Machines::named(db, machine.as_deref());
+    Ok(match cmd {
+        Cmd::Answer { id, text, .. } => match named(&id.0)? {
+            Some((here, remote)) => Some((asked_there(&remote, id.1, text)?, here.machine)),
+            None => None,
+        },
+        Cmd::Approve { work, machine, .. } | Cmd::Merge { work, machine, .. } => {
+            match named(machine)? {
+                Some((here, remote)) => Some((handed_there(&remote, cmd, *work)?, here.machine)),
+                None => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+fn handed_there(remote: &Remote, cmd: &Cmd, work: i64) -> Result<Act, CliError> {
+    let (pr, handoffs) = remote.handed_off(work)?;
+    let (what, since) = merge(cmd, work, pr, newest(handoffs))?;
+    Ok(Act {
+        what,
+        since,
+        ended: Vec::new(),
+        one_way: false,
+    })
 }
 
 fn asked_there(remote: &Remote, id: i64, text: &str) -> Result<Act, CliError> {
@@ -352,11 +380,16 @@ fn here(db: &Path, cmd: &Cmd) -> Result<(), CliError> {
         _ => None,
     };
     if machine.is_some() && !matches!(Machines::named(db, machine), Ok(None)) {
-        return Err(refuse(
+        let instead = match cmd {
+            Cmd::Merge { .. } | Cmd::Approve { .. } => {
+                "ask them in this chat, and pass what they type with `--said \"<their words>\"`"
+            }
+            _ => "run it in a session on that machine",
+        };
+        return Err(refuse(format!(
             "the owner's yes is in this session's chat or this machine's ledger, which another \
-             machine cannot read: run it in a session on that machine"
-                .into(),
-        ));
+             machine cannot read: {instead}"
+        )));
     }
     Ok(())
 }
@@ -778,16 +811,9 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         Ok::<_, CliError>((what, last))
     };
     let (what, since) = match cmd {
-        Cmd::Approve { work, head, .. } => merge(ledger, *work, head.as_deref())?,
-        Cmd::Merge {
-            work,
-            head,
-            despite_threads,
-            ..
-        } => {
-            let (what, at) = merge(ledger, *work, head.as_deref())?;
-            let over = despite_threads.as_ref().map(|_| ", over people's threads");
-            (what + over.unwrap_or_default(), at)
+        Cmd::Approve { work, .. } | Cmd::Merge { work, .. } => {
+            let item = ledger.work_get(*work, &ledger.now()?)??;
+            merge(cmd, *work, item.pr_ref, handed(ledger, *work)?)?
         }
         Cmd::Answer { id, text, .. } => {
             let id = id.1;
@@ -1017,25 +1043,40 @@ fn created(ledger: &Ledger, work: i64) -> Result<String, CliError> {
 /// The commit the lane last handed off, and when it first did.
 fn handed(ledger: &Ledger, work: i64) -> Result<Option<(String, String)>, CliError> {
     let handed = ledger.work_handoffs(work)?.into_iter();
-    let handed = handed.filter_map(|h| Some((h.handoff.commit?, h.created_at)));
-    Ok(handed.reduce(|was, now| if was.0 == now.0 { was } else { now }))
+    Ok(newest(
+        handed.filter_map(|h| Some((h.handoff.commit?, h.created_at))),
+    ))
+}
+
+fn newest(handed: impl IntoIterator<Item = (String, String)>) -> Option<(String, String)> {
+    let handed = handed.into_iter();
+    handed.reduce(|was, now| if was.0 == now.0 { was } else { now })
 }
 
 fn merge(
-    ledger: &Ledger,
+    cmd: &Cmd,
     work: i64,
-    head: Option<&str>,
+    pr: Option<String>,
+    handed: Option<(String, String)>,
 ) -> Result<(String, Option<String>), CliError> {
-    let item = ledger.work_get(work, &ledger.now()?)??;
-    let (commit, at) = handed(ledger, work)?.ok_or_else(|| {
+    let (commit, at) = handed.ok_or_else(|| {
         Refusal::InvalidInput(format!(
             "work item {work} has no commit handed off to approve"
         ))
     })?;
-    let sha = head.unwrap_or(&commit);
-    let pr = item.pr_ref.unwrap_or_default();
+    let (head, over) = match cmd {
+        Cmd::Merge {
+            head,
+            despite_threads: Some(_),
+            ..
+        } => (head, ", over people's threads"),
+        Cmd::Merge { head, .. } | Cmd::Approve { head, .. } => (head, ""),
+        _ => (&None, ""),
+    };
+    let sha = head.as_ref().unwrap_or(&commit);
+    let pr = pr.unwrap_or_default();
     Ok((
-        format!("the merge of {pr} (work {work}) at {sha}"),
+        format!("the merge of {pr} (work {work}) at {sha}{over}"),
         Some(at),
     ))
 }
