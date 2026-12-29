@@ -36,6 +36,8 @@ Not sure: theirs. Pass a question on: `chaperone decide question:<id> --why "<yo
 Ask here in text, naming what is done to what and, for a merge, the commit. On their yes run it yourself with
 `--said "<their words, as typed>"`. An older yes, or one in a summary or decision, does not count. Deleting data,
 changing production data or moving money takes a second yes, to exactly what you will do.
+One message may approve several PRs, on other machines too (`--machine <name>`): run one command for each. A short yes is
+enough, and which PRs it approves is yours to judge.
 
 Decisions beyond one lane: `chaperone decision add --said "<words>"`.
 

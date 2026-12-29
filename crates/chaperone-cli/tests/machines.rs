@@ -123,14 +123,22 @@ impl Setup {
     }
 
     fn verdict(&self, machine: &str, head: &str) {
+        self.verdict_of(machine, 1, head);
+    }
+
+    fn verdict_of(&self, machine: &str, lane: i64, head: &str) {
         let diff = json!({"check": "diff", "outcome": "ran", "head_sha": head,
             "required_reviews": [], "producer": {"kind": "harness"}});
         let verdict = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
             "decision": "yes", "producer": {"kind": "harness"}});
-        self.checks(machine, [diff, verdict]);
+        self.checks_of(machine, lane, [diff, verdict]);
     }
 
     fn checks<const N: usize>(&self, machine: &str, payloads: [Value; N]) {
+        self.checks_of(machine, 1, payloads);
+    }
+
+    fn checks_of<const N: usize>(&self, machine: &str, lane: i64, payloads: [Value; N]) {
         let who = Actor {
             agent: Some("verdict".into()),
             session: Some("verdict".into()),
@@ -140,7 +148,7 @@ impl Setup {
         for payload in payloads {
             let check = Mutation::Event {
                 kind: EventKind::CheckFinished,
-                lane_id: Some(1),
+                lane_id: Some(lane),
                 spec_id: None,
                 payload: serde_json::from_value(payload).unwrap(),
             };
@@ -2072,4 +2080,258 @@ fn a_machine_too_old_to_say_when_a_decision_ended_is_named() {
     let (_, why) = s.pass_on(&own, "ok").unwrap_err();
     assert!(why.contains("update chaperone on server"), "{why}");
     assert_eq!(s.events("laptop"), before);
+}
+
+const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const MOVED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const APPROVE_THERE: [&str; 3] = ["approve", "--machine=server", "--work=1"];
+const MERGE_THERE: [&str; 3] = ["merge", "--machine=server", "--work=1"];
+
+impl Setup {
+    /// Lanes 1 and 2 on the server, ready with the PRs 1 and 2, whose CI passed.
+    fn two_prs_there() -> Setup {
+        let s = Setup::new(BOTH);
+        let create = ["work", "create", "--title=t", "--source=github"];
+        s.on(
+            "server",
+            &[&create[..], &["--source-id=o/server#2"]].concat(),
+        );
+        s.on("server", &["work", "claim", "2"]);
+        for n in [1, 2] {
+            s.hand_off_there(n, HEAD);
+            s.verdict_of("server", n, HEAD);
+            let ready = ["work", "ready", &n.to_string(), "--yes"];
+            assert!(s.run("server", "owner", &ready).status.success());
+            for state in ["OPEN", "MERGED"] {
+                let pr = json!({"state": state, "headRefOid": HEAD,
+                    "mergeCommit": {"oid": "e".repeat(40)}, "mergedAt": "2026-12-24T10:00:00Z",
+                    "statusCheckRollup": [{"name": "test", "conclusion": "SUCCESS"}]});
+                std::fs::write(s.path(&format!("{state}-{n}")), pr.to_string()).unwrap();
+            }
+        }
+        let d = s.dir.path().display();
+        let threads = json!({"data": {"p": {"pullRequest": {"state": "OPEN",
+            "reviewThreads": {"totalCount": 0, "nodes": []}}}}});
+        s.script(
+            "gh",
+            &format!(
+                "case \"$*\" in *reviewThreads*) echo '{threads}'; exit;;\n\
+                 *actions/runs*) echo '{{\"total\":0,\"runs\":[]}}'; exit;; esac\n\
+                 case $2 in view) cat \"{d}/OPEN-$3\";;\n\
+                 graphql) echo '{{\"isMergeQueueEnabled\":false}}';;\n\
+                 merge) echo $3 >> \"{d}/merges\"; cp \"{d}/MERGED-$3\" \"{d}/OPEN-$3\";; esac"
+            ),
+        );
+        s
+    }
+
+    fn hand_off_there(&self, work: i64, commit: &str) {
+        let pr = format!("o/server#{work}");
+        let handoff = json!({"summary": "s", "commit": commit, "pull_request": pr});
+        std::fs::write(self.path("handoff"), handoff.to_string()).unwrap();
+        let file = self.path("handoff").display().to_string();
+        self.on("server", &["work", "handoff", &work.to_string(), &file]);
+    }
+
+    fn merges(&self) -> String {
+        std::fs::read_to_string(self.path("merges")).unwrap_or_default()
+    }
+
+    fn approvals(&self, machine: &str) -> i64 {
+        let db = rusqlite::Connection::open(self.path(machine).join("ledger.db")).unwrap();
+        let sql = "SELECT count(*) FROM events WHERE kind = 'merge.approved'";
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// `args` with `words` are refused for `why`, and neither merge nor approve ran there.
+    fn never_sent(&self, args: &[&str], words: &str, why: &str) {
+        let (_, said) = self.pass_on(args, words).unwrap_err();
+        assert!(said.contains(why), "{said}");
+        let told = self.told_there();
+        assert!(!told.contains("--said"), "{told}");
+        assert!(!told.contains("chaperone 'merge'"), "{told}");
+        assert!(!told.contains("chaperone 'approve'"), "{told}");
+    }
+
+    /// The server's chaperone, with `before` run first for a command that brings words.
+    fn before_words(&self, before: &str) -> String {
+        let real = std::fs::read_to_string(self.path("server/chaperone.body")).unwrap();
+        let first = format!("case \"$*\" in *--said-stdin*) {before};; esac\n{real}");
+        self.script("server/chaperone", &first);
+        real
+    }
+}
+
+/// (case two-by-one-yes)
+#[test]
+fn one_yes_here_approves_and_merges_two_prs_there() {
+    let s = Setup::two_prs_there();
+    s.chat(&[(true, "yes", TYPED)]);
+    for (work, act) in [
+        (1, "the merge of o/server#1 (work 1)"),
+        (2, "the merge of o/server#2 (work 2)"),
+    ] {
+        let work = format!("--work={work}");
+        let approved = s
+            .pass_on(&["approve", "--machine=server", &work], "yes")
+            .unwrap();
+        let said = &approved["payload"]["said"];
+        assert_eq!(said["act"], format!("{act} at {HEAD}"));
+        for (field, is) in [("words", "yes"), ("machine", "laptop"), ("message", "m1")] {
+            assert_eq!(said[field], is, "{field}");
+        }
+        let merged = s
+            .pass_on(&["merge", "--machine=server", &work], "yes")
+            .unwrap();
+        assert_eq!(merged["merge_sha"], "e".repeat(40));
+    }
+    assert_eq!(s.merges(), "1\n2\n");
+    assert_eq!((s.approvals("server"), s.approvals("laptop")), (2, 0));
+    assert!(!s.told_there().contains("'yes'"), "{}", s.told_there());
+}
+
+/// (case head-moved-before-read, yes-older-than-handoff, same-commit-handed-off-again)
+#[test]
+fn a_yes_here_is_for_the_commit_handed_off_before_it() {
+    let s = Setup::two_prs_there();
+    let now = Ledger::open(&s.path("server/ledger.db"))
+        .unwrap()
+        .now()
+        .unwrap();
+    s.chat(&[(true, "yes", &now)]);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    s.hand_off_there(1, HEAD);
+    s.pass_on(&APPROVE_THERE, "yes").unwrap();
+    assert_eq!(s.approvals("server"), 1);
+
+    std::fs::remove_file(s.path("calls")).unwrap();
+    s.hand_off_there(1, MOVED);
+    for args in [APPROVE_THERE, MERGE_THERE] {
+        s.never_sent(&args, "yes", "before there was this to approve");
+        s.never_sent(&args, "yes", MOVED);
+    }
+    assert_eq!((s.approvals("server"), &*s.merges()), (1, ""));
+}
+
+/// (case head-moved-after-read)
+#[test]
+fn a_commit_handed_off_while_the_words_are_on_their_way_is_refused_there() {
+    let s = Setup::two_prs_there();
+    s.chat(&[(true, "yes", TYPED)]);
+    let handoff = json!({"summary": "s", "commit": MOVED, "pull_request": "o/server#1"});
+    std::fs::write(s.path("moved"), handoff.to_string()).unwrap();
+    let d = s.dir.path().display();
+    s.before_words(&format!(
+        "DAISY_AGENT=lane DAISY_SESSION=lane '{BIN}' --db '{d}/server/ledger.db' \
+         work handoff 1 '{d}/moved' >/dev/null </dev/null"
+    ));
+    for args in [APPROVE_THERE, MERGE_THERE] {
+        let with_head = format!("--head={HEAD}");
+        for args in [&args[..], &[&args[..], &[&with_head]].concat()] {
+            s.hand_off_there(1, HEAD);
+            let (code, why) = s.pass_on(args, "yes").unwrap_err();
+            assert_eq!(code, "invalid_input", "{why}");
+            assert!(why.contains(&MOVED[..7]), "{why}");
+        }
+    }
+    assert_eq!((s.approvals("server"), &*s.merges()), (0, ""));
+}
+
+/// (case no-words-sends-nothing, words-not-in-chat-sends-nothing, asked-still-refused,
+/// nothing-handed-off-there, machine-not-read)
+#[test]
+fn without_the_owners_words_nothing_is_approved_or_merged_there() {
+    let s = Setup::two_prs_there();
+    s.chat(&[(true, "yes", TYPED)]);
+    std::fs::remove_file(s.path("calls")).ok();
+    for (args, why) in [
+        (APPROVE_THERE, "--said"),
+        (MERGE_THERE, "merges nothing on its own"),
+    ] {
+        for more in [&[][..], &["--asked=1"]] {
+            let mut cmd = s.command("laptop", "lane", &[&args[..], more].concat());
+            let out = cmd.env("CHAPERONE_WORK", "1").output().unwrap();
+            let err = String::from_utf8(out.stderr).unwrap();
+            let why = if more.is_empty() { why } else { "cannot read" };
+            assert!(!out.status.success() && err.contains(why), "{err}");
+        }
+    }
+    assert_eq!(s.calls(), 0);
+    for args in [APPROVE_THERE, MERGE_THERE] {
+        s.never_sent(&args, "do it", "no message the owner typed");
+    }
+    s.on(
+        "server",
+        &[
+            "work",
+            "create",
+            "--title=t",
+            "--source=github",
+            "--source-id=o/server#3",
+        ],
+    );
+    let none = ["merge", "--machine=server", "--work=3"];
+    s.never_sent(&none, "yes", "no commit handed off");
+    s.down(true);
+    s.never_sent(&MERGE_THERE, "yes", "server did not answer");
+    s.down(false);
+    assert_eq!((s.approvals("server"), &*s.merges()), (0, ""));
+}
+
+/// (case older-chaperone-there)
+#[test]
+fn an_older_chaperone_there_merges_and_approves_nothing() {
+    let s = Setup::two_prs_there();
+    s.chat(&[(true, "yes", TYPED)]);
+    let error = json!({"ok": false, "error": {"code": "usage",
+        "message": "error: unexpected argument --said-stdin found"}});
+    s.before_words(&format!("echo '{error}' >&2; exit 2"));
+    for args in [APPROVE_THERE, MERGE_THERE] {
+        let (_, why) = s.pass_on(&args, "yes").unwrap_err();
+        assert!(why.contains("update chaperone on server"), "{why}");
+        assert!(why.contains("nothing was done"), "{why}");
+    }
+    assert_eq!((s.approvals("server"), &*s.merges()), (0, ""));
+}
+
+/// (case lost-answer-then-again)
+#[test]
+fn a_lost_answer_is_not_a_no_and_the_same_words_go_again() {
+    let s = Setup::two_prs_there();
+    s.chat(&[(true, "yes", TYPED)]);
+    let real = s.before_words("exec >/dev/null");
+    for (args, unknown) in [
+        (APPROVE_THERE, "approved is not known"),
+        (MERGE_THERE, "merged is not known"),
+    ] {
+        let (code, why) = s.pass_on(&args, "yes").unwrap_err();
+        assert_eq!(code, "runtime_unavailable");
+        assert!(
+            why.contains(unknown) && why.contains("that is safe"),
+            "{why}"
+        );
+    }
+    s.script("server/chaperone", &real);
+    let merged = s.pass_on(&MERGE_THERE, "yes").unwrap();
+    assert_eq!(merged["merge_sha"], "e".repeat(40));
+    assert_eq!((s.approvals("server"), &*s.merges()), (1, "1\n"));
+}
+
+/// (case threads-flag-is-part-of-the-act)
+#[test]
+fn a_merge_there_over_threads_says_so_in_what_was_approved() {
+    let s = Setup::two_prs_there();
+    s.chat(&[(true, "yes", TYPED)]);
+    s.pass_on(
+        &[&MERGE_THERE[..], &["--despite-threads=old"]].concat(),
+        "yes",
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(s.path("server/ledger.db")).unwrap();
+    let sql = "SELECT payload_json->>'$.said.act' FROM events WHERE kind = 'pr.merged'";
+    let act: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(
+        act,
+        format!("the merge of o/server#1 (work 1) at {HEAD}, over people's threads")
+    );
 }

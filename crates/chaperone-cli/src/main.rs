@@ -249,12 +249,13 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             machine,
             head,
             despite_threads,
+            said_stdin: _,
             by,
             actor,
         } => {
             let (actor, by) = actor.merges(by.resolve().map(String::from))?;
             if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
-                let merged = remote.merge(&machines::argv())?;
+                let merged = remote.merge(&machines::argv(), said::passed_on())?;
                 for view in [machines::INBOX, machines::LANES] {
                     let _ = machines.refresh(view);
                 }
@@ -277,13 +278,14 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             work,
             machine,
             head,
+            said_stdin: _,
         } => {
             if !asked.yes() {
                 merge::approves(work)?;
                 merge::typed(work)?;
             }
             if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
-                let approved = remote.write(&machines::argv())?;
+                let approved = remote.approve(&machines::argv(), said::passed_on())?;
                 let _ = machines.refresh(machines::LANES);
                 return Ok(Outcome::One(approved));
             }
