@@ -31,7 +31,12 @@ impl Machine {
             let agent = format!("lane-{work}");
             m.run(&agent, &["work", "create", "--title", "t"]);
             let session = format!("w{work}");
-            m.run(&agent, &["work", "claim", work, "--session", &session]);
+            let wt = m.path(&agent);
+            std::fs::create_dir(&wt).unwrap();
+            let at = ["--worktree", wt.to_str().unwrap(), "--branch", &agent];
+            let claim = ["work", "claim", work, "--session", &session];
+            let claimed = m.run(&agent, &[&claim[..], &at].concat());
+            assert_eq!(claimed["ok"], true, "{claimed}");
         }
         let agent = |name: &str, at: &str| {
             json!({"name": name, "workspace_id": at, "agent_status": "idle",
@@ -218,7 +223,8 @@ fn a_lanes_session_is_found_by_its_name_or_its_workspace() {
     let hooks = std::fs::read(plugin.join("hooks/hooks.json")).unwrap();
     let hooks = serde_json::from_slice(&hooks).unwrap();
     let one = "work 1 (lane-1): claude --resume id";
-    let session = |name: Value, at: &str| json!({"name": name, "workspace_id": at, "agent_session": {"value": "id"}});
+    let (wt, elsewhere) = (m.path("lane-1"), m.path("bin"));
+    let session = |name: Value, at: &str| json!({"name": name, "workspace_id": at, "cwd": wt, "agent_session": {"value": "id"}});
     let ours = [
         session(Value::Null, "w1"),
         session(json!("renamed"), "w1"),
@@ -233,6 +239,16 @@ fn a_lanes_session_is_found_by_its_name_or_its_workspace() {
     for name in [Value::Null, json!("mine")] {
         m.lists(&[session(name.clone(), "w9")]);
         assert!(m.named().is_empty(), "not ours: {name}");
+        let mut reused = session(name.clone(), "w1");
+        reused["cwd"] = json!(elsewhere);
+        m.lists(&[reused]);
+        assert!(m.named().is_empty(), "a workspace id given again: {name}");
+        m.lists(&[session(name.clone(), "w1"), session(json!("lane-1"), "w1")]);
+        assert_eq!(
+            m.named(),
+            [one],
+            "a second chat in the lane's folder: {name}"
+        );
     }
     m.hook(&hooks, &plugin, "SessionStart", &ONE);
     for agent in &ours {

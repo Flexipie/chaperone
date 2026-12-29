@@ -11,7 +11,7 @@ use chaperone_core::ledger::Ledger;
 use chaperone_core::orchestrators::Orchestrator;
 use serde_json::{Value, json};
 
-use crate::cleanup::beside;
+use crate::cleanup::{beside, real};
 use crate::cli::ActorArgs;
 use crate::orchestrate::agent_name;
 use crate::output::CliError;
@@ -68,11 +68,18 @@ pub fn rows(ledger: &Ledger, db: &Path, agents: &[Value]) -> Result<Vec<Value>, 
             let Some((work, by)) = claim else {
                 continue;
             };
-            // Another chat in the workspace of a lane that is listed itself.
-            if name != Some(&by) && agents.iter().any(|a| a["name"] == by.as_str()) {
+            let item = ledger.work_get(work, &ledger.now()?)??;
+            // herdr gives a workspace id again, so alone it may be a past lane's.
+            let inside = |k: &str| {
+                let (at, wt) = (agent[k].as_str(), item.worktree_path.as_deref());
+                at.zip(wt)
+                    .is_some_and(|(at, wt)| real(at).starts_with(real(wt)))
+            };
+            let listed = || agents.iter().any(|a| a["name"] == by.as_str());
+            let its_own = || (inside("cwd") || inside("foreground_cwd")) && !listed();
+            if name != Some(&by) && !its_own() {
                 continue;
             }
-            let item = ledger.work_get(work, &ledger.now()?)??;
             let key = item.source_key.unwrap_or_else(|| format!("work {work}"));
             (by, Some(key), item.repo_slug)
         };
