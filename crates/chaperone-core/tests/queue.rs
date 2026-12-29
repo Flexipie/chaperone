@@ -3,6 +3,7 @@
 mod common;
 
 use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
+use chaperone_core::decide::Decide;
 use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation, Refusal};
 use chaperone_core::orchestrators::Order;
@@ -536,6 +537,31 @@ fn ask(ledger: &Ledger, work: i64, reason: &str, question: &str) -> i64 {
 fn answer(ledger: &Ledger, id: i64, text: &str) {
     let answered = ledger.question_answer(&agent("owner"), None, id, text, None, None);
     answered.unwrap().unwrap();
+}
+
+#[test]
+fn a_yes_says_it_approves_the_plan_only_while_no_lane_has_the_item() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    let says = |id: i64| {
+        let questions = ledger.questions(None).unwrap();
+        let q = questions.iter().find(|q| q.id == id).unwrap();
+        let item = ledger.work_get(work, &ledger.now().unwrap());
+        let decide = Decide::question(&ledger, q, &item.unwrap().unwrap());
+        decide.unwrap().yes
+    };
+    let plan = ask(&ledger, work, "question.one_way", "Drop the table?");
+    let scope = ask(&ledger, work, "question.scope", "CSV too?");
+    let yes = says(plan);
+    assert!(
+        yes.starts_with("approves the plan, and the queue starts the lane"),
+        "{yes}"
+    );
+    assert!(yes.contains("yes or ok or approved holds it"), "{yes}");
+    assert!(says(scope).starts_with("runs no command"));
+    let claimed = ledger.work_claim(&actor("1"), work, &ClaimInput::default(), None, false);
+    claimed.unwrap().unwrap();
+    assert!(says(plan).starts_with("runs no command"), "{}", says(plan));
 }
 
 #[test]

@@ -28,7 +28,7 @@ pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
 /// The failed starts after which an item waits for someone.
 pub const TRIES: u32 = 2;
 
-const APPROVES: &[&str] = &["yes", "ok", "approved"];
+pub(crate) const APPROVES: &[&str] = &["yes", "ok", "approved"];
 
 const READY_CAP: u32 = 3;
 
@@ -1139,10 +1139,13 @@ fn approvals<'a>(
     questions: &'a [Question],
     item: &'a QueueItem,
 ) -> impl Iterator<Item = &'a Question> {
-    of_key(questions, &item.key).filter(|q| {
-        q.reason.as_deref() == Some("question.one_way")
-            && (q.answer.as_ref()).is_none_or(|a| a.at >= item.added_at)
-    })
+    of_key(questions, &item.key)
+        .filter(|q| asks_for_plan(q) && (q.answer.as_ref()).is_none_or(|a| a.at >= item.added_at))
+}
+
+/// Of a question on a queued item: its answer approves or holds the plan.
+pub(crate) fn asks_for_plan(q: &Question) -> bool {
+    q.reason.as_deref() == Some("question.one_way")
 }
 
 /// A no holds the item until the plan has changed since and the owner was asked about it again.

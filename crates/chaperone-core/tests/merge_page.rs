@@ -789,3 +789,34 @@ fn a_pr_to_merge_says_what_was_checked_and_what_a_yes_does() {
     lane.check("explain", &head, json!({ "text": text }));
     assert_eq!(decide(&lane).advice, "merge it: Nothing is lost.");
 }
+
+#[test]
+fn a_pr_to_merge_names_each_suite_that_did_not_pass() {
+    let head = "a".repeat(40);
+    let lane = Lane::new(&head);
+    let suite = |name: &str, system: &str| json!({"name": name, "why": format!("needs {system}"), "needs": {"system": system}});
+    let part = |suites: Value| json!({"result": "pass", "not_run": suites});
+    lane.check(
+        "tests",
+        &head,
+        part(json!([suite("full", "macos"), suite("gpu", "linux")])),
+    );
+    lane.check("smoke", &head, part(json!([suite("phone", "linux")])));
+    let checked = || decide(&lane).checked;
+    for said in [
+        "full waits for a Mac to run it on aaaaaaa",
+        "not run, gpu (tests): needs linux",
+        "not run, phone (smoke): needs linux",
+    ] {
+        assert!(checked().contains(said), "{said}: {}", checked());
+    }
+    let mac = |result: &str| json!({"result": result, "suites": ["full"], "only_suites": true, "machine": {"name": "m"}});
+    lane.check("tests", &head, mac("fail"));
+    assert!(
+        checked().contains("full failed on m at aaaaaaa"),
+        "{}",
+        checked()
+    );
+    lane.check("tests", &head, mac("pass"));
+    assert!(!checked().contains("full"), "{}", checked());
+}

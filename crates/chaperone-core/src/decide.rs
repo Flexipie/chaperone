@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::ledger::{Ledger, LedgerError};
 use crate::merge::short;
 use crate::questions::Question;
+use crate::queue::{APPROVES, asks_for_plan};
 use crate::why;
 use crate::work::{WorkItem, judged};
 
@@ -36,9 +37,21 @@ impl Decide {
             || not_known("the question does not say what waits on it"),
             |blocks| format!("what waits on it: {blocks}"),
         );
-        let yes = match &q.act {
-            Some(act) => format!("lets the lane run: {act}"),
-            None => format!("runs no command, the lane reads your answer; {waits}"),
+        let runs = q
+            .act
+            .as_ref()
+            .map(|act| format!("lets the lane run: {act}"));
+        let plan = (item.status == "queued" && asks_for_plan(q)).then(|| {
+            format!(
+                "approves the plan, and the queue starts the lane once it is released; an answer \
+                 that does not start with {} holds it",
+                APPROVES.join(" or ")
+            )
+        });
+        let does: Vec<String> = runs.into_iter().chain(plan).collect();
+        let yes = match does.is_empty() {
+            true => format!("runs no command, the lane reads your answer; {waits}"),
+            false => format!("{}; {waits}", does.join("; ")),
         };
         let said = |text: &Option<String>, what: &str| {
             let none = || not_known(&format!("the question does not say what {what}"));
