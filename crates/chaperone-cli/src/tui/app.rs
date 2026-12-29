@@ -1525,7 +1525,6 @@ impl App {
         }
         self.act(Act::Answer);
         if let Some(Dialog::Answer { text, at, .. }) = &mut self.dialog {
-            // A bare yes chooses none of the options.
             let chooses = row["options"].as_array().is_some_and(|o| !o.is_empty());
             let said = match str(&row, "recommendation") {
                 _ if act == Act::No => "no".into(),
