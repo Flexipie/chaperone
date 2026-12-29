@@ -17,13 +17,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use self::handoff::{
-    BRIEF_ITEMS, Brief, Handoff, HandoffInput, LookAt, Smoke, Verification, Words, WorkEvent,
+    BRIEF_ITEMS, Brief, Effects, Handoff, HandoffInput, LookAt, Smoke, Step, Verification, When,
+    Words, WorkEvent,
 };
 pub use self::lane_page::{GateRow, Gates, LanePage, LaneStory, Plan, Question};
 pub use self::lanes::LaneRow;
 pub(crate) use self::lanes::first_claim;
 pub use self::merge_page::{
-    CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WHY,
+    CARD, CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WHY,
     WORDING, deploy_order,
 };
 pub(crate) use self::merge_page::{judged, unread_reviews};
@@ -876,6 +877,10 @@ impl Ledger {
     ) -> Checked<Handoff> {
         if let Err(r) = input.validate() {
             return Ok(Err(r));
+        }
+        let no_card = input.brief.clone().unwrap_or_default().no_card(id);
+        if let Some(why) = no_card.filter(|_| input.enters_ready()) {
+            return Ok(Err(Refusal::InvalidInput(why)));
         }
         if let (true, Some(head)) = (input.enters_ready(), observed_head) {
             let said = match input.commit.as_deref() {

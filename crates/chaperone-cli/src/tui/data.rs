@@ -628,6 +628,7 @@ impl Job {
                     });
                 let others = others.map_err(said)?;
                 let target = to.name().unwrap_or(&to.machines.machine);
+                let there = to.machines.remote(to.name()).map_err(said)?.is_some();
                 for key in &keys {
                     let mut add = QueueAdd {
                         key: key.clone(),
@@ -639,11 +640,12 @@ impl Job {
                     words.extend(label_arg.as_deref());
                     let free = others.refuse_taken(target, key);
                     let done = free.and_then(|not| {
-                        let (text, why) = issue_text(key, None)?;
-                        unread.extend(why.map(|why| format!("{key}: {why}")));
+                        let (text, why) = issue_text(key, None, there)?;
                         add.source_text = text.clone();
                         let here = |l: &Ledger, who: &Actor| l.queue_add(who, &add, false);
-                        to.write_with(&words, text.as_ref(), here)?;
+                        let done = to.write_with(&words, text.as_ref(), here)?;
+                        let why = why.or(done["no_text"].as_str().map(String::from));
+                        unread.extend(why.map(|why| format!("{key}: {why}")));
                         Ok(not)
                     });
                     match done {
@@ -660,7 +662,7 @@ impl Job {
                         }
                     }
                 }
-                if sent > 0 && to.machines.remote(to.name()).map_err(said)?.is_none() {
+                if sent > 0 && !there {
                     orchestrate::wake_soon(&to.ledger, db, &repo, false);
                 }
                 let mut on = to.done();
@@ -881,7 +883,7 @@ impl Queue {
         words: &[&str],
         here: impl FnOnce(&Ledger, &Actor) -> Result<Result<T, Refusal>, LedgerError>,
     ) -> Result<(), CliError> {
-        self.write_with(words, None, here)
+        self.write_with(words, None, here).map(drop)
     }
 
     fn write_with<T>(
@@ -889,10 +891,10 @@ impl Queue {
         words: &[&str],
         text: Option<&SourceText>,
         here: impl FnOnce(&Ledger, &Actor) -> Result<Result<T, Refusal>, LedgerError>,
-    ) -> Result<(), CliError> {
+    ) -> Result<Value, CliError> {
         let Some(remote) = self.machines.remote(self.name())? else {
             here(&self.ledger, &self.who)??;
-            return Ok(());
+            return Ok(Value::Null);
         };
         let args = [&["queue"], words].concat();
         let agent = match words[0] {
@@ -900,7 +902,7 @@ impl Queue {
             _ => "--agent",
         };
         let args = as_actor(args, agent, &self.who);
-        remote.queue_add(&args, text).map(drop)
+        remote.queue_add(&args, text)
     }
 
     /// Reads the other machine's rows again, so the screen shows the write.

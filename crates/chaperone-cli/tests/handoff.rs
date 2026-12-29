@@ -45,9 +45,9 @@ fn a_ready_handoff_is_checked_against_the_worktree() {
     );
     let handoff = |status: &str| {
         let file = dir.path().join("handoff.json");
-        let json =
-            format!(r#"{{"summary":"s","status":"{status}","ready":true,"commit":"def5678"}}"#);
-        std::fs::write(&file, json).unwrap();
+        let json = serde_json::json!({"summary": "s", "status": status, "ready": true, "commit": "def5678",
+            "brief": {"problem": "p", "solution": "s"}});
+        std::fs::write(&file, json.to_string()).unwrap();
         run(&["work", "handoff", "1", file.to_str().unwrap()]).unwrap()["error"].clone()
     };
     let refused = handoff("review");

@@ -4,7 +4,7 @@
 //! handed-off sha appends one `gate.denied` and does not move.
 
 use chaperone_core::ledger::{Actor, Applied, EventKind, Ledger, Mutation, Payload, Refusal};
-use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
+use chaperone_core::work::{Brief, ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -25,6 +25,14 @@ struct Lane {
     db: Connection,
     lane: Actor,
     checker: Actor,
+}
+
+fn card() -> Brief {
+    Brief {
+        problem: "p".into(),
+        solution: "s".into(),
+        ..Brief::default()
+    }
 }
 
 impl Lane {
@@ -145,6 +153,7 @@ impl Lane {
             status: Some(status.into()),
             commit: Some(commit.into()),
             ready,
+            brief: Some(card()),
             ..HandoffInput::default()
         };
         let h = self
@@ -574,6 +583,7 @@ fn a_ready_handoff_names_the_observed_head() {
             status: Some(status.into()),
             commit: commit.map(String::from),
             ready,
+            brief: Some(card()),
             ..HandoffInput::default()
         };
         let h = lane

@@ -118,8 +118,8 @@ impl Lane {
     /// A ready handoff of the lane's commit.
     fn handoff(&self) -> (i32, Value) {
         let file = self.dir.path().join("handoff.json");
-        let json =
-            json!({"summary": "s", "status": "review", "ready": true, "commit": self.head()});
+        let json = json!({"summary": "s", "status": "review", "ready": true, "commit": self.head(),
+            "brief": {"problem": "p", "solution": "s"}});
         std::fs::write(&file, json.to_string()).unwrap();
         self.run("lane", &["work", "handoff", "1", file.to_str().unwrap()])
     }
@@ -406,7 +406,7 @@ fn a_plan_with_no_case_writes_no_cases_and_no_reviewers_asks_gh_nothing() {
     common::program(&gh, format!("echo \"$*\" >> {log:?}\n"));
     let file = lane.dir.path().join("handoff.json");
     let json = json!({"summary": "s", "status": "review", "ready": true,
-        "commit": lane.head(), "pull_request": "o/r#7"});
+        "commit": lane.head(), "pull_request": "o/r#7", "brief": {"problem": "p", "solution": "s"}});
     std::fs::write(&file, json.to_string()).unwrap();
     let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
     assert_eq!(
@@ -545,7 +545,8 @@ fn a_ready_handoff_requests_the_reviewers_once() {
     let handoff_as = |status: &str, ready: bool, dry: &[&str], pr: &str| {
         let file = lane.dir.path().join("handoff.json");
         let json = json!({"summary": "s", "status": status, "ready": ready,
-            "commit": lane.head(), "pull_request": pr});
+            "commit": lane.head(), "pull_request": pr,
+            "brief": {"problem": "p", "solution": "s"}});
         std::fs::write(&file, json.to_string()).unwrap();
         let args = [&["work", "handoff", "1", file.to_str().unwrap()][..], dry].concat();
         let (code, out) = lane.run("lane", &args);
@@ -941,8 +942,8 @@ fn a_missing_run_case_sends_the_lane_back_once() {
     assert_eq!(lane.handoff().0, 0);
     let handoff = lane.last_handoff();
     assert_eq!(
-        (&handoff["brief"], &handoff["next_action"]),
-        (&Value::Null, &Value::Null)
+        (&handoff["brief"]["check_by_hand"], &handoff["next_action"]),
+        (&json!([]), &Value::Null)
     );
 
     git(
@@ -986,7 +987,7 @@ fn a_case_that_cannot_run_goes_to_the_owner() {
     let own: Vec<_> = (0..20).map(|i| format!("own {i}")).collect();
     let file = lane.dir.path().join("handoff.json");
     let json = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head(),
-        "next_action": "watch CI", "brief": {"check_by_hand": own}});
+        "next_action": "watch CI", "brief": {"check_by_hand": own, "problem": "p", "solution": "s"}});
     std::fs::write(&file, json.to_string()).unwrap();
     let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
@@ -1012,7 +1013,7 @@ fn a_case_that_cannot_run_goes_to_the_owner() {
     let head = lane.head();
     std::fs::rename(&lane.wt, lane.dir.path().join("gone")).unwrap();
     let json = json!({"summary": "s", "status": "review", "ready": true, "commit": &head[..12],
-        "next_action": "check by hand: see the PR", "brief": {"check_by_hand": [&owner[1]]}});
+        "next_action": "check by hand: see the PR", "brief": {"check_by_hand": [&owner[1]], "problem": "p", "solution": "s"}});
     std::fs::write(&file, json.to_string()).unwrap();
     let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
@@ -1043,7 +1044,7 @@ fn a_ready_handoff_takes_the_stored_words() {
     );
 
     let words = json!({"summary": "stored", "brief": {"goal": "g", "merge_case": "m",
-        "decisions": ["d"], "check_by_hand": ["mine"]}});
+        "decisions": ["d"], "check_by_hand": ["mine"], "problem": "p", "solution": "s"}});
     assert_eq!(write("words", words).0, 0);
     assert_eq!(lane.verify()["words"], Value::Null);
     let (code, out) = write("handoff", ready.clone());
@@ -1052,7 +1053,7 @@ fn a_ready_handoff_takes_the_stored_words() {
     assert_eq!(handoff["summary"], "stored");
     let by_hand = json!(["mine", "screen (hand: a simulator screen)"]);
     let brief = json!({"goal": "g", "merge_case": "m", "decisions": ["d"], "look_at": [],
-        "check_by_hand": by_hand});
+        "check_by_hand": by_hand, "problem": "p", "solution": "s"});
     assert_eq!(handoff["brief"], brief);
 
     let mut own = ready;
@@ -1344,7 +1345,7 @@ fn a_rebase_that_keeps_the_patch_carries_the_review() {
     }
     let file = lane.dir.path().join("handoff.json");
     let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": rebased,
-        "pull_request": "o/r#1"});
+        "pull_request": "o/r#1", "brief": {"problem": "p", "solution": "s"}});
     std::fs::write(&file, ready.to_string()).unwrap();
     let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
@@ -5628,7 +5629,8 @@ impl Lane {
 
     fn words(&self) {
         let file = self.dir.path().join("words.json");
-        let words = json!({"summary": "stored", "brief": {"goal": "g", "merge_case": "m"}});
+        let words = json!({"summary": "stored", "brief": {"goal": "g", "merge_case": "m",
+            "problem": "p", "solution": "s"}});
         std::fs::write(&file, words.to_string()).unwrap();
         let args = ["work", "words", "1", file.to_str().unwrap()];
         assert_eq!(self.run("lane", &args).0, 0);
@@ -5786,7 +5788,7 @@ fn a_pr_named_by_url_is_read_and_an_unknown_item_is_not_found() {
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     let file = lane.dir.path().join("handoff.json");
     let json = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head(),
-        "pull_request": "https://github.com/o/r/pull/7"});
+        "pull_request": "https://github.com/o/r/pull/7", "brief": {"problem": "p", "solution": "s"}});
     std::fs::write(&file, json.to_string()).unwrap();
     let hand_off = |id| lane.run("lane", &["work", "handoff", id, file.to_str().unwrap()]);
     assert_eq!(hand_off("999").1["code"], "not_found");

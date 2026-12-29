@@ -595,8 +595,11 @@ fn a_ready_lane_with_a_question_merges_from_its_page() {
 fn a_long_merge_case_hides_neither_the_commit_nor_the_warning() {
     let mut held = lane(1, "t", "idle");
     held["handoff"] = json!({"handoff": {"commit": "abc1234def",
-        "brief": {"merge_case": "word ".repeat(400), "check_by_hand": ["the last check"]}}});
-    let mut app = app(vec![ready(1)], vec![held]);
+        "brief": {"merge_case": "word ".repeat(400)}}});
+    let mut row = ready(1);
+    row["card"] = json!({"problem": "p", "solution": "s", "effects": {},
+        "steps": [{"what": "the last check", "when": "after", "deadline": null}]});
+    let mut app = app(vec![row], vec![held]);
     press(&mut app, KeyCode::Char('m'));
     let shown = screen(&mut app, 80, 24).join("");
     for part in ["abc1234", "cannot be undone", "↓ more"] {

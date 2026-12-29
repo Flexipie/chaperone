@@ -74,8 +74,57 @@ pub struct Brief {
     pub decisions: Vec<String>,
     #[serde(default)]
     pub look_at: Vec<LookAt>,
+    /// Steps before the merge with no deadline. It stays a list of strings: an older chaperone
+    /// cannot read the handoff otherwise.
     #[serde(default)]
     pub check_by_hand: Vec<String>,
+    /// What was wrong, and for whom.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub problem: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub solution: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<Effects>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+    pub users: String,
+    pub data: String,
+    pub money: String,
+    pub backend_cost: String,
+    pub could_go_wrong: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub what: String,
+    pub when: When,
+    /// `YYYY-MM-DD`.
+    #[serde(default)]
+    pub deadline: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum When {
+    Before,
+    After,
+}
+
+impl Step {
+    pub fn said(&self) -> String {
+        let when = match self.when {
+            When::Before => "before",
+            When::After => "after",
+        };
+        let by = self.deadline.as_ref();
+        let by = by.map_or("no deadline".into(), |day| format!("by {day}"));
+        format!("{when} the merge, {by}: {}", self.what)
+    }
 }
 
 /// Stored before `verify` for a later step (`work words`). `commit` is the
@@ -113,6 +162,26 @@ fn too_long(what: &str, s: &str, max: usize) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn is_date(s: &str) -> bool {
+    let shape = |(i, b): (usize, u8)| match i {
+        4 | 7 => b == b'-',
+        _ => b.is_ascii_digit(),
+    };
+    if s.len() != 10 || !s.bytes().enumerate().all(shape) {
+        return false;
+    }
+    let n = |at: std::ops::Range<usize>| s[at].parse::<u32>().unwrap_or_default();
+    let (year, month, day) = (n(0..4), n(5..7), n(8..10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=days).contains(&day)
+}
+
 fn invalid<T>(msg: String) -> Result<T, Refusal> {
     Err(Refusal::InvalidInput(msg))
 }
@@ -128,7 +197,26 @@ impl HandoffInput {
         if self.summary.trim().is_empty() {
             self.summary = words.summary;
         }
-        self.brief.get_or_insert(words.brief);
+        let Some(own) = &mut self.brief else {
+            self.brief = Some(words.brief);
+            return;
+        };
+        let stored = words.brief;
+        for (own, stored) in [
+            (&mut own.problem, stored.problem),
+            (&mut own.solution, stored.solution),
+        ] {
+            if own.trim().is_empty() {
+                *own = stored;
+            }
+        }
+        if own.effects.is_none() {
+            own.effects = stored.effects;
+        }
+        if own.steps.is_empty() && own.check_by_hand.is_empty() {
+            own.steps = stored.steps;
+            own.check_by_hand = stored.check_by_hand;
+        }
     }
 
     /// Daisy's rules, in daisy's order and words.
@@ -201,6 +289,8 @@ impl Words {
         for (what, text) in [
             ("goal", &self.brief.goal),
             ("merge_case", &self.brief.merge_case),
+            ("problem", &self.brief.problem),
+            ("solution", &self.brief.solution),
         ] {
             if text.trim().is_empty() {
                 return invalid(format!("brief: {what} is empty"));
@@ -211,6 +301,20 @@ impl Words {
 }
 
 impl Brief {
+    /// Why a lane with this brief is not ready: what its card lacks, and how to give it.
+    pub fn no_card(&self, work: i64) -> Option<String> {
+        let parts = [("problem", &self.problem), ("solution", &self.solution)];
+        let lacks = parts.iter().filter(|(_, text)| text.trim().is_empty());
+        let lacks: Vec<_> = lacks.map(|(part, _)| format!("no `{part}`")).collect();
+        (!lacks.is_empty()).then(|| {
+            format!(
+                "the brief has {}, which the owner decides from: store the words again with \
+                 `chaperone work words {work} <file>` (its --help has the form)",
+                lacks.join(" and ")
+            )
+        })
+    }
+
     /// Every fault in one refusal, each entry by its index in the JSON.
     fn validate(&self) -> Result<(), Refusal> {
         let mut faults = Vec::new();
@@ -222,6 +326,7 @@ impl Brief {
         count("decisions", self.decisions.len());
         count("check_by_hand", self.check_by_hand.len());
         count("look_at", self.look_at.len());
+        count("steps", self.steps.len());
         let mut text = |what: String, s: &str, max: usize| {
             let n = s.chars().count();
             if n > max {
@@ -241,6 +346,29 @@ impl Brief {
         for (i, l) in self.look_at.iter().enumerate() {
             text(format!("look_at[{i}].path"), &l.path, LOOK_AT_PATH_CHARS);
             text(format!("look_at[{i}].why"), &l.why, BRIEF_ITEM_CHARS);
+        }
+        let effects = self.effects.clone().unwrap_or_default();
+        for (what, s) in [
+            ("problem", &self.problem),
+            ("solution", &self.solution),
+            ("effects.users", &effects.users),
+            ("effects.data", &effects.data),
+            ("effects.money", &effects.money),
+            ("effects.backend_cost", &effects.backend_cost),
+            ("effects.could_go_wrong", &effects.could_go_wrong),
+        ] {
+            text(what.into(), s, BRIEF_ITEM_CHARS);
+        }
+        for (i, s) in self.steps.iter().enumerate() {
+            text(format!("steps[{i}].what"), &s.what, BRIEF_ITEM_CHARS);
+        }
+        for (i, s) in self.steps.iter().enumerate() {
+            if s.what.trim().is_empty() {
+                faults.push(format!("steps[{i}] has no what"));
+            }
+            if s.deadline.as_ref().is_some_and(|day| !is_date(day)) {
+                faults.push(format!("steps[{i}].deadline is not a date (YYYY-MM-DD)"));
+            }
         }
         for (i, l) in self.look_at.iter().enumerate() {
             if l.path.trim().is_empty() {

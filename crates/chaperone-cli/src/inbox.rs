@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
+use chaperone_core::card::{Card, NO_CARD};
 use chaperone_core::checks::{AskInput, AttentionInput, line_break};
 use chaperone_core::decide::{Decide, not_known};
 use chaperone_core::holds::Hold;
@@ -252,12 +253,14 @@ pub fn rows(
             let mut row = lane_row(&lane, state, Some(&why));
             if state == suites::WAITS {
                 row["group"] = json!("ready");
+                row["card"] = card(ledger, &lane)?;
             }
             rows.push(row);
         } else if lane.board.as_ref().is_some_and(|b| b.ready) {
             let mut row = lane_row(&lane, "ready", lane.item.pr_ref.as_deref());
             row["order"] = json!(overlap::said(&orders, lane.item.id).map(|(_, text)| text));
             row["decide"] = value(Decide::merge(ledger, &lane.item)?)?;
+            row["card"] = card(ledger, &lane)?;
             rows.push(row);
         } else if let Some((state, why, _)) = open_risk_or_waits(ledger, &lane, asked)? {
             let again = why.split_once(review::RUN_AGAIN);
@@ -400,7 +403,10 @@ pub fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow], read: &PrStates) {
                 let stuck = rows[at]["why"].as_str().unwrap_or_default();
                 rows[at]["why"] = json!(format!("{stuck}; {why}"));
             }
-            Some(at) => rows[at] = row,
+            Some(at) => {
+                row["card"] = rows[at]["card"].take();
+                rows[at] = row;
+            }
             None => rows.push(row),
         }
     }
@@ -412,6 +418,10 @@ pub fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow], read: &PrStates) {
 
 pub fn gather(rows: &mut Vec<Value>, machines: &Machines, others: Asked) -> Option<Value> {
     let read = machines.add(rows, others);
+    let older = |r: &&mut Value| r["group"] == "ready" && r.get("card").is_none();
+    for row in rows.iter_mut().filter(older) {
+        row["no_card"] = json!(NO_CARD);
+    }
     for name in machines.others() {
         if !(rows.iter()).any(|r| r["group"] == "repo" && r["machine"] == name) {
             rows.push(json!({"group": "repo", "state": "not known", "machine": name}));
@@ -534,6 +544,7 @@ fn item_row(w: &WorkItem, state: &str, why: &str) -> Value {
     json!({
         "group": group, "state": state, "why": why, "work_id": w.id,
         "key": w.source_id, "repo": w.repo_slug, "title": w.title, "pr": w.pr_ref,
+        "card": null,
     })
 }
 
@@ -560,6 +571,19 @@ pub(crate) fn choice_row(c: &Choice) -> Result<Value, CliError> {
         None => "chosen",
     });
     Ok(row)
+}
+
+fn card(ledger: &Ledger, lane: &LaneRow) -> Result<Value, CliError> {
+    let handoff = lane.board.as_ref().and_then(|b| b.handoff.as_ref());
+    let head = handoff.and_then(|h| h.handoff.commit.as_deref());
+    value(Card::of(ledger, lane.item.id, head)?)
+}
+
+pub(crate) fn by_hand(row: &Value) -> Vec<String> {
+    match serde_json::from_value::<Card>(row["card"].clone()) {
+        Ok(card) => card.by_hand(),
+        Err(_) => decide(row).map(|d| d.by_hand).unwrap_or_default(),
+    }
 }
 
 /// What the owner decides on in `row`: a question, or a PR to merge now. A row of an older
@@ -624,6 +648,7 @@ fn lines_of(row: &Value, here: &str) -> Vec<String> {
         ("advice", d.advice),
         ("options", options.join(" | ")),
         ("by hand", d.by_hand.join(" | ")),
+        ("note", show("no_card").unwrap_or_default().into()),
     ];
     let parts = parts.iter().filter(|(_, text)| !text.is_empty());
     let mut lines = vec![first + &aged(row)];

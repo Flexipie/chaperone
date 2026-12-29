@@ -2073,3 +2073,64 @@ fn a_machine_too_old_to_say_when_a_decision_ended_is_named() {
     assert!(why.contains("update chaperone on server"), "{why}");
     assert_eq!(s.events("laptop"), before);
 }
+
+#[test]
+fn a_github_issue_for_another_machine_is_read_there() {
+    let s = Setup::new(&format!("{BOTH}[repos]\n'o/r' = ['server']\n"));
+    let add = ["queue", "--machine=server", "add", "o/r#7"];
+    let added = s.on("laptop", &add)["data"].take();
+    let why = added["no_text"].as_str().unwrap();
+    assert!(why.contains("its lane reads them again"), "{why}");
+    let calls = std::fs::read_to_string(s.path("calls")).unwrap();
+    assert!(!calls.contains("--source-text-stdin"), "{calls}");
+    s.script("gh", r#"echo '{"title":"its title","body":"its text"}'"#);
+    let added = s.on("laptop", &[&add[..3], &["o/r#8"]].concat());
+    assert_eq!(added["data"]["no_text"], Value::Null);
+    let ledger = Ledger::open(&s.path("server/ledger.db")).unwrap();
+    let text = ledger.queue_text("o/r#8").unwrap().unwrap();
+    assert_eq!(text.body.as_deref(), Some("its text"));
+}
+
+#[test]
+fn a_ready_row_of_an_older_chaperone_says_it_has_no_card() {
+    let s = Setup::new(BOTH);
+    s.on(
+        "server",
+        &[
+            "work",
+            "update",
+            "1",
+            "--status=active",
+            "--expected-updated-at",
+            s.on("server", &["work", "get", "1"])["data"]["updated_at"]
+                .as_str()
+                .unwrap(),
+        ],
+    );
+    let done = s.run("server", "owner", &["work", "ready", "1", "--yes"]);
+    assert!(done.status.success(), "{done:?}");
+    let row = |s: &Setup| {
+        let inbox = s.on("laptop", &["inbox", "--live", "--json"]);
+        let rows = inbox["data"]["items"].as_array().unwrap().clone();
+        let mut ready = rows.into_iter().filter(|r| r["group"] == "ready");
+        ready.next().unwrap()
+    };
+    let now = row(&s);
+    assert!(now["card"]["problem"].is_string(), "{now}");
+    assert_eq!(now["no_card"], Value::Null);
+
+    let mut older = s.on("server", &["inbox", "--json"]);
+    for r in older["data"]["items"].as_array_mut().unwrap() {
+        r.as_object_mut().unwrap().remove("card");
+    }
+    std::fs::write(s.path("older"), older.to_string()).unwrap();
+    s.script(
+        "server/chaperone",
+        &format!("cat '{}'", s.path("older").display()),
+    );
+    let said = row(&s)["no_card"].to_string();
+    assert!(said.contains("is older, update it there"), "{said}");
+    let text = s.run("laptop", "owner", &["inbox"]);
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("  note: no card: the chaperone"), "{text}");
+}

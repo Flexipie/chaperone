@@ -16,7 +16,7 @@ use chaperone_core::ledger::{Actor, Ledger, Refusal, take_sweep};
 use chaperone_core::work::{
     BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words, WorkFilter, WorkItem,
 };
-use chaperone_core::{cases, git, merge, procs, review, work};
+use chaperone_core::{cases, git, merge, procs, review, why, work};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -116,7 +116,8 @@ pub fn run(ledger: &Ledger, db: &Path, cmd: WorkCmd, meta: &mut Meta) -> Result<
                 source_text: item
                     .pipeline_id
                     .is_none()
-                    .then(|| source_text(&item, supplied))
+                    .then(|| source_text(ledger, &item, supplied))
+                    .transpose()?
                     .flatten(),
                 account,
             };
@@ -622,17 +623,21 @@ fn supplied_text(path: &Path) -> Result<Value, CliError> {
 const SOURCE_TEXT_BYTES: usize = 64 * 1024;
 
 /// A github lane's issue as `gh` reads it now (`from: harness`), else the
-/// caller's text, else why gh could not (`{error}`): a lane starts either
+/// caller's text, else what the queue stored, else why gh could not (`{error}`): a lane starts either
 /// way, and its review is told which. A bot's lane has the task Chaperone ships. A lane of another source has only the
 /// caller's text, or none; `work create` refuses a github one whose
 /// `source_id` is not `owner/repo#N`.
-fn source_text(item: &WorkItem, supplied: Option<Value>) -> Option<Value> {
+fn source_text(
+    ledger: &Ledger,
+    item: &WorkItem,
+    supplied: Option<Value>,
+) -> Result<Option<Value>, CliError> {
     if item.source == bots::SOURCE {
-        let bot = bots::named(bots::of_key(item.source_id.as_deref()?)?);
-        return Some(match bot {
+        let bot = item.source_id.as_deref().and_then(bots::of_key);
+        return Ok(bot.map(|bot| match bots::named(bot) {
             Ok(bot) => json!({"title": bot.title, "body": bot.task, "from": "chaperone"}),
             Err(gone) => json!({"error": gone.to_string()}),
-        });
+        }));
     }
     let Some((repo, n)) = item
         .source_id
@@ -640,26 +645,28 @@ fn source_text(item: &WorkItem, supplied: Option<Value>) -> Option<Value> {
         .filter(|_| item.source == "github")
         .and_then(|s| s.rsplit_once('#'))
     else {
-        return supplied;
+        return Ok(supplied);
     };
-    let read = || {
-        let args = [
-            "issue",
-            "view",
-            n,
-            "-R",
-            repo,
-            "--json",
-            "title,body,author,createdAt",
-        ];
-        let out = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "")?;
-        let v: Value = serde_json::from_str(&out).map_err(|e| format!("gh issue view: {e}"))?;
-        Ok(
-            json!({"title": v["title"], "body": v["body"], "from": "harness",
-            "author": v["author"]["login"], "created_at": v["createdAt"]}),
-        )
+    let e = match github_issue(repo, n) {
+        Ok(text) => return Ok(Some(text)),
+        Err(e) => e,
     };
-    Some(read().unwrap_or_else(|e: String| supplied.unwrap_or_else(|| json!({"error": e}))))
+    let queued = why::queued_text(ledger, item)?.map(|mut text| {
+        text["from"] = json!("harness");
+        text
+    });
+    Ok(supplied.or(queued).or_else(|| Some(json!({"error": e}))))
+}
+
+pub(crate) fn github_issue(repo: &str, n: &str) -> Result<Value, String> {
+    let fields = "title,body,author,createdAt";
+    let args = ["issue", "view", n, "-R", repo, "--json", fields];
+    let out = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "")?;
+    let v: Value = serde_json::from_str(&out).map_err(|e| format!("gh issue view: {e}"))?;
+    Ok(
+        json!({"title": v["title"], "body": v["body"], "from": "harness",
+        "author": v["author"]["login"], "created_at": v["createdAt"]}),
+    )
 }
 
 /// [`take_sweep`] now.

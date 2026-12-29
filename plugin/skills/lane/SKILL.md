@@ -46,7 +46,7 @@ starts `Chaperone (` says to do next, do.
 5. Your smoke is `smoke-$2.sh`, uncommitted at the worktree root. For a bug, record it before the fix, failing because of
    the bug: `chaperone check record --work $2 --check smoke --head <sha> --outcome ran --run smoke-$2.sh`.
 6. Run only the tests that touch the change, as `chaperone slot run -- <command>`; `verify` runs them all.
-7. `chaperone work words $2 <file>`: what the PR says. Store it again when a fix makes it untrue.
+7. `chaperone work words $2 <file>`: what the PR and its card say (form: `--help`). Store it again when a fix makes it untrue.
 8. `chaperone verify --work $2 --hand-off --smoke smoke-$2.sh`, with `run_in_background: true`, its output not piped or
    redirected. End the turn and commit nothing while it runs. It opens the PR and hands off once CI is green. Stopped: fix
    each finding a user or production would meet, prove the wrong ones wrong, verify again. "review not complete" needs no
