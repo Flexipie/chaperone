@@ -22,6 +22,9 @@ pub enum QueueCmd {
     /// read: `unchecked` names one not read. A machine without that file cannot look, and takes
     /// a key another one has. In a repo that is not at `auto` it does not
     /// start: `will_not_start` has the command that changes that
+    ///
+    /// It reads a GitHub issue's text with gh, a tracker's with daisy: `no_text` says why when it
+    /// could not
     Add {
         /// owner/repo#N, or a tracker key (TEAM-123)
         key: String,

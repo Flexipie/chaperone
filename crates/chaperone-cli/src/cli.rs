@@ -215,6 +215,10 @@ pub enum Cmd {
     /// that asked in the last 15 minutes one with a free slot runs it, then the quickest so far;
     /// `[checks."owner/name"]` with `"<suite>" = "<machine>"`, in the machines.toml of the lane's
     /// machine, picks one yourself. Until it passed the lane `waits for a Mac` and `merge` refuses it
+    ///
+    /// `card`, on a row of the group `ready` and in `merge_page` of `lane --format json`:
+    /// `{problem, solution, effects, steps}`, as `work words --help` has them, a part nobody wrote as
+    /// `not known: <why>`. A row of an older chaperone has `no_card` instead, which says so
     Inbox {
         /// The rows as the usual envelope, not lines
         #[arg(long)]
@@ -649,7 +653,8 @@ pub enum Cmd {
     ///
     /// What would stop the first lane of each repo that is switched on: its
     /// checkout, Claude Code's trust in it, the gh and claude logins, and the
-    /// tools its base profile's `[tests]` and `[smoke]` start.
+    /// tools its base profile's `[tests]` and `[smoke]` start. Also each open
+    /// session whose hooks are older than the installed plugin's.
     /// Any finding is a `drift` error (exit 1) listing each. Read-only
     Doctor,
     /// Create the ledger, or migrate it to this binary's version

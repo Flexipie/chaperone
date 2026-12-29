@@ -1235,6 +1235,26 @@ impl Ledger {
             .optional()?)
     }
 
+    /// The newest claim by herdr's agent `name`, else the newest by its `workspace`, and who made
+    /// it: also of an item that has ended.
+    pub fn work_claimed_by(
+        &self,
+        name: Option<&str>,
+        workspace: Option<&str>,
+    ) -> Result<Option<(i64, String)>, LedgerError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT lane_id, actor_agent FROM events
+                 WHERE kind IN ('lane.claimed', 'lane.taken_over')
+                   AND (actor_agent = ?1 OR actor_session = ?2)
+                 ORDER BY actor_agent IS ?1 DESC, id DESC LIMIT 1",
+                rusqlite::params![name, workspace],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// Another open lane, past queued, names `worktree` too (a stack layer
     /// worked in the same folder).
     pub fn work_shares_worktree(&self, id: i64, worktree: &str) -> Result<bool, LedgerError> {

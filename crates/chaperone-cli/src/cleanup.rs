@@ -430,7 +430,7 @@ fn is_smoke(entry: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn real(path: &str) -> PathBuf {
+pub(crate) fn real(path: &str) -> PathBuf {
     Path::new(path)
         .canonicalize()
         .unwrap_or_else(|_| path.into())

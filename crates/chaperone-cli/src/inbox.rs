@@ -24,6 +24,7 @@ use crate::cli::{ActorArgs, AskArgs};
 use crate::holds;
 use crate::lanes::{MERGE_QUEUE, MERGING, SHARED_SECS, herdr_agents, merge_queue, pulls};
 use crate::machines::{Asked, INBOX, Machines};
+use crate::old_hooks;
 use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
 use crate::plans::{CLAUDE_LEFT, claude_left};
@@ -178,12 +179,12 @@ pub fn inbox(
     let queues = Others::read(ledger, db, false, |view| machines.last(view, None))?;
     let lanes = ledger.lanes(&ledger.now()?, false, None)?;
     let nudged = lanes.iter().any(|l| l.progress.nudged.is_some());
-    let agents = match ledger.orchestrators()?.is_empty() && !nudged {
-        true => None,
-        false => herdr_agents().ok(),
-    };
+    let agents = herdr_agents().ok();
     let agents = agents.as_ref().and_then(|(a, _)| a.as_array());
-    let mut rows = rows(ledger, db, &queues, agents.map(Vec::as_slice))?;
+    let agents = agents.map(Vec::as_slice);
+    let watched = !ledger.orchestrators()?.is_empty() || nudged;
+    let mut rows = rows(ledger, db, &queues, agents.filter(|_| watched))?;
+    rows.extend(old_hooks::rows(ledger, db, agents.unwrap_or_default())?);
     merge_queues(ledger, &mut rows, &lanes, &pr_states(&lanes))?;
     let unread = gather(&mut rows, machines, others);
     if as_json {

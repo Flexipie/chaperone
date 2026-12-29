@@ -11,12 +11,15 @@ use chaperone_core::ledger::Ledger;
 use serde_json::{Value, json};
 
 use crate::checks::{executable, none_here};
+use crate::lanes::herdr_agents;
+use crate::old_hooks;
 use crate::output::{CliError, Outcome};
+use crate::plugin::installed_hooks;
 use crate::worktree::{Error, commands_in, declares};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-pub fn run(ledger: &Ledger) -> Result<Outcome, CliError> {
+pub fn run(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
     let on = ledger
         .orchestrators()?
         .into_iter()
@@ -39,6 +42,21 @@ pub fn run(ledger: &Ledger) -> Result<Outcome, CliError> {
                     "login",
                     format!("{cli} is not logged in (`{fix}`): {e}"),
                 );
+            }
+        }
+    }
+    if installed_hooks().is_some() {
+        match herdr_agents() {
+            Ok((agents, _)) => {
+                let agents = agents.as_array().map_or(&[][..], Vec::as_slice);
+                for row in old_hooks::rows(ledger, db, agents)? {
+                    let text = |k: &str| row[k].as_str().unwrap_or_default();
+                    add(None, "hooks", format!("{}: {}", text("key"), text("why")));
+                }
+            }
+            Err(e) => {
+                let why = format!("which open sessions run on older hooks is not known: {e}");
+                add(None, "hooks", why);
             }
         }
     }

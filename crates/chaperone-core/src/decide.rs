@@ -6,7 +6,7 @@ use crate::card::Card;
 use crate::ledger::{Ledger, LedgerError};
 use crate::merge::short;
 use crate::questions::Question;
-use crate::queue::APPROVES;
+use crate::queue::approving;
 use crate::why;
 use crate::work::{WorkItem, judged};
 
@@ -41,16 +41,18 @@ impl Decide {
             || not_known("the question does not say what waits on it"),
             |blocks| format!("what waits on it: {blocks}"),
         );
-        let runs = q
-            .act
-            .as_ref()
-            .map(|act| format!("lets the lane run: {act}"));
+        let runs = q.act.as_ref().map(|act| {
+            format!(
+                "lets the lane run: {act}; an answer that does not start with {} runs nothing",
+                approving()
+            )
+        });
         let plan = item.status == "queued" && ledger.decides_plan(q)?;
         let approves = plan.then(|| {
             format!(
                 "approves the plan, and the queue starts the lane once it is released; an answer \
                  that does not start with {} holds it",
-                APPROVES.join(" or ")
+                approving()
             )
         });
         let does: Vec<String> = runs.into_iter().chain(approves).collect();

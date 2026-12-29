@@ -6,6 +6,8 @@ machines.toml, beside the ledger, has `machine = "<this one's name>"`, for each 
 
 A `[[tests.suites]]` of the base profile that needs macos, on a lane whose machine is no Mac, is run by a Mac before the merge, by the `queue run` timer there: its machines.toml has the lane's machine as a `[[remote]]` and names itself for the repo under `[repos]`. Of the Macs that asked in the last 15 minutes one with a free slot runs it, then the quickest so far; `[checks."owner/name"]` with `"<suite>" = "<machine>"`, in the machines.toml of the lane's machine, picks one yourself. Until it passed the lane `waits for a Mac` and `merge` refuses it
 
+`card`, on a row of the group `ready` and in `merge_page` of `lane --format json`: `{problem, solution, effects, steps}`, as `work words --help` has them, a part nobody wrote as `not known: <why>`. A row of an older chaperone has `no_card` instead, which says so
+
 Usage: chaperone inbox [OPTIONS]
 
 Options:
