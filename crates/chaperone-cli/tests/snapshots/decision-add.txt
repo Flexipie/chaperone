@@ -1,13 +1,13 @@
-Record a decision. The owner's: an agent's session needs --said or --asked, and the decision then names its chat
+Record a decision. The owner's: an agent's session needs --said or --asked, and the decision then names its chat. Words older than the newest replace or withdraw there do not count, but those of the message that made it do
 
 Usage: chaperone decision add [OPTIONS] --why <WHY> <--repo <REPO>|--all-repos> <WHAT>
 
 Arguments:
-  <WHAT>  What was decided, readable alone: one line, at most 200 characters. Redacted at write
+  <WHAT>  What was decided, readable alone: one line, at most 200 characters
 
 Options:
       --db <DB>           Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --why <WHY>         Why: one line, at most 200 characters. Redacted at write
+      --why <WHY>         Why: one line, at most 200 characters
       --format <FORMAT>   Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --repo <REPO>       The repo it holds for: owner/name or a path to its checkout
       --all-repos         It holds for every repo

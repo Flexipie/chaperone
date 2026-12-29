@@ -1221,6 +1221,7 @@ fn the_brief_and_the_lanes_task_have_what_the_owner_decided() {
     );
     let note = shown["note"].as_str().unwrap();
     assert!(note.contains("never an approval"), "{note}");
+    assert!(note.contains("list --repo o/r`"), "{note}");
 
     let decided = s.brief()["owner_decided"].clone();
     assert_eq!(decided.as_array().unwrap().len(), 12);

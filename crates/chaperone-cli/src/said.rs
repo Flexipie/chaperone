@@ -122,8 +122,21 @@ struct Act {
     what: String,
     /// When what is approved came to be: the message must be newer.
     since: Option<String>,
+    /// When a decision there last ended, and the message that ended it, which may also add one.
+    ended: Option<(String, Option<String>)>,
     /// Deletes data, changes production data or moves money.
     one_way: bool,
+}
+
+impl Act {
+    fn too_old(&self, at: &str, message: Option<&str>) -> Option<&'static str> {
+        if self.since.as_deref().is_some_and(|since| at <= since) {
+            return Some("before there was this to approve");
+        }
+        let (ended, by) = self.ended.as_ref()?;
+        (at <= ended.as_str() && (message.is_none() || message != by.as_deref()))
+            .then_some("before a decision there was replaced or withdrawn")
+    }
 }
 
 struct Message {
@@ -364,10 +377,8 @@ fn yes<'a>(
     if older(used) {
         return Err(format!("the answer to question {id} was already used"));
     }
-    if older(&act.since) {
-        return Err(format!(
-            "the owner answered question {id} before there was this to approve"
-        ));
+    if let Some(why) = act.too_old(&answer.at, None) {
+        return Err(format!("the owner answered question {id} {why}"));
     }
     Ok(answer)
 }
@@ -500,9 +511,9 @@ fn spoken(words: &str, act: &Act, yeses: Vec<String>) -> Result<Said, CliError> 
         .ok_or_else(|| no("no message the owner typed in this session has those words".into()))?;
     let newer = |m: &Message| {
         let at = typed_at(m)?;
-        match act.since.as_ref().is_some_and(|since| at <= *since) {
-            true => Err("the owner typed that before there was this to approve".to_string()),
-            false => Ok(at),
+        match act.too_old(&at, Some(&m.id)) {
+            Some(why) => Err(format!("the owner typed that {why}")),
+            None => Ok(at),
         }
     };
     let typed_at = newer(&messages[found]).map_err(no)?;
@@ -685,6 +696,7 @@ fn answering(id: i64, text: &str, asked: Option<(String, Option<&str>)>) -> Act 
     Act {
         what: format!("the answer \"{text}\" to question {id}"),
         since,
+        ended: None,
         one_way: reason.flatten() == Some("question.one_way"),
     }
 }
@@ -771,6 +783,7 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
                     return Ok(Act {
                         what,
                         since,
+                        ended: None,
                         one_way: false,
                     });
                 }
@@ -828,9 +841,24 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         },
         _ => as_typed()?,
     };
+    let decides_on = match cmd {
+        Cmd::Decision(DecisionCmd::Add { repo, .. }) => {
+            Some(repo.clone().map(resolve_repo).transpose()?)
+        }
+        Cmd::Decision(DecisionCmd::Replace { id, .. }) => {
+            let mut all = ledger.owner_decisions(None, true)?.into_iter();
+            all.find(|d| d.id == *id).map(|d| d.repo)
+        }
+        _ => None,
+    };
+    let ended = match decides_on {
+        Some(repo) => ledger.decision_ended(repo.as_deref())?,
+        None => None,
+    };
     Ok(Act {
         what,
         since,
+        ended,
         one_way: false,
     })
 }

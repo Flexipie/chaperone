@@ -1178,3 +1178,74 @@ fn a_decision_of_the_owners_approves_nothing() {
     chat.takes_an_answer(&["decision", "withdraw", &second]);
     chat.takes_an_answer(&add);
 }
+
+/// `decision add <what> --why y`, on `on`: a repo, or `all`.
+fn adding<'a>(what: &'a str, on: &'a str) -> Vec<&'a str> {
+    let add = ["decision", "add", what, "--why", "y"];
+    match on {
+        "all" => [&add[..], &["--all-repos"]].concat(),
+        repo => [&add[..], &["--repo", repo]].concat(),
+    }
+}
+
+#[test]
+fn words_from_before_a_decision_ended_do_not_add_it_again() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    chat.types("ok", OLD);
+    let first = chat.said(&adding("a", "o/r"), "ok")["event_id"].to_string();
+    chat.said(&adding("b", "o/r"), "ok");
+    let theirs = chat.said(&adding("c", "o/s"), "ok")["event_id"].to_string();
+    let every = chat.said(&adding("d", "all"), "ok")["event_id"].to_string();
+    let question = chat.asked(&adding("e", "o/r"));
+    chat.owner_answers(&question, "yes");
+
+    let ended = "before a decision there was replaced or withdrawn";
+    chat.ok("", &["decision", "withdraw", &first]);
+    for on in ["o/r", "O/R", "all"] {
+        chat.refused(&adding("a again", on), "ok", ended);
+    }
+    chat.opens_nothing(&adding("e", "o/r"), &question, ended);
+    chat.said(&adding("a", "o/s"), "ok");
+    let replace = ["decision", "replace", &theirs, "c now", "--why", "y"];
+    chat.ok("", &replace);
+    chat.refused(&adding("c again", "o/s"), "ok", ended);
+    chat.said(&adding("f", "o/t"), "ok");
+    chat.ok("", &["decision", "withdraw", &every]);
+    chat.refused(&adding("d again", "o/t"), "ok", ended);
+}
+
+#[test]
+fn one_message_ends_a_decision_and_adds_others() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    chat.types("tabs", OLD);
+    let tabs = chat.said(&adding("tabs", "o/r"), "tabs")["event_id"].to_string();
+    let at = chat.later();
+    chat.types("drop tabs, use spaces, and no emoji", &at);
+    let between = chat.later();
+    chat.types("hm", &between);
+    chat.said(&["decision", "withdraw", &tabs], "drop tabs");
+    for what in ["spaces", "no emoji"] {
+        chat.said(&adding(what, "o/r"), "use spaces, and no emoji");
+        let twice = "before there was this to approve";
+        chat.refused(&adding(what, "o/r"), "use spaces, and no emoji", twice);
+    }
+    let ended = "before a decision there was replaced or withdrawn";
+    chat.refused(&adding("tabs again", "o/r"), "hm", ended);
+
+    let list = chat.ok("", &["decision", "list"]);
+    let id = |n: usize| list["items"][n]["id"].to_string();
+    let at = chat.later();
+    chat.types("ok, and wide ones", &at);
+    let old = chat.later();
+    chat.types("sure", &old);
+    let replace = |id: String, what: &str, words: &str| {
+        let args = ["decision", "replace", &id, what, "--why", "y"];
+        chat.run("orchestrator", &[&args[..], &["--said", words]].concat())
+    };
+    assert!(replace(id(0), "wide", "wide ones").0);
+    let (ok, why) = replace(id(1), "tabs", "sure");
+    assert!(!ok && why.to_string().contains(ended), "{why}");
+    assert!(replace(id(1), "ok", "ok, and").0);
+}

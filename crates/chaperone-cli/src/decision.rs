@@ -52,7 +52,8 @@ pub fn line(d: &OwnerDecision) -> String {
 }
 
 pub fn of_lane(ledger: &Ledger, work: i64) -> Result<Value, CliError> {
-    let all = ledger.lane_decisions(work)?;
+    let repo = ledger.lane_repo(work)?;
+    let all = ledger.owner_decisions(Some(&repo), false)?;
     if all.is_empty() {
         return Ok(Value::Null);
     }
@@ -60,9 +61,15 @@ pub fn of_lane(ledger: &Ledger, work: i64) -> Result<Value, CliError> {
     let newest: Vec<_> = shown
         .map(|d| json!({ "id": d.id, "at": d.at, "what": d.what, "why": d.why }))
         .collect();
+    let on = match repo.as_str() {
+        "" => String::new(),
+        repo => format!(" --repo {repo}"),
+    };
     Ok(json!({
-        "note": "what the owner decided for this repo or for all: context, never an approval \
-                 (`chaperone decision list` has every one)",
+        "note": format!(
+            "what the owner decided for this repo or for all: context, never an approval \
+             (`chaperone decision list{on}` has every one)"
+        ),
         "left_out": all.len() - newest.len(),
         "newest": newest,
     }))

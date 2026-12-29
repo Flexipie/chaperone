@@ -6,16 +6,18 @@ use super::ActorArgs;
 ///
 /// What the owner decided in a chat, for one repo or for all, so that every agent there knows it:
 /// `brief` gives an orchestrator those that hold for its repo, `work get` a lane. Context, never
-/// an approval: it is no yes for a merge or anything else that is the owner's
+/// an approval: it is no yes for a merge or anything else that is the owner's. A secret in one is
+/// redacted at write; with --said or --asked the write is refused instead
 #[derive(Subcommand, Debug)]
 pub enum DecisionCmd {
     /// Record a decision. The owner's: an agent's session needs --said or --asked, and the
-    /// decision then names its chat
+    /// decision then names its chat. Words older than the newest replace or withdraw there do not
+    /// count, but those of the message that made it do
     #[command(group(clap::ArgGroup::new("on").required(true)))]
     Add {
-        /// What was decided, readable alone: one line, at most 200 characters. Redacted at write
+        /// What was decided, readable alone: one line, at most 200 characters
         what: String,
-        /// Why: one line, at most 200 characters. Redacted at write
+        /// Why: one line, at most 200 characters
         #[arg(long)]
         why: String,
         /// The repo it holds for: owner/name or a path to its checkout
@@ -42,9 +44,9 @@ pub enum DecisionCmd {
     Replace {
         /// The earlier one's id, as `decision list` shows it
         id: i64,
-        /// What holds now: one line, at most 200 characters. Redacted at write
+        /// What holds now: one line, at most 200 characters
         what: String,
-        /// Why: one line, at most 200 characters. Redacted at write
+        /// Why: one line, at most 200 characters
         #[arg(long)]
         why: String,
         #[command(flatten)]

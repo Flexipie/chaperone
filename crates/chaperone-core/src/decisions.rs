@@ -1,7 +1,7 @@
 //! What the owner decided, for one repo or for all (#838): context for every agent there, never an
 //! approval.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -43,15 +43,14 @@ fn read(
     over: bool,
 ) -> Result<Vec<OwnerDecision>, LedgerError> {
     let mut stmt = conn.prepare(
-        "SELECT d.id, d.payload_json->>'$.repo' AS repo, d.payload_json->>'$.what',
-           d.payload_json->>'$.why', d.at, d.payload_json->>'$.said.agent',
-           coalesce(d.payload_json->>'$.said.chat', d.payload_json->>'$.said.session'), r.id, w.at
-         FROM events d
-           LEFT JOIN events r ON r.lane_id IS NULL AND r.kind = 'decision.recorded'
-             AND r.payload_json->>'$.replaces' = d.id
-           LEFT JOIN events w ON w.lane_id IS NULL AND w.kind = 'decision.withdrawn'
-             AND w.payload_json->>'$.decision' = d.id
-         WHERE d.lane_id IS NULL AND d.kind = 'decision.recorded' AND (?1 IS NULL OR d.id = ?1)
+        "WITH ours AS MATERIALIZED (SELECT id, kind, at, payload_json AS p FROM events
+           WHERE lane_id IS NULL AND kind IN ('decision.recorded', 'decision.withdrawn'))
+         SELECT d.id, d.p->>'$.repo' AS repo, d.p->>'$.what', d.p->>'$.why', d.at,
+           d.p->>'$.said.agent', coalesce(d.p->>'$.said.chat', d.p->>'$.said.session'), r.id, w.at
+         FROM ours d
+           LEFT JOIN ours r ON r.kind = 'decision.recorded' AND r.p->>'$.replaces' = d.id
+           LEFT JOIN ours w ON w.kind = 'decision.withdrawn' AND w.p->>'$.decision' = d.id
+         WHERE d.kind = 'decision.recorded' AND (?1 IS NULL OR d.id = ?1)
            AND (?2 IS NULL OR repo IS NULL OR repo = ?2 COLLATE NOCASE)
            AND (?3 OR r.id IS NULL AND w.id IS NULL)
          ORDER BY d.id DESC",
@@ -173,10 +172,27 @@ impl Ledger {
         read(self.conn(), None, repo, over)
     }
 
-    /// Those that hold for the repo of lane `work`; for a lane with none, those for all repos.
-    pub fn lane_decisions(&self, work: i64) -> Result<Vec<OwnerDecision>, LedgerError> {
+    /// Empty for a lane with none.
+    pub fn lane_repo(&self, work: i64) -> Result<String, LedgerError> {
         let sql = format!("SELECT coalesce({LANE_REPO}, '') FROM lanes WHERE id = ?1");
-        let repo: String = self.conn().query_row(&sql, [work], |r| r.get(0))?;
-        self.owner_decisions(Some(&repo), false)
+        Ok(self.conn().query_row(&sql, [work], |r| r.get(0))?)
+    }
+
+    /// The newest replace or withdraw that touches `repo` (None: any), and the owner's message it
+    /// was made on.
+    pub fn decision_ended(
+        &self,
+        repo: Option<&str>,
+    ) -> Result<Option<(String, Option<String>)>, LedgerError> {
+        let sql = "SELECT at, payload_json->>'$.said.message' FROM events
+             WHERE lane_id IS NULL AND (kind = 'decision.withdrawn'
+                 OR kind = 'decision.recorded' AND payload_json->>'$.replaces' IS NOT NULL)
+               AND (?1 IS NULL OR payload_json->>'$.repo' IS NULL
+                 OR payload_json->>'$.repo' = ?1 COLLATE NOCASE)
+             ORDER BY id DESC LIMIT 1";
+        let found = self
+            .conn()
+            .query_row(sql, [repo], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(found.optional()?)
     }
 }

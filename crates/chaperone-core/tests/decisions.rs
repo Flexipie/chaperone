@@ -41,8 +41,7 @@ fn a_decision_holds_for_its_repo_until_it_is_replaced_or_withdrawn() {
             )
             .unwrap(),
     );
-    let lane = ledger.lane_decisions(lane.lane_id.unwrap()).unwrap();
-    assert_eq!(whats(&lane), ["every"], "a lane with no repo");
+    assert_eq!(ledger.lane_repo(lane.lane_id.unwrap()).unwrap(), "");
     assert_eq!(whats(&holding(None)), ["every", "theirs", "ours"]);
 
     let new = record(&ledger, "ours now", Holds::InPlaceOf(ours)).unwrap();

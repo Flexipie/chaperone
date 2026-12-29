@@ -1,11 +1,11 @@
 What the owner decided, for one repo or for all
 
-What the owner decided in a chat, for one repo or for all, so that every agent there knows it: `brief` gives an orchestrator those that hold for its repo, `work get` a lane. Context, never an approval: it is no yes for a merge or anything else that is the owner's
+What the owner decided in a chat, for one repo or for all, so that every agent there knows it: `brief` gives an orchestrator those that hold for its repo, `work get` a lane. Context, never an approval: it is no yes for a merge or anything else that is the owner's. A secret in one is redacted at write; with --said or --asked the write is refused instead
 
 Usage: chaperone decision [OPTIONS] <COMMAND>
 
 Commands:
-  add       Record a decision. The owner's: an agent's session needs --said or --asked, and the decision then names its chat
+  add       Record a decision. The owner's: an agent's session needs --said or --asked, and the decision then names its chat. Words older than the newest replace or withdraw there do not count, but those of the message that made it do
   list      The decisions that hold, newest first
   replace   Record a decision in place of an earlier one, for the same repo or repos. The owner's: an agent's session needs --said or --asked
   withdraw  Withdraw a decision: it holds no longer. The owner's: an agent's session needs --said or --asked

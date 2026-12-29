@@ -217,7 +217,7 @@ A count the CLI did not give is null, never 0. Totals are sums over these events
 | `harness` | Session the harness ran (`origin` `harness`) | `phase` (`review`, `tidy` or `explain`; on old lanes also `plan` or `verdict`), `lens`, optional `account`, `pr` (`review pr` only, with no lane) |
 | `side` | Run of another CLI (`origin` `record`), none since #635 | |
 
-Events before #337 can hold `cost_usd`, which nothing reads. Codex events before #217 count the
+Codex events before #217 count the
 cache in `uncached_input`.
 
 ## `check.finished` payloads
