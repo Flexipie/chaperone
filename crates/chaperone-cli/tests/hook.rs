@@ -294,6 +294,156 @@ fn pre_bash_denies_what_the_binary_owns() {
     }
 }
 
+fn assert_denied(denied: bool, commands: &[&str]) {
+    let lane = Lane::new();
+    for command in commands {
+        let input = json!({"tool_input": {"command": command}});
+        let out = lane.hook(Some("1"), "pre-bash", input);
+        assert_eq!(out.contains("\"deny\""), denied, "{command}: {out}");
+        assert!(!denied || out.contains("with the Write tool"), "{out}");
+    }
+}
+
+/// The nine commands denied from 24 to 27 December, cut to what the rule reads.
+#[test]
+fn the_texts_that_were_denied_pass() {
+    assert_denied(
+        false,
+        &[
+            "S=/tmp/x\npython3 - <<'EOF'\nimport re\nnew='''starts `gh pr merge` or more'''\nEOF\n\
+             cargo fmt --all -- --check && cargo test\nref=$(chaperone check list --work 7 | head -5)",
+            "python3 - <<'E'\ned([('''    /// `gh pr merge` deletes the branch''')])\nE\ncargo fmt --all\n\
+             sed -i 's/refused(a(&b))/refused(a)/' x.rs",
+            "cat > /tmp/x/mk.py <<'E'\nm=\"\"\"/// Deny `gh pr merge` and `chaperone work ready --yes`\"\"\"\n\
+             import subprocess\nE\npython3 /tmp/x/mk.py\ngrep -n 'a\\|b' x.rs | head -4",
+            "python3 - <<'E'\nr('`gh pr merge` is denied')\nE\ngit add crates && git commit -q -F - <<'E'\n\
+             the hook denies `gh pr merge`\nE\npython3 - \"$G/words.json\" <<'E'\nimport json\nE",
+            "git commit -qam \"a merge starts over\" && git status --short\ncat > \"$G/words.json\" <<'EOF'\n\
+             {\"summary\": \"`gh pr merge` is not called\"}\nEOF\nchaperone work words 1 \"$G/words.json\" | jq .ok",
+            "cat > $G/plan.md <<'E'\n- blocked (`gh pr merge`), also in `bash -c` and `eval`\nE\n\
+             chaperone check run plan --work 1 --file $G/plan.md",
+            "python3 - <<'E'\ns=s.replace('Denies `gh pr merge`','if base(w) == \"xargs\"')\nE\n\
+             cargo fmt --all; bash smoke-1.sh 2>&1 | grep -E 'WRONG|case'",
+            "cat > $S/e5.py <<'E'\ns=\"\"\"(chaperone work ready 1 --yes)\"\"\"\nE\npython3 $S/e5.py && cargo fmt\n\
+             python3 -I -c '\nimport json\nprint(1)' $S/rows.json",
+            "python3 $S/e1.py && cat > $S/e2.py <<'E'\na='''\nchaperone work ready 1 --yes\nsource <(echo x)'''\nE\n\
+             python3 $S/e2.py",
+        ],
+    );
+}
+
+#[test]
+fn a_message_or_body_about_a_merge_passes() {
+    assert_denied(
+        false,
+        &[
+            "cat <<'E' > \"$G/plan.md\"\ngh pr merge 5\nE\nchaperone check run plan",
+            "cat <<'E' >> notes.txt\ngh pr merge 5\nE",
+            "git add . && git commit -m 'why\ngh pr merge 5\nmore'",
+            "git commit -m \"why; gh pr merge 5\" && git status",
+            "git commit -m \"$(cat <<'E'\nit's `gh pr merge` (gh pr merge)\nE\n)\"",
+            "gh issue create --title t --body 'so (gh pr merge 5) is blocked'",
+            "gh pr comment 5 --body=\"so \\`gh pr merge\\` is blocked\"",
+            "git commit -m 'x\nchaperone work ready 1 --yes'",
+        ],
+    );
+}
+
+#[test]
+fn a_text_that_may_be_run_is_no_exception() {
+    assert_denied(
+        true,
+        &[
+            "cat <<'E' | bash\ngh pr merge 5\nE",
+            "bash <<'E'\ngh pr merge 5\nE",
+            "ssh host bash <<'E'\ngh pr merge 5\nE",
+            "cat <<E\n$(gh pr merge 5)\nE",
+            "cat > s.txt <<'E'\ngh pr merge 5\nE\nbash s.txt",
+            "cat > s.txt <<'E'\ngh pr merge 5\nE\nsource s.txt",
+            "cat > s.txt <<'E'\ngh pr merge 5\nE\n. ./s.txt",
+            "cat > s.sh <<'E'\ngh pr merge 5\nE\n./s.sh",
+            "cat > t.py <<'E'\nimport os\nos.system(\"cd x && gh pr merge 5\")\nE\npython3 t.py",
+            "python3 - <<'E'\nimport subprocess\nsubprocess.run('cd x; gh pr merge 5', shell=True)\nE",
+            "python3 - <<'E'\nopen('a.sh','w').write('''\ngh pr merge 5\n''')\nE\nbash a.sh",
+            "bash -c \"$(cat <<'E'\ngh pr merge 5\nE\n)\"",
+            "cat <<'E' > s.sh\ngh pr merge 5\nE\nchaperone verify --work 1 --smoke s.sh",
+            "cat <<'E' > s.sh\ngh pr merge 5\nE\ntrue",
+            "cat <<'E' > script\ngh pr merge 5\nE",
+            "cat <<'E' > a.md > s.sh\ngh pr merge 5\nE",
+            "cat > s.txt <<'E'\ngh pr merge 5\nE\nchaperone verify --work 1 --smoke=s.txt",
+            "python3 - <<'E' > s.sh\nprint(\"\"\"\ngh pr merge 5\"\"\")\nE\nchaperone check record --run s.sh",
+            "git commit -m \"$(gh pr merge 5)\"",
+            "git commit -m \"`gh pr merge 5`\"",
+            "git commit -m 'x\ngh pr merge 5' && eval \"$(git log -1 --format=%B)\"",
+            "git submodule foreach 'git fetch && gh pr merge 5'",
+            "git commit -m 'text'\ngh pr merge 5",
+            "cat > a.md <<'E'\ntext\nE\ngh pr merge 5",
+            "cat > a.md <<'E'\ngh pr merge 5",
+            "# it's\ngh pr merge 5 # '",
+        ],
+    );
+}
+
+#[test]
+fn a_long_command_is_answered_in_time() {
+    for part in [
+        "'' ",
+        "\"$(",
+        "`",
+        "./a.b ",
+        "cat <<'E'\n",
+        "A=b;",
+        "\\",
+        "é'",
+    ] {
+        let long = part.repeat(100_000 / part.len());
+        assert_denied(true, &[&format!("gh pr merge 5\n{long}")]);
+    }
+}
+
+#[test]
+fn a_merge_in_a_plain_form_is_denied() {
+    assert_denied(
+        true,
+        &[
+            "bash -c 'gh pr merge 5'",
+            "bash -euo pipefail -c 'cd x\ngh pr merge 5'",
+            "X=merge; bash -c \"gh pr $X 5\"",
+            "bash -lc \"cd x; gh pr merge 5\"",
+            "X=merge; gh pr $X 5",
+            "export G=gh && \"$G\" pr merge 5",
+            "X=view; X=merge; gh pr \"${X}\" 5",
+            "gh api -X PUT repos/o/r/pulls/5/merge",
+            "gh api \"repos/$R/pulls/$N/merge\" --method=put -f merge_method=squash",
+            "gh api graphql -f query='mutation($i: ID!) { mergePullRequest(input: {}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+        ],
+    );
+    assert_denied(
+        false,
+        &[
+            "X=view; gh pr $X 5",
+            "gh api repos/o/r/pulls/5/merge",
+            "gh api repos/o/r/pulls/5/comments -f body='a merge'",
+            "gh api graphql -f query='mutation { resolveReviewThread(input: {}) { clientMutationId } }'",
+            "bash -c 'gh pr view 5' && git merge main",
+            "bash -lc 'cargo test -q'; grep -rn 'gh pr merge' docs",
+            "bash -c 'grep -rn \"gh pr merge\" docs'",
+        ],
+    );
+}
+
+#[test]
+fn claude_code_asks_the_hook_about_every_bash_command() {
+    let hooks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/hooks.json");
+    let hooks: Value = serde_json::from_slice(&std::fs::read(hooks).unwrap()).unwrap();
+    let on = &hooks["hooks"]["PreToolUse"][0];
+    let hook = &on["hooks"][0];
+    assert_eq!(on["matcher"], "Bash");
+    assert!(hook["command"].as_str().unwrap().ends_with(" pre-bash"));
+    assert_eq!(hook["if"], Value::Null, "an `if` misses `bash -c`");
+}
+
 #[test]
 fn verify_asks_for_no_commit_and_for_the_lanes_words_until_they_are_stored() {
     let lane = Lane::new();
