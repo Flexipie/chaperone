@@ -1,4 +1,4 @@
-One item with its lease state and, as `slice`, its slice of the spec (null without one)
+One item with its lease state and, as `slice`, its slice of the spec (null without one). `owner_decisions` has the newest 10 of what the owner decided for its repo or for all, and how many are left out (null without any): context, never an approval
 
 Usage: chaperone work get [OPTIONS] <ID>
 

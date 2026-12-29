@@ -63,6 +63,23 @@ fn help_matches_snapshots() {
         (&["issues"], include_str!("snapshots/issues.txt")),
         (&["draft"], include_str!("snapshots/draft.txt")),
         (&["overrule"], include_str!("snapshots/overrule.txt")),
+        (&["decision"], include_str!("snapshots/decision.txt")),
+        (
+            &["decision", "add"],
+            include_str!("snapshots/decision-add.txt"),
+        ),
+        (
+            &["decision", "list"],
+            include_str!("snapshots/decision-list.txt"),
+        ),
+        (
+            &["decision", "replace"],
+            include_str!("snapshots/decision-replace.txt"),
+        ),
+        (
+            &["decision", "withdraw"],
+            include_str!("snapshots/decision-withdraw.txt"),
+        ),
         (&["queue", "add"], include_str!("snapshots/queue-add.txt")),
         (&["queue", "list"], include_str!("snapshots/queue-list.txt")),
         (&["queue", "next"], include_str!("snapshots/queue-next.txt")),

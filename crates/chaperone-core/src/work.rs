@@ -1601,7 +1601,9 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         | OrchestratorOverruled
         | SessionHeld
         | BotAsked
-        | FullSendSwitched => return None,
+        | FullSendSwitched
+        | DecisionRecorded
+        | DecisionWithdrawn => return None,
     })
 }
 
