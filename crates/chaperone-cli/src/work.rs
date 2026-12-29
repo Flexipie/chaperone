@@ -28,6 +28,7 @@ use crate::explain;
 use crate::holds;
 use crate::lane_settings;
 use crate::lanes;
+use crate::machines::Machines;
 use crate::merge::in_agent_session;
 use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
@@ -315,7 +316,7 @@ pub fn run(ledger: &Ledger, db: &Path, cmd: WorkCmd, meta: &mut Meta) -> Result<
                 None => None,
             };
             let mut item = value(got)?;
-            item["owner_decisions"] = decision::of_lane(ledger, id)?;
+            item["owner_decisions"] = decision::of_lane(ledger, &Machines::load(db)?, id)?;
             item["slice"] = value(slice)?;
             let text = review::source_text(ledger, id)?;
             item["issue_text"] = match (&text["error"], &text["title"]) {

@@ -26,6 +26,9 @@ pub struct OwnerDecision {
     pub chat: Option<String>,
     pub replaced_by: Option<i64>,
     pub withdrawn_at: Option<String>,
+    /// When it was replaced or withdrawn, and the owner's message that was done on.
+    pub ended_at: Option<String>,
+    pub ended_on: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,7 +49,8 @@ fn read(
         "WITH ours AS MATERIALIZED (SELECT id, kind, at, payload_json AS p FROM events
            WHERE lane_id IS NULL AND kind IN ('decision.recorded', 'decision.withdrawn'))
          SELECT d.id, d.p->>'$.repo' AS repo, d.p->>'$.what', d.p->>'$.why', d.at,
-           d.p->>'$.said.agent', coalesce(d.p->>'$.said.chat', d.p->>'$.said.session'), r.id, w.at
+           d.p->>'$.said.agent', coalesce(d.p->>'$.said.chat', d.p->>'$.said.session'), r.id, w.at,
+           coalesce(w.at, r.at), coalesce(w.p->>'$.said.message', r.p->>'$.said.message')
          FROM ours d
            LEFT JOIN ours r ON r.kind = 'decision.recorded' AND r.p->>'$.replaces' = d.id
            LEFT JOIN ours w ON w.kind = 'decision.withdrawn' AND w.p->>'$.decision' = d.id
@@ -66,6 +70,8 @@ fn read(
             chat: r.get(6)?,
             replaced_by: r.get(7)?,
             withdrawn_at: r.get(8)?,
+            ended_at: r.get(9)?,
+            ended_on: r.get(10)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -176,22 +182,5 @@ impl Ledger {
     pub fn lane_repo(&self, work: i64) -> Result<String, LedgerError> {
         let sql = format!("SELECT coalesce({LANE_REPO}, '') FROM lanes WHERE id = ?1");
         Ok(self.conn().query_row(&sql, [work], |r| r.get(0))?)
-    }
-
-    /// When each replace or withdraw that touches `repo` (None: any) was made, and the owner's
-    /// message it was made on.
-    pub fn decisions_ended(
-        &self,
-        repo: Option<&str>,
-    ) -> Result<Vec<(String, Option<String>)>, LedgerError> {
-        let mut stmt = self.conn().prepare(
-            "SELECT at, payload_json->>'$.said.message' FROM events
-             WHERE lane_id IS NULL AND (kind = 'decision.withdrawn'
-                 OR kind = 'decision.recorded' AND payload_json->>'$.replaces' IS NOT NULL)
-               AND (?1 IS NULL OR payload_json->>'$.repo' IS NULL
-                 OR payload_json->>'$.repo' = ?1 COLLATE NOCASE)",
-        )?;
-        let rows = stmt.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

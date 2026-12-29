@@ -3,7 +3,7 @@ Withdraw a decision: it holds no longer. The owner's: an agent's session needs -
 Usage: chaperone decision withdraw [OPTIONS] <ID>
 
 Arguments:
-  <ID>  Its id, as `decision list` shows it
+  <ID>  Its id, as `decision list` shows it: `<machine>:<id>` for one of another machine
 
 Options:
       --db <DB>           Path to the ledger (defaults to chaperone/ledger.db in the user data dir)

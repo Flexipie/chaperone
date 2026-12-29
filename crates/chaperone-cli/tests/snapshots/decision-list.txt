@@ -1,4 +1,4 @@
-The decisions that hold, newest first
+The decisions that hold, of every machine, newest first: another machine's as last read, with their `age_secs`, and in `source_freshness` why one was not read
 
 Usage: chaperone decision list [OPTIONS]
 
@@ -7,4 +7,5 @@ Options:
       --repo <REPO>      Only those that hold for this repo, those for all repos among them: owner/name or a path to its checkout
       --all              Also the replaced (`replaced_by`) and the withdrawn (`withdrawn_at`)
       --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --live             Wait for a new reading of the other machines, 20 s at most
   -h, --help             Print help
