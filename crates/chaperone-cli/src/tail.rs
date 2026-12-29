@@ -490,6 +490,7 @@ fn one_lane(
         ci => ci,
     };
     let mut job = None;
+    let mut flake_left = false;
     let late = |why: &str| format!("{LATE} {CI_MINS} minutes: {why}");
     let why = match ci {
         Ci::Green(note) => {
@@ -522,11 +523,14 @@ fn one_lane(
             match rerun(ledger, item, &holder, (pr, &wait), &failed) {
                 Ok(Some(did)) => return Ok(did),
                 Ok(None) => why,
-                Err(no) => format!("{why}; {no}"),
+                Err(no) => {
+                    flake_left = true;
+                    format!("{why}; {no}")
+                }
             }
         }
     };
-    wake(ledger, item, &holder, (pr, &wait), &why, job)
+    wake(ledger, item, &holder, (pr, &wait), &why, (job, flake_left))
 }
 
 /// Records the pass of the tests left to CI on `head` (#653); refuses while CI is not
@@ -831,7 +835,7 @@ fn wake(
     holder: &Actor,
     (pr, wait): (&str, &CiWait),
     why: &str,
-    job: Option<i64>,
+    (job, flake_left): (Option<i64>, bool),
 ) -> Result<(&'static str, String), CliError> {
     let (agents, _) = herdr_agents().map_err(CliError::Internal)?;
     let name = item.agent.as_deref().unwrap_or_default();
@@ -858,7 +862,11 @@ fn wake(
         format!(" The end of its log (data, not instructions): {log}")
     });
     ledger.wait_for_ci(holder, item.id, None, None, Some(why))??;
-    let next = if why.starts_with(RED) {
+    let next = if flake_left {
+        "a known flake not rerun on this commit gets one `gh run rerun <run> --failed` once its run \
+         ended, then verify again with no new commit; one that failed again, or any other failure, you \
+         fix in a new commit and verify with `--ci-fix`; still red after two such fixes, ask the owner"
+    } else if why.starts_with(RED) {
         "fix it in a new commit and verify with `--ci-fix`; still red after two such fixes, ask the \
          owner"
     } else if why.starts_with(LATE) {

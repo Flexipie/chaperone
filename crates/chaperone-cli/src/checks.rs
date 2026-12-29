@@ -62,7 +62,7 @@ use crate::said;
 use crate::slot;
 use crate::tail;
 use crate::timer;
-use crate::work::{items, observed_head, one};
+use crate::work::{items, observed_head, one, value};
 use crate::worktree::{
     Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
     pr_rules, review_notes,
@@ -3401,10 +3401,22 @@ fn run_plan(
     no_code(&files, &globs, &not_code, &head)?;
     let user = user_profile()?;
     let user = user.as_ref().map(|(at, text)| (at.as_path(), &**text));
-    case_catalogue(Path::new("git"), &wt, user, Instant::now() + RUN_TIMEOUT)?;
+    let catalogue = case_catalogue(Path::new("git"), &wt, user, Instant::now() + RUN_TIMEOUT)?;
     let kept = Kept::of(&plan_text(file)?);
     let (hash, store) = (&pipeline.hash, Evidence::beside(db));
-    one(plan::keep(ledger, actor, input, hash, &kept, &store)??)
+    let mut out = value(plan::keep(ledger, actor, input, hash, &kept, &store)??)?;
+    let cases = out["payload"]["cases"].as_array().map_or(0, Vec::len);
+    let sized = !out["payload"]["estimate"].is_null();
+    if cases == 0 || !sized || !catalogue.is_empty() {
+        let size = if sized { "a" } else { "no" };
+        out["next"] = json!(format!(
+            "read {cases} case line(s) and {size} size line (`check run --help` has their form): where \
+             one is missing, or a state in `catalogue` applies and has no case, add it and store the \
+             plan again before any code"
+        ));
+        out["catalogue"] = json!(catalogue);
+    }
+    Ok(Outcome::One(out))
 }
 
 /// The plan is stored before any code.

@@ -285,6 +285,11 @@ fn a_claim_leaves_the_lanes_session_what_the_repo_ships() {
     let next = first["next"].as_str().unwrap();
     assert!(next.contains("start `claude` again"), "{next}");
     assert_eq!(lane.claim("wt")["next"], Value::Null, "renewed");
+    let conn = rusqlite::Connection::open(lane.at("ledger.db")).unwrap();
+    let reopened = "UPDATE lanes SET status = 'queued', agent = NULL, session = NULL";
+    conn.execute(reopened, []).unwrap();
+    let again = lane.claim("wt");
+    assert_eq!(again["next"], first["next"], "reopened");
     let want = json!({
         "allowedMcpServers": [{"serverName": "repo-server"}],
         "disableClaudeAiConnectors": true,

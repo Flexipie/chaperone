@@ -118,14 +118,15 @@ pub fn run(ledger: &Ledger, db: &Path, cmd: WorkCmd, meta: &mut Meta) -> Result<
                 account,
             };
             let dry_run = dry(dry_run);
-            let first = item.pipeline_id.is_none();
-            let item = ledger.work_claim(&actor.resolve(), id, &input, None, dry_run)??;
+            let actor = actor.resolve();
+            let new = item.session.is_none() || item.session != actor.session;
+            let item = ledger.work_claim(&actor, id, &input, None, dry_run)??;
             let worktree = item.worktree_path.as_deref().map(Path::new);
             let settings = worktree
                 .filter(|wt| !dry_run && wt.is_absolute() && wt.is_dir())
                 .map(|wt| lane_settings::write(db, wt, item.repo_slug.as_deref()));
             let mut out = value(item)?;
-            if first && matches!(settings, Some(Ok(_))) && !in_agent_session() {
+            if new && matches!(settings, Some(Ok(_))) && !in_agent_session() {
                 out["next"] = json!(CLAIMED);
             }
             match settings {
