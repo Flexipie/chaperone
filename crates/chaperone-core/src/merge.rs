@@ -255,8 +255,10 @@ pub fn merge(
 /// it: a check or a workflow run not finished or not passed (as GitHub counts
 /// it, a neutral or skipped one passes), each named, or no check at all. A run
 /// that never started its jobs, or has jobs still to start, shows only as a
-/// run. An answer without the checks of `head`, or without all its runs, is an
-/// error. A job that never got a machine, alone, is a wait (#725).
+/// run. A cancelled run that a newer run of its workflow replaced does not
+/// count, nor do its checks, unless the newer one was skipped. An answer
+/// without the checks of `head`, or without all its runs, is an error. A job
+/// that never got a machine, alone, is a wait (#725).
 fn ci_refusal(
     cli: &impl Fn(&[&str]) -> Result<String, String>,
     repo: &str,
@@ -275,7 +277,8 @@ fn ci_refusal(
     };
     // GitHub lists a run once, as its latest attempt.
     let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page=100");
-    let jq = "{total: .total_count, runs: [.workflow_runs[] | {id, name, status, conclusion}]}";
+    let jq = "{total: .total_count, runs: [.workflow_runs[] | {id, workflow_id, name, status, \
+              conclusion}]}";
     let v = read(&["api", &path, "--jq", jq])?;
     let runs = match v["runs"].as_array() {
         Some(runs) if v["total"] == runs.len() => runs,
@@ -285,6 +288,23 @@ fn ci_refusal(
             ));
         }
     };
+    let replaced = |run: &Value| {
+        let newer = |r: &Value| {
+            r["workflow_id"].is_u64()
+                && r["workflow_id"] == run["workflow_id"]
+                && r["id"].as_u64() > run["id"].as_u64()
+                && r["conclusion"] != "skipped"
+        };
+        run["conclusion"] == "cancelled" && runs.iter().any(newer)
+    };
+    let (old, runs): (Vec<_>, Vec<_>) = runs.iter().cloned().partition(replaced);
+    let of_old = |c: &Value| {
+        let url = c["detailsUrl"].as_str().unwrap_or_default();
+        let ids = url.split_once("/actions/runs/").map(|(_, ids)| ids);
+        let id = ids.and_then(|ids| ids.split('/').next());
+        id.is_some_and(|id| old.iter().any(|run| run["id"].to_string() == id))
+    };
+    let checks: Vec<_> = checks.iter().filter(|c| !of_old(c)).cloned().collect();
     // A run has a name, a status and a conclusion, as a check run does; a
     // commit status a context and a state.
     let first = |c: &Value, keys: &[&str]| {
@@ -318,7 +338,7 @@ fn ci_refusal(
             .map(|(name, said, lost)| (lost, format!("{what}{name} ({said})")))
             .collect()
     };
-    let named = [not_passed(checks, ""), not_passed(runs, "workflow ")].concat();
+    let named = [not_passed(&checks, ""), not_passed(&runs, "workflow ")].concat();
     if !named.is_empty() && named.iter().all(|(lost, _)| *lost) {
         let names: Vec<_> = lost.iter().map(|(.., name)| &**name).collect();
         return Ok(Some(format!(

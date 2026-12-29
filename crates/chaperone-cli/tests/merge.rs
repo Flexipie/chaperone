@@ -1532,6 +1532,74 @@ fn an_orchestrator_merges_only_on_green_ci() {
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
 }
 
+/// A cancelled run that a newer run of its workflow replaced does not count, nor do its checks.
+#[test]
+fn an_orchestrator_merges_past_a_cancelled_run_only_when_a_newer_one_replaced_it() {
+    let run = |id: u64, workflow: u64, conclusion: &str| {
+        json!({"id": id, "workflow_id": workflow, "name": format!("ci{id}"),
+            "status": "completed", "conclusion": conclusion})
+    };
+    let job = |run: u64, conclusion: &str| {
+        let mut job = check(&format!("test{run}"), conclusion);
+        job["detailsUrl"] = json!(format!("https://github.com/o/r/actions/runs/{run}/job/70"));
+        job
+    };
+    let lane = Risky::new();
+    lane.base("[risk]\nlow = [\"lib.rs\"]\n");
+    lane.measured();
+    let github = |runs: &[Value], checks: &[Value]| {
+        let write = |name: &str, v: Value| {
+            std::fs::write(lane.dir.path().join(name), v.to_string()).unwrap();
+        };
+        write("runs.json", json!({"total": runs.len(), "runs": runs}));
+        write(
+            "ci.json",
+            json!({"headRefOid": lane.head, "statusCheckRollup": checks}),
+        );
+        write("job.json", json!({"lost": false}));
+    };
+    let (old, new) = (run(1, 5, "cancelled"), run(2, 5, "success"));
+    let mut running = run(2, 5, "");
+    running["status"] = json!("in_progress");
+    running["conclusion"] = Value::Null;
+    let no_workflow = [&old, &new].map(|run| {
+        let mut run = run.clone();
+        run.as_object_mut().unwrap().remove("workflow_id");
+        run
+    });
+    let old_named = "passed: workflow ci1 (cancelled): rerun it";
+    for (runs, why) in [
+        (
+            [run(1, 5, "success"), run(2, 5, "cancelled")],
+            "passed: workflow ci2 (cancelled): rerun it",
+        ),
+        ([old.clone(), run(2, 6, "success")], old_named),
+        ([old.clone(), run(2, 5, "skipped")], old_named),
+        (no_workflow, old_named),
+        (
+            [old.clone(), run(2, 5, "failure")],
+            "passed: workflow ci2 (failure): rerun it",
+        ),
+        (
+            [old.clone(), running],
+            "passed: workflow ci2 (in_progress): rerun it",
+        ),
+        (
+            [run(1, 5, "failure"), new.clone()],
+            "passed: workflow ci1 (failure): rerun it",
+        ),
+    ] {
+        github(&runs, &[job(2, "SUCCESS")]);
+        lane.refused("orchestrator", &MERGE, why);
+    }
+    let runs = [new, old];
+    github(&runs, &[job(1, "CANCELLED")]);
+    lane.refused("orchestrator", &MERGE, "o/r#1 has no checks on its head");
+    github(&runs, &[job(1, "CANCELLED"), job(2, "SUCCESS")]);
+    let (ok, out) = lane.run("orchestrator", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+}
+
 /// The waivers, overturns and ready override that are the owner's follow
 /// the same tier.
 #[test]
