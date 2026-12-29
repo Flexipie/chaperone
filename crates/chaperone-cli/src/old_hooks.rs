@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chaperone_core::child;
-use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::ledger::Ledger;
+use chaperone_core::orchestrators::Orchestrator;
 use serde_json::{Value, json};
 
 use crate::cleanup::beside;
@@ -54,29 +55,33 @@ pub fn rows(ledger: &Ledger, db: &Path, agents: &[Value]) -> Result<Vec<Value>, 
     let orchestrators = ledger.orchestrators()?;
     let mut rows = Vec::new();
     for agent in agents {
-        let Some(name) = agent["name"].as_str() else {
-            continue;
-        };
         // Codex and Cursor read no hooks of ours.
-        let other = agent["agent"].as_str().is_some_and(|cli| cli != "claude");
-        let kept = std::fs::read_to_string(record(db, name));
-        if other || kept.is_ok_and(|sha| sha == installed) {
+        if agent["agent"].as_str().is_some_and(|cli| cli != "claude") {
             continue;
         }
-        let looks_after = orchestrators.iter().find(|o| agent_name(&o.repo) == name);
-        let (key, repo) = if let Some(o) = looks_after {
-            (format!("orchestrator {name}"), Some(o.repo.clone()))
+        let name = agent["name"].as_str();
+        let looks_after = |o: &&Orchestrator| name == Some(&agent_name(&o.repo));
+        let (name, work, repo) = if let Some(o) = orchestrators.iter().find(looks_after) {
+            (agent_name(&o.repo), None, Some(o.repo.clone()))
         } else {
-            let actor = Actor {
-                agent: Some(name.into()),
-                session: agent["workspace_id"].as_str().map(String::from),
-            };
-            let Some(work) = ledger.work_claimed_ever(&actor)? else {
+            let claim = ledger.work_claimed_by(name, agent["workspace_id"].as_str())?;
+            let Some((work, by)) = claim else {
                 continue;
             };
+            // Another chat in the workspace of a lane that is listed itself.
+            if name != Some(&by) && agents.iter().any(|a| a["name"] == by.as_str()) {
+                continue;
+            }
             let item = ledger.work_get(work, &ledger.now()?)??;
             let key = item.source_key.unwrap_or_else(|| format!("work {work}"));
-            (format!("{key} ({name})"), item.repo_slug)
+            (by, Some(key), item.repo_slug)
+        };
+        if std::fs::read_to_string(record(db, &name)).is_ok_and(|sha| sha == installed) {
+            continue;
+        }
+        let key = match work {
+            Some(key) => format!("{key} ({name})"),
+            None => format!("orchestrator {name}"),
         };
         let resume = match agent["agent_session"]["value"].as_str() {
             Some(id) => format!("claude --resume {id}"),

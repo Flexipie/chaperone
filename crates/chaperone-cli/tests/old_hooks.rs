@@ -46,11 +46,16 @@ impl Machine {
             agent("lane-2", "w2"),
             agent("orch-o-r", "w3"),
             agent("mine", "w1"),
+            agent("mine-too", "w9"),
             codex,
         ];
-        let list = json!({"result": {"agents": agents}});
-        std::fs::write(m.path("herdr.json"), list.to_string()).unwrap();
+        m.lists(&agents);
         m
+    }
+
+    fn lists(&self, agents: &[Value]) {
+        let list = json!({"result": {"agents": agents}});
+        std::fs::write(self.path("herdr.json"), list.to_string()).unwrap();
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -203,6 +208,37 @@ fn an_open_session_is_named_until_it_runs_on_the_installed_hooks() {
 
     std::fs::remove_file(m.path("herdr.json")).unwrap();
     assert!(m.doctor()[0].contains("is not known"));
+}
+
+/// herdr can lose an agent's name, and a pane can move to another workspace.
+#[test]
+fn a_lanes_session_is_found_by_its_name_or_its_workspace() {
+    let m = Machine::new();
+    let plugin = m.install();
+    let hooks = std::fs::read(plugin.join("hooks/hooks.json")).unwrap();
+    let hooks = serde_json::from_slice(&hooks).unwrap();
+    let one = "work 1 (lane-1): claude --resume id";
+    let session = |name: Value, at: &str| json!({"name": name, "workspace_id": at, "agent_session": {"value": "id"}});
+    let ours = [
+        session(Value::Null, "w1"),
+        session(json!("renamed"), "w1"),
+        session(json!("lane-1"), "w9"),
+        // The name says more than the workspace.
+        session(json!("lane-1"), "w2"),
+    ];
+    for agent in &ours {
+        m.lists(std::slice::from_ref(agent));
+        assert_eq!(m.named(), [one], "{agent}");
+    }
+    for name in [Value::Null, json!("mine")] {
+        m.lists(&[session(name.clone(), "w9")]);
+        assert!(m.named().is_empty(), "not ours: {name}");
+    }
+    m.hook(&hooks, &plugin, "SessionStart", &ONE);
+    for agent in &ours {
+        m.lists(std::slice::from_ref(agent));
+        assert!(m.named().is_empty(), "{agent}");
+    }
 }
 
 #[test]
