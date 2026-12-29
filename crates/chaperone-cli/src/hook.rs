@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::bots;
 use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
 use chaperone_core::holds::Hold;
-use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::ledger::{Actor, Ledger, LedgerError};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::{CHAT_CONTEXT, Orchestrator};
 use chaperone_core::pipeline::sha_prefix_eq;
@@ -40,6 +40,7 @@ use crate::worktree::outside_review;
 /// How long `stop` waits on its usage write after its answer is printed,
 /// inside the hook's timeout.
 const USAGE_DEADLINE: Duration = Duration::from_secs(5);
+const SLOW: &str = "the count took too long";
 
 /// The error kinds a lane is resumed after (#415): Claude Code sends
 /// `server_error` for a 5xx, a 529 overloaded and a network failure.
@@ -217,14 +218,20 @@ fn report_usage(db: &Path, work: i64, project: PathBuf) -> Result<&'static str, 
             ..Roots::default()
         };
         let report = |l: Ledger| l.usage_report(&ActorArgs::default().resolve(), work, &roots);
+        let slow = |e: &LedgerError| {
+            matches!(e, LedgerError::Sqlite(e)
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+        };
         let _ = done.send(match Ledger::open(&db).and_then(report) {
             Ok(Ok(_)) => Ok("no transcript of its worktree has any"),
             Ok(Err(refused)) => Err(refused.to_string()),
+            // A write gives up on the lock as this wait ends, so either can be first.
+            Err(e) if slow(&e) => Ok(SLOW),
             Err(e) => Err(e.to_string()),
         });
     });
     let ended = wait.recv_timeout(USAGE_DEADLINE);
-    ended.unwrap_or(Ok("the count took too long"))
+    ended.unwrap_or(Ok(SLOW))
 }
 
 /// The hook's answer; for `stop` on a lane it reads, `usage` is set to the
