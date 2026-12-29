@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chaperone_core::queue::Level;
-use chaperone_core::work::{LaneStory, Point};
+use chaperone_core::work::{LaneStory, Point, pr_ref_ok};
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
@@ -227,8 +227,8 @@ pub const KEYS: &[Key] = &[
         Act::Run,
         &[Char('R')],
         "R",
-        "run now",
-        "run the bot now (asks)",
+        "run",
+        "queue a run of the bot (asks)",
     ),
     key(
         Act::Pause,
@@ -361,6 +361,7 @@ pub enum Dialog {
         act: &'static str,
         machine: Option<String>,
         id: String,
+        repo: String,
     },
 }
 
@@ -472,14 +473,14 @@ pub struct App {
     pub merge_queues_error: Option<String>,
     merge_queues_read: Option<Instant>,
     pub bots: Vec<Value>,
-    /// Home's line of the bots, None until a reading finds the setting.
+    /// Home's line of the bots, None until they are read.
     pub bots_line: Option<Value>,
     bots_known: bool,
     /// The actions on a bot that are done.
     pub bots_acts: usize,
     bots_read: Option<Instant>,
     /// The machine and id of the bot whose page is open.
-    pub bot: Option<(String, String)>,
+    pub bot: Option<(String, String, String)>,
     machine_rows: Vec<Value>,
     asked: HashSet<Read>,
 }
@@ -492,6 +493,12 @@ pub fn lane_id(row: &Value) -> Option<LaneId<'_>> {
 }
 
 type Identity = ([Value; 8], bool);
+
+/// Its machine, its id and its repo, "" with none.
+fn bot_key(bot: &Value) -> (String, String, String) {
+    let of = |k| str(bot, k).to_string();
+    (of("machine"), of("id"), of("repo"))
+}
 
 fn identity(row: &Value) -> Identity {
     let fields = [
@@ -672,7 +679,7 @@ impl App {
         known || inbox.any(|r| r["state"] == MERGING)
     }
 
-    /// Whether a key does anything here: those of the bots only once there is the setting.
+    /// Whether a key does anything here: those of the bots only once they are read.
     pub fn knows(&self, act: Act) -> bool {
         self.bots_line.is_some() || !matches!(act, Act::Run | Act::Show(Tab::Bots))
     }
@@ -685,9 +692,7 @@ impl App {
     pub fn bot_at(&self) -> Option<&Value> {
         let open = self.bot.as_ref();
         match open {
-            Some((machine, id)) => {
-                (self.bots.iter()).find(|b| str(b, "machine") == machine && str(b, "id") == id)
-            }
+            Some(open) => self.bots.iter().find(|b| bot_key(b) == *open),
             None if self.tab == Tab::Bots => self.bots.get(self.selected()),
             None => None,
         }
@@ -700,9 +705,20 @@ impl App {
             _ if bot["paused"] == true => "resume",
             _ => "pause",
         };
-        let (machine, id) = (self.other(str(bot, "machine")), str(bot, "id").into());
+        let (machine, id, repo) = bot_key(bot);
+        if act == "run" && repo.is_empty() {
+            let why = "No repo here is at auto: `chaperone queue level auto <its checkout>`";
+            self.toast = Some((Err(why.into()), Instant::now()));
+            return None;
+        }
+        let machine = self.other(&machine);
         (self.error, self.dialog_top) = (None, 0);
-        self.dialog = Some(Dialog::Bot { act, machine, id });
+        self.dialog = Some(Dialog::Bot {
+            act,
+            machine,
+            id,
+            repo,
+        });
         None
     }
 
@@ -1231,8 +1247,7 @@ impl App {
             }
             Act::Open if self.tab == Tab::Bots => {
                 if let (None, Some(bot)) = (&self.bot, self.bot_at()) {
-                    let bot = (str(bot, "machine").into(), str(bot, "id").into());
-                    (self.bot, self.page_top) = (Some(bot), 0);
+                    (self.bot, self.page_top) = (Some(bot_key(bot)), 0);
                 }
             }
             Act::Open if self.page.is_none() => {
@@ -1429,10 +1444,16 @@ impl App {
                         key: key.clone(),
                     }),
                     Some(Dialog::FullSend { row }) => Some(self.full_send(row, true)),
-                    Some(Dialog::Bot { act, machine, id }) => Some(Job::Bot {
+                    Some(Dialog::Bot {
+                        act,
+                        machine,
+                        id,
+                        repo,
+                    }) => Some(Job::Bot {
                         machine: machine.clone(),
                         act,
                         id: id.clone(),
+                        repo: repo.clone(),
                     }),
                     Some(Dialog::Limits { rows, levels, .. }) => {
                         let changed = rows.iter().filter(|r| r.now != r.was);
@@ -1929,7 +1950,8 @@ impl App {
             let items = self.all(Tab::Queue).iter();
             wants.extend(items.filter_map(|i| {
                 let key = str(i, "key");
-                let repo = key.split_once('#').map_or(str(i, "repo"), |k| k.0);
+                let of = key.split_once('#').filter(|_| pr_ref_ok(key));
+                let repo = of.map_or(str(i, "repo"), |k| k.0);
                 let asks = self.tab == Tab::Queue || news(repo, i);
                 self.issues_due(repo, asks && self.read_title(key).is_empty())
             }));
@@ -2122,7 +2144,7 @@ impl App {
         let failed = count(|b| b["runs"][0]["ok"] == false);
         let line = json!({ "group": "bots", "running": running, "failed": failed,
             "unread": unread, "at": now() });
-        self.bots_line = (read["set"] == true || !rows.is_empty()).then_some(line);
+        self.bots_line = Some(line);
         self.bots = rows;
     }
 

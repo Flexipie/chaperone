@@ -241,22 +241,12 @@ pub fn pulls(
     fields: &str,
     max_age: u64,
 ) -> BTreeMap<String, Result<Value, String>> {
-    things(prs, "pullRequest", fields, max_age)
-}
-
-/// `what` is the field of a GraphQL repository that takes a number.
-pub fn things(
-    refs: &[String],
-    what: &str,
-    fields: &str,
-    max_age: u64,
-) -> BTreeMap<String, Result<Value, String>> {
-    let asks = refs.iter().enumerate();
-    let asks = asks.map(|(i, r)| (format!("p{i}"), what, r.as_str(), fields));
+    let asks = prs.iter().enumerate();
+    let asks = asks.map(|(i, r)| (format!("p{i}"), "pullRequest", r.as_str(), fields));
     let (mut data, errors, _) = by_repo(asks, max_age);
     let mut read = |(i, pr): (usize, &String)| {
         let found = data.get_mut(&format!("p{i}"));
-        let found = found.map_or(Value::Null, |repo| repo[what].take());
+        let found = found.map_or(Value::Null, |repo| repo["pullRequest"].take());
         let repo = pr.rsplit_once('#').map_or("", |(repo, _)| repo);
         let why = errors.get(&repo.to_lowercase()).map(String::as_str);
         let why = why.unwrap_or("not in GitHub's answer");
@@ -266,7 +256,7 @@ pub fn things(
             found.ok_or_else(|| format!("gh gave no {pr}: {why}")),
         )
     };
-    refs.iter().enumerate().map(&mut read).collect()
+    prs.iter().enumerate().map(&mut read).collect()
 }
 
 fn by_repo<'a>(
@@ -987,4 +977,23 @@ fn by_person(c: &Value) -> bool {
         && !login.ends_with("[bot]")
         && !BOTS.contains(&login.as_str())
         && !BOT_MARKERS.iter().any(|m| body.contains(m))
+}
+
+#[cfg(test)]
+mod tests {
+    use chaperone_core::bots::{BOTS, run_key};
+
+    use super::*;
+
+    #[test]
+    fn runs_of_a_bot_have_two_names_in_a_repo_with_a_long_one() {
+        let repo = format!("owner/{}", "r".repeat(40));
+        for bot in BOTS {
+            let name = |at| lane_name(&run_key(&repo, bot, at));
+            let one = name("2026-12-29T11:27:39.354Z");
+            assert_eq!(one.len(), 40);
+            assert_ne!(one, name("2026-12-29T11:27:40.354Z"));
+            assert_ne!(one, name("2026-12-29T11:27:39.355Z"));
+        }
+    }
 }

@@ -1,3 +1,4 @@
+use chaperone_core::bots::of_key;
 use chaperone_core::queue::Level;
 use chaperone_core::usage::new_cached_total;
 use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
@@ -1389,25 +1390,19 @@ impl Ui<'_> {
         };
         let name = widest(3, 24.max(width / 4), &|b| bot_name(b).into());
         let now_w = widest(3, 20.max(width / 4), &bot_now);
-        let (next, tokens) = match area.width {
-            100.. => (widest(4, 10, &bot_next), widest(5, 13, &bot_tokens)),
-            _ => (0, 0),
-        };
-        let last = width
-            .saturating_sub(name + now_w + next + tokens + 4)
-            .max(4);
-        let columns = |c: [&str; 5], most: usize| {
+        let repo = widest(4, 20.max(width / 4), &|b| str(b, "repo").into());
+        let last = width.saturating_sub(name + repo + now_w + 4).max(4);
+        let columns = |c: [&str; 4], most: usize| {
             let cells = [
                 (c[0], name, 1),
-                (c[1], now_w, 1),
-                (c[2], last, most),
-                (c[3], next, 1),
-                (c[4], tokens, 1),
+                (c[1], repo, 1),
+                (c[2], now_w, 1),
+                (c[3], last, most),
             ];
             grid(&cells, gap)
         };
         let mut head = vec![Span::raw("   ")];
-        let names = ["BOT", "NOW", "LAST RUN", "NEXT", "TOKENS"];
+        let names = ["BOT", "REPO", "NOW", "LAST RUN"];
         head.extend(columns(names, 1).into_iter().flatten().map(Stylize::bold));
         self.line(list.rows().next().unwrap_or(list), head);
         list.y += 1;
@@ -1417,17 +1412,11 @@ impl Ui<'_> {
         self.list(app, list, entries, &detail, |i, most| {
             let bot = rows[i];
             let run = bot["runs"].get(0).map_or("never ran".into(), ran);
-            let texts = [
-                bot_name(bot),
-                &bot_now(bot),
-                &run,
-                &bot_next(bot),
-                &bot_tokens(bot),
-            ];
+            let texts = [bot_name(bot), str(bot, "repo"), &bot_now(bot), &run];
             let (symbol, style) = match bot["runs"][0]["ok"].as_bool() {
                 _ if bot["running"].is_object() => (spinner(app.frame), Style::new().fg(ACCENT)),
                 Some(false) => ("!", BOLD.fg(BAD)),
-                _ if bot["paused"] == true || bot["stopped"] == true => ("‖", BOLD.fg(NEEDS)),
+                _ if bot["paused"] == true => ("‖", BOLD.fg(NEEDS)),
                 _ => ("○", Style::new()),
             };
             (Span::styled(symbol, style), columns(texts, most))
@@ -1784,24 +1773,26 @@ impl Ui<'_> {
                     ],
                 )
             }
-            Dialog::Bot { act, machine, id } => {
+            Dialog::Bot {
+                act,
+                machine,
+                id,
+                repo,
+            } => {
                 let (title, what, buttons): (_, _, &[_]) = match *act {
                     "run" => (
                         "Run",
-                        "It starts now, whatever its schedule says.",
-                        &[
-                            (Act::Confirm, "y", "run now"),
-                            (Act::Cancel, "esc", "cancel"),
-                        ],
+                        "It waits in the queue like any lane, and opens at most one PR.",
+                        &[(Act::Confirm, "y", "run"), (Act::Cancel, "esc", "cancel")],
                     ),
                     "pause" => (
                         "Pause",
-                        "It starts no more until you resume it.",
+                        "No run of it starts here, in any repo, until you resume it.",
                         &[(Act::Confirm, "y", "pause"), (Act::Cancel, "esc", "cancel")],
                     ),
                     _ => (
                         "Resume",
-                        "It starts by its schedule again.",
+                        "Its runs start again.",
                         &[
                             (Act::Confirm, "y", "resume"),
                             (Act::Cancel, "esc", "cancel"),
@@ -1810,7 +1801,11 @@ impl Ui<'_> {
                 };
                 out.field("", what);
                 let machine = machine.as_deref().unwrap_or(&app.machine);
-                (format!("{title} {id}{}?", on(app, machine)), buttons)
+                let at = match *act {
+                    "run" => format!(" in {repo}"),
+                    _ => String::new(),
+                };
+                (format!("{title} {id}{at}{}?", on(app, machine)), buttons)
             }
             Dialog::Limits {
                 rows,
@@ -2643,27 +2638,12 @@ fn bot_now(bot: &Value) -> String {
         let on = on.map_or(String::new(), |on| format!(" on {on}"));
         now.push(format!("running {}{on}", age(since)));
     }
-    let held = [("paused", "paused"), ("stopped", "stopped by its limit")];
-    let held = held.iter().filter(|(is, _)| bot[is] == true);
-    now.extend(held.map(|(_, said)| said.to_string()));
+    if bot["paused"] == true {
+        now.push("paused".into());
+    }
     match now.is_empty() {
         true => "not running".into(),
         false => now.join(", "),
-    }
-}
-
-fn bot_next(bot: &Value) -> String {
-    match bot["next_run_at"].as_str() {
-        Some(at) => until(at).map_or("due".into(), |when| format!("in {when}")),
-        None => String::new(),
-    }
-}
-
-fn bot_tokens(bot: &Value) -> String {
-    let n = |k: &str| bot[k].as_i64().map(count);
-    match (n("tokens_today"), n("token_limit")) {
-        (used, Some(limit)) => format!("{} of {limit}", used.unwrap_or("?".into())),
-        (used, None) => used.unwrap_or_default(),
     }
 }
 
@@ -2680,11 +2660,7 @@ fn bot_item(app: &App, bot: &Value, width: usize) -> Vec<Line<'static>> {
         None => out.strong("Bot", id),
     }
     out.field("Now", &bot_now(bot));
-    out.field("Next run", &bot_next(bot));
-    match bot_tokens(bot) {
-        none if none.is_empty() => {}
-        tokens => out.field("Tokens", &format!("{tokens} today")),
-    }
+    out.field("Repo", bot["repo"].as_str().unwrap_or("none at auto"));
     out.field("Machine", &bot_read(app, bot, now()));
     out.head("Last runs");
     let runs = bot["runs"].as_array().map_or(&[][..], Vec::as_slice);
@@ -2949,6 +2925,12 @@ fn grouped(rows: &[&Value], name: impl Fn(&Value) -> String) -> Vec<Entry> {
     entries
 }
 
+/// `checks-<time>` of a bot run's key.
+fn bot_run(key: &str) -> Option<&str> {
+    of_key(key)?;
+    key.split('/').nth(1)
+}
+
 /// `chaperone#490` for `Flexipie/chaperone#490`, a tracker key as it is.
 fn key_of(row: &Value) -> String {
     let key = match (str(row, "key"), str(row, "repo")) {
@@ -2958,6 +2940,9 @@ fn key_of(row: &Value) -> String {
         ("", repo) if row["work_id"].is_null() => repo,
         (key, _) => key,
     };
+    if let Some(run) = bot_run(key) {
+        return run.into();
+    }
     match key.rsplit_once('/') {
         Some((_, name)) => name.into(),
         None if key.is_empty() => format!("work {}", row["work_id"]),
@@ -3010,7 +2995,8 @@ fn read_at(read: &Value) -> String {
 
 fn lane_key(row: &Value) -> &str {
     let key = str(row, "key");
-    key.find('#').map_or(key, |at| &key[at..])
+    let number = || key.find('#').map_or(key, |at| &key[at..]);
+    bot_run(key).unwrap_or_else(number)
 }
 
 fn since(app: &App, row: &Value) -> String {

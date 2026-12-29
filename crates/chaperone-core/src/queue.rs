@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::bots::{self, Bot};
 use crate::checks::{NOTE_CHARS, Recorded, check_event, line_break, one_line, recorded};
 use crate::full_send::{self, FullSend};
 use crate::ledger::{
@@ -450,6 +451,31 @@ impl Ledger {
         self.queue_write(actor, EventKind::QueueAdded, Some(repo), fields, dry_run)
     }
 
+    /// Queues a run of `bot` in `repo`, as `queue_add` does an issue.
+    pub fn queue_bot(&self, actor: &Actor, bot: &Bot, repo: &str) -> Checked<Recorded> {
+        if let Some(why) = self.bot_held(bot)? {
+            return conflict(why);
+        }
+        let mut known = self.bot_repos()?.into_iter();
+        let known = known.find(|r| r.eq_ignore_ascii_case(repo));
+        let repo = known.as_deref().unwrap_or(repo);
+        let cause = Cause {
+            why: format!("a run of the bot {}, which Chaperone ships", bot.id),
+            ..Cause::default()
+        };
+        let fields = json!({
+            "key": bots::run_key(repo, bot, &self.now()?), "after": [], "cause": cause,
+            "source_text": { "title": bot.title },
+        });
+        self.queue_write(
+            actor,
+            EventKind::QueueAdded,
+            Some(repo.into()),
+            fields,
+            false,
+        )
+    }
+
     pub fn queue_text(&self, key: &str) -> Result<Option<SourceText>, LedgerError> {
         let sql = format!(
             "SELECT {} FROM queue_items WHERE key = ?1",
@@ -575,8 +601,13 @@ impl Ledger {
         exists(self.conn(), sql, [mark.event_key(key, added_at)])
     }
 
-    /// Whether the answer to `q` approves or holds a plan: its item is in the queue, and the
-    /// owner did not send it straight to a lane.
+    /// Whether an item starts without a plan: the owner sent it straight to a lane, or it is a
+    /// bot's run.
+    fn needs_no_plan(&self, key: &str, added_at: &str) -> Result<bool, LedgerError> {
+        Ok(bots::of_key(key).is_some() || self.marked_at(key, added_at, Mark::Direct)?)
+    }
+
+    /// Whether the answer to `q` approves or holds a plan: its item is in the queue and needs one.
     pub(crate) fn decides_plan(&self, q: &Question) -> Result<bool, LedgerError> {
         let sql = "SELECT key, added_at FROM queue_items WHERE key = ?1 COLLATE NOCASE";
         let queued: Option<(String, String)> = self
@@ -584,7 +615,7 @@ impl Ledger {
             .query_row(sql, [&q.key], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         Ok(match queued {
-            Some((key, at)) if asks_for_plan(q) => !self.marked_at(&key, &at, Mark::Direct)?,
+            Some((key, at)) if asks_for_plan(q) => !self.needs_no_plan(&key, &at)?,
             _ => false,
         })
     }
@@ -594,7 +625,7 @@ impl Ledger {
         item: &QueueItem,
         questions: &[Question],
     ) -> Result<Option<(&'static str, String)>, LedgerError> {
-        if self.marked(item, Mark::Direct)? {
+        if self.needs_no_plan(&item.key, &item.added_at)? {
             return Ok(None);
         }
         let mut open = of_key(questions, &item.key).filter(|q| q.answer.is_none());
@@ -1014,6 +1045,9 @@ impl Ledger {
                 owners = why.is_none() && stage == "question" && open.all(|q| q.to == "owner");
                 why = why.or(Some(unreleased));
             }
+            if let Some(bot) = bots::of_key(&item.key) {
+                why = why.or(bots::holds(&tx, bot)?);
+            }
             for key in &item.after {
                 let for_files = !item.firm_waits().any(|k| k == key);
                 if why.is_none()
@@ -1044,8 +1078,15 @@ impl Ledger {
             item.waiting = why
                 .or_else(|| {
                     let error = item.error.as_ref().filter(|_| item.failed >= TRIES)?;
+                    let again = match bots::of_key(&item.key) {
+                        Some(bot) => format!(
+                            "to run it again: `chaperone queue remove {}`, then `chaperone bots run {bot} --repo {}`",
+                            item.key, item.repo
+                        ),
+                        None => "to try again: queue remove, then queue add".into(),
+                    };
                     let why = format!(
-                        "its start failed {} times: {error} (to try again: queue remove, then queue add)",
+                        "its start failed {} times: {error} ({again})",
                         item.failed
                     );
                     Some(needs(&item.repo, Some(&item.key), why))
@@ -1061,7 +1102,7 @@ impl Ledger {
                     Some(needs(repo, None, why))
                 })
                 .or_else(|| paused.then(|| "paused: `chaperone queue resume`".into()))
-                .or_else(|| elsewhere.github.clone().filter(|_| item.key.contains('#')))
+                .or_else(|| elsewhere.github.clone().filter(|_| pr_ref_ok(&item.key)))
                 .or_else(|| elsewhere.claude.clone().filter(|_| item.on_claude()))
                 .or_else(|| {
                     let of = |p: &&Place| {
@@ -1545,7 +1586,7 @@ pub(crate) fn repo_of(conn: &Connection, key: Option<&str>) -> Result<Option<Str
 pub(crate) fn claimed(conn: &Connection, lane: Option<i64>) -> Result<(), LedgerError> {
     conn.execute(
         "DELETE FROM queue_items WHERE key = (SELECT source_id FROM lanes
-           WHERE id = ?1 AND source IN ('linear', 'issue', 'github'))",
+           WHERE id = ?1 AND source IN ('linear', 'issue', 'github', 'bot'))",
         [lane],
     )?;
     Ok(())

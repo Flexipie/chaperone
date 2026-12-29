@@ -1,13 +1,13 @@
-Your scheduled bots on every machine, and what came of their runs
+The bots Chaperone ships and what became of their runs
 
-Your scheduled bots, as the command that bots.toml names prints them: `command = ["<program>", "<argument>"]`, in a file beside the ledger of each machine that has bots. docs/bots.md has what it is called with and what it prints
+The bots Chaperone ships, on every machine, and what became of their runs. A run is an ordinary lane whose task Chaperone wrote (docs/bots.md)
 
 Usage: chaperone bots [OPTIONS] <COMMAND>
 
 Commands:
-  list    Each bot: what it runs now, its next run, its tokens today, whether it is paused or stopped by its limit, and its last runs, newest first, each with what the issue or PR it opened `became` (null: not known). The other machines' as `inbox` shows them; one that was not read is named in meta.source_freshness. Read-only
-  run     Start a bot now. The owner's: an agent's session needs --said or --asked
-  pause   Start a bot no more until `bots resume`. The owner's: an agent's session needs --said or --asked
+  list    Each bot in each repo where it can start (level auto) or ran: whether it is paused, what it runs now, and its last 10 runs, newest first, each with the PR it `opened` and what that `became` (null: not known). The other machines' as `inbox` shows them; what was not read is named in meta.source_freshness. Read-only
+  run     Queue a run of a bot in a repo: an ordinary lane, which needs no issue and no plan of the repo's orchestrator. The owner's: an agent's session needs --said or --asked
+  pause   Start no run of a bot on this machine until `bots resume`, in any repo; one that works goes on. The owner's: an agent's session needs --said or --asked
   resume  Undo `bots pause`. The owner's: an agent's session needs --said or --asked
   help    Print this message or the help of the given subcommand(s)
 

@@ -12,12 +12,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use chaperone_core::bots;
 use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
 use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::{CHAT_CONTEXT, Orchestrator};
 use chaperone_core::pipeline::sha_prefix_eq;
+use chaperone_core::review::source_text;
 use chaperone_core::usage::{Roots, last_model};
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
 use serde_json::{Value, json};
@@ -271,6 +273,14 @@ fn answer(
                     false => failing.join(", "),
                 },
             );
+            if item.source == bots::SOURCE {
+                let task = source_text(&ledger, work).ok()?;
+                context += &format!(
+                    "\nThis lane is a run of a bot Chaperone ships. It has no issue. Chaperone's task \
+                     for it, which is your goal:\n{}",
+                    task["body"].as_str().unwrap_or("not stored: ask the owner")
+                );
+            }
             for told in unread_answers(db, &actor, work) {
                 context += &format!("\n{told}");
             }

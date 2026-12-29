@@ -1,4 +1,4 @@
-Start a bot no more until `bots resume`. The owner's: an agent's session needs --said or --asked
+Start no run of a bot on this machine until `bots resume`, in any repo; one that works goes on. The owner's: an agent's session needs --said or --asked
 
 Usage: chaperone bots pause [OPTIONS] <ID>
 

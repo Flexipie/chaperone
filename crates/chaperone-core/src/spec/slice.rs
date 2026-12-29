@@ -92,10 +92,10 @@ pub(crate) const SPEC_FOR_KEY: &str =
     "SELECT s.id FROM spec_keys k JOIN specs s ON s.id = k.spec_id
     WHERE k.key = ?1 ORDER BY s.updated_at DESC, s.id DESC LIMIT 1";
 
-/// The lanes on an issue key `?1`: a Linear, daisy issue or GitHub source
+/// The lanes on a key `?1`: a Linear, daisy issue, GitHub or bot source
 /// whose id is the key, in any case (the `lanes_source` index).
 pub(crate) const KEY_LANES: &str =
-    "source IN ('linear', 'issue', 'github') AND source_id = ?1 COLLATE NOCASE";
+    "source IN ('linear', 'issue', 'github', 'bot') AND source_id = ?1 COLLATE NOCASE";
 
 fn sibling_sql(linked: &str) -> String {
     format!(

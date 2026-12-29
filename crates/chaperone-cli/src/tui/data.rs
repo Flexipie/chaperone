@@ -37,7 +37,6 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 /// The repos asked of GitHub, last pushed first; its largest page.
 pub const REPOS: usize = 100;
-const BOTS_FILE: &str = "bots.toml";
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -323,12 +322,11 @@ impl Read {
     }
 }
 
-/// The bots, each with the time (`at`) of its reading; what was `unread` and why, by machine; and
-/// whether the setting is made (`set`).
+/// The bots, each with the time (`at`) of its reading, and what was `unread` and why, by machine.
 fn read_bots(db: &Path, machines: &Machines, live: bool) -> Value {
     let (list, mut meta) = (BotsCmd::List { live }, Meta::default());
     let read = Ledger::open(db).map_err(CliError::from);
-    let read = read.and_then(|l| bots::run(&l, db, machines, None, list, &[], &mut meta));
+    let read = read.and_then(|l| bots::run(&l, machines, None, list, &[], &mut meta));
     let fresh = meta.source_freshness.unwrap_or_default();
     let (mut rows, mut why) = (Vec::new(), BTreeMap::new());
     match read {
@@ -336,14 +334,9 @@ fn read_bots(db: &Path, machines: &Machines, live: bool) -> Value {
         Ok(_) => {}
         Err(e) => drop(why.insert(&*machines.machine, ErrorBody::from_cli(&e).message)),
     }
-    if let Some(own) = fresh["machines"][&machines.machine]["error"].as_str() {
-        why.insert(&machines.machine, own.into());
-    }
-    for view in ["machines", "queue", "lanes"] {
-        for (name, read) in fresh[view].as_object().into_iter().flatten() {
-            if let (false, Some(not)) = (why.contains_key(&**name), unread(read)) {
-                why.insert(name, not);
-            }
+    for (name, read) in fresh["machines"].as_object().into_iter().flatten() {
+        if let Some(not) = unread(read) {
+            why.insert(name, not);
         }
     }
     if let Some(not) = fresh["github"]["error"].as_str() {
@@ -352,9 +345,7 @@ fn read_bots(db: &Path, machines: &Machines, live: bool) -> Value {
     for row in &mut rows {
         row["at"] = json!(now() - row["age_secs"].as_u64().unwrap_or(0));
     }
-    // A machine whose command fails names the file in its error; one without the file names none.
-    let set = db.with_file_name(BOTS_FILE).exists() || why.values().any(|w| w.contains(BOTS_FILE));
-    json!({ "rows": rows, "unread": why, "set": set })
+    json!({ "rows": rows, "unread": why })
 }
 
 /// Identity taken when the UI opens; `replaced` compares against it.
@@ -465,11 +456,12 @@ pub enum Job {
     /// Lanes at once, by machine and repo; no repo is the whole machine.
     Limit(Vec<(Option<String>, Option<String>, u32)>),
     Level(Vec<(Option<String>, String, Level)>),
-    /// `run`, `pause` or `resume` a bot.
+    /// `run`, `pause` or `resume` a bot; `repo` is where it runs.
     Bot {
         machine: Option<String>,
         act: &'static str,
         id: String,
+        repo: String,
     },
 }
 
@@ -815,24 +807,36 @@ impl Job {
                 }
                 Ok(told.join(". "))
             }
-            Job::Bot { machine, act, id } => {
+            Job::Bot {
+                machine,
+                act,
+                id,
+                repo,
+            } => {
                 let ledger = open("bots")?;
                 let machines = Machines::load(db).map_err(said)?;
                 let who = who()?;
-                let there = as_actor(vec!["bots", act, &id], "--agent", &who);
+                let run = [&id, "--repo", &repo];
+                let args = if act == "run" { &run[..] } else { &run[..1] };
+                let there = as_actor([&["bots", act], args].concat(), "--agent", &who);
                 let bot = BotArgs {
                     id: id.clone(),
                     actor: owner.clone(),
                 };
                 let (cmd, done) = match act {
-                    "run" => (BotsCmd::Run(bot), "Started"),
+                    "run" => (BotsCmd::Run { repo, bot }, "Queued a run of"),
                     "pause" => (BotsCmd::Pause(bot), "Paused"),
                     _ => (BotsCmd::Resume(bot), "Resumed"),
                 };
                 let (on, meta) = (machine.as_deref(), &mut Meta::default());
-                bots::run(&ledger, db, &machines, on, cmd, &there, meta).map_err(said)?;
+                let ran = bots::run(&ledger, &machines, on, cmd, &there, meta).map_err(said)?;
                 let on = on.map_or(String::new(), |m| format!(" on {m}"));
-                Ok(format!("{done} {id}{on}"))
+                let waits = match &ran {
+                    Outcome::One(ran) => ran["will_not_start"].as_str(),
+                    _ => None,
+                };
+                let waits = waits.map_or(String::new(), |why| format!(", but {why}"));
+                Ok(format!("{done} {id}{on}{waits}"))
             }
         }
     }
