@@ -1001,6 +1001,7 @@ fn of_the_options_only_the_yes_opens_the_command() {
         ("4", "No", false),
         ("5", "yes,  do it", true),
         ("6", "fine by me", true),
+        ("7", "no: not before the release", false),
     ] {
         let limit = ["queue", "limit", lanes];
         let id = chat.asked(&limit);

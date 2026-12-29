@@ -415,9 +415,13 @@ fn a_merge_needs_its_confirm_key_and_names_the_commit_shown() {
     let mut held = lane(1, "t", "idle");
     held["handoff"] = json!({"handoff": {"commit": "abc1234def"}});
     let mut app = app(vec![ready(1)], vec![held]);
+    app.dialog = Some(Dialog::Help);
+    at(&screen(&mut app, 80, 40), "merge the PR (↵ confirms)");
+    app.dialog = None;
     assert_eq!(press(&mut app, KeyCode::Char('m')), None);
     assert!(screen(&mut app, 80, 24).join("").contains("abc1234"));
-    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert!(screen(&mut app, 80, 24).join("").contains("↵ merge"));
+    assert_eq!(press(&mut app, KeyCode::Char('y')), None);
     assert!(matches!(app.dialog, Some(Dialog::Merge { .. })));
     press(&mut app, KeyCode::Esc);
     assert_eq!(press(&mut app, KeyCode::Char('y')), None);
@@ -427,7 +431,7 @@ fn a_merge_needs_its_confirm_key_and_names_the_commit_shown() {
         work: 1,
         head: "abc1234def".into(),
     };
-    assert_eq!(press(&mut app, KeyCode::Char('y')), Some(merge));
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(merge));
 }
 
 /// (case ui-approve)
@@ -570,7 +574,7 @@ fn a_long_inbox_row_takes_a_second_line_only_where_there_is_room() {
 fn a_late_jump_never_ends_a_running_merge() {
     let mut app = app(vec![ready(1)], vec![lane(1, "t", "idle")]);
     press(&mut app, KeyCode::Char('m'));
-    press(&mut app, KeyCode::Char('y'));
+    press(&mut app, KeyCode::Enter);
     app.done(true, Err("no answer in 10s".into()));
     assert!(app.busy && app.error.is_none());
     app.done(true, Ok("Herdr shows its terminal".into()));
@@ -1276,7 +1280,7 @@ fn another_machines_lane_opens_merges_and_shows_its_terminal() {
         work: 1,
         head: "abc1234def".into(),
     };
-    assert_eq!(press(&mut app, KeyCode::Char('y')), Some(merge));
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(merge));
     app.done(false, Ok("Merged".into()));
 
     assert_eq!(press(&mut app, KeyCode::Char('g')), None);
@@ -2616,7 +2620,7 @@ fn a_row_on_home_is_acted_on_there() {
     let mut app = full_home();
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Char('m'));
-    let job = press(&mut app, KeyCode::Char('y'));
+    let job = press(&mut app, KeyCode::Enter);
     assert!(matches!(job, Some(Job::Merge { work: 2, .. })), "{job:?}");
     for key in ['p', 's'] {
         let mut app = full_home();
@@ -2641,11 +2645,18 @@ fn y_and_n_on_a_question_fill_the_answer_in_and_enter_sends_it() {
     command["act"] = json!("delete the branch");
     let mut plain = choice.clone();
     plain["options"] = json!([]);
+    let mut hold = choice.clone();
+    hold["recommendation"] = json!("no: split it first");
+    let mut plan = hold.clone();
+    plan["options"] = json!(["Yes, start it", "no: what else"]);
     for (row, key, said) in [
-        (&choice, 'y', "yes, as advised: b, it is smaller"),
+        (&choice, 'y', "b, it is smaller"),
         (&choice, 'n', "no"),
         (&command, 'y', "yes"),
-        (&plain, 'y', "yes"),
+        (&command, 'n', "no"),
+        (&plain, 'y', "b, it is smaller"),
+        (&hold, 'y', "no: split it first"),
+        (&plan, 'y', "yes"),
     ] {
         let mut app = home(vec![row.clone()], vec![lane(1, "t", "idle")]);
         screen(&mut app, 80, 24);
@@ -2677,8 +2688,11 @@ fn y_on_a_pr_asks_again_with_the_commit_and_n_merges_nothing() {
     press(&mut app, KeyCode::Char('n'));
     assert!(app.dialog.is_none() && app.writing.is_empty());
     screen(&mut app, 80, 24);
-    press(&mut app, KeyCode::Char('y'));
-    let job = press(&mut app, KeyCode::Char('y'));
+    for _ in 0..2 {
+        assert_eq!(press(&mut app, KeyCode::Char('y')), None);
+        assert!(matches!(app.dialog, Some(Dialog::Merge { .. })) && !app.busy);
+    }
+    let job = press(&mut app, KeyCode::Enter);
     assert!(matches!(&job, Some(Job::Merge { work: 1, head, .. }) if head == "abc1234def"));
     app.done(false, Err("no".into()));
     press(&mut app, KeyCode::Esc);

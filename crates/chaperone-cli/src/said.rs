@@ -319,10 +319,14 @@ fn shown(what: &str, typed: &str) -> String {
     }
 }
 
-fn says_yes(option: &str) -> bool {
-    let mut words = option.split(|c: char| !c.is_alphanumeric());
+pub fn says_yes(option: &str) -> bool {
+    starts_with(option, "yes")
+}
+
+fn starts_with(text: &str, word: &str) -> bool {
+    let mut words = text.split(|c: char| !c.is_alphanumeric());
     let first = words.find(|w| !w.is_empty());
-    first.is_some_and(|w| w.eq_ignore_ascii_case("yes"))
+    first.is_some_and(|w| w.eq_ignore_ascii_case(word))
 }
 
 fn yes<'a>(
@@ -350,7 +354,7 @@ fn yes<'a>(
     let text = |t: &str| flat(t).to_lowercase();
     let mut options = q.options.iter();
     let picked = options.find(|o| text(o) == text(&answer.text));
-    if picked.is_some_and(|o| !says_yes(o)) {
+    if picked.is_some_and(|o| !says_yes(o)) || starts_with(&answer.text, "no") {
         return Err(format!(
             "the owner answered question {id} with \"{}\"",
             answer.text

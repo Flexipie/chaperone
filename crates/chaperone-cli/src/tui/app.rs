@@ -18,6 +18,7 @@ use super::theme::Theme;
 use crate::issues;
 use crate::lanes::MERGING;
 use crate::machines::{Machines, UNNAMED};
+use crate::said::says_yes;
 use crate::suites;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -169,7 +170,7 @@ pub const KEYS: &[Key] = &[
         &[Char('m')],
         "m",
         "merge",
-        "merge the lane's PR (asks)",
+        "merge the PR (↵ confirms)",
     ),
     key(
         Act::Jump,
@@ -178,7 +179,7 @@ pub const KEYS: &[Key] = &[
         "open terminal",
         "go to its Herdr terminal",
     ),
-    key(Act::Yes, &[Char('y')], "y", "", "yes to the item (asks)"),
+    key(Act::Yes, &[Char('y')], "y", "", "yes to it (↵ confirms)"),
     key(
         Act::No,
         &[Char('n')],
@@ -1060,13 +1061,18 @@ impl App {
                 };
             }
             Some(
-                Dialog::Merge { .. }
+                dialog @ (Dialog::Merge { .. }
                 | Dialog::Remove { .. }
                 | Dialog::FullSend { .. }
-                | Dialog::Bot { .. },
+                | Dialog::Bot { .. }),
             ) => {
+                // Home's `y` opens the merge, so a second one must not confirm it.
+                let confirms = match dialog {
+                    Dialog::Merge { .. } => KeyCode::Enter,
+                    _ => Char('y'),
+                };
                 return match key.code {
-                    Char('y') => self.act(Act::Confirm),
+                    code if code == confirms => self.act(Act::Confirm),
                     Char('a') => self.act(Act::Approve),
                     Char('n' | 'q') | KeyCode::Esc => self.act(Act::Cancel),
                     KeyCode::Up | Char('k') => self.wheel(false),
@@ -1532,13 +1538,12 @@ impl App {
         }
         self.act(Act::Answer);
         if let Some(Dialog::Answer { text, at, .. }) = &mut self.dialog {
-            let chooses = row["options"].as_array().is_some_and(|o| !o.is_empty());
-            let said = match str(&row, "recommendation") {
-                _ if act == Act::No => "no".into(),
-                // A bare yes would choose none of them.
-                "" if chooses && row["act"].is_null() => String::new(),
-                advice if chooses && row["act"].is_null() => format!("yes, as advised: {advice}"),
-                _ => String::from("yes"),
+            let mut options = row["options"].as_array().into_iter().flatten();
+            let takes_yes = options.any(|o| o.as_str().is_some_and(says_yes));
+            let said = match act {
+                Act::No => "no",
+                _ if takes_yes || !row["act"].is_null() => "yes",
+                _ => str(&row, "recommendation"),
             };
             (*text, *at) = (said.chars().collect(), said.chars().count());
         }
