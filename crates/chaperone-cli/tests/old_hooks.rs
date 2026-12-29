@@ -20,6 +20,8 @@ impl Machine {
             bin.join("chaperone"),
             format!("exec {chaperone:?} --db {db:?} \"$@\"\n"),
         );
+        let ps = format!("[ \"$*\" = '-o tty= -p 7' ] && cat {:?}\n", m.path("tty"));
+        common::program(bin.join("ps"), ps);
         common::program(bin.join("claude"), "exit 0\n");
         common::program(bin.join("gh"), "exit 0\n");
         let herdr = format!("exec cat {:?}\n", m.path("herdr.json"));
@@ -83,22 +85,24 @@ impl Machine {
 
     /// Runs `event` of the `hooks` a session read, with the names that session has.
     fn hook(&self, hooks: &Value, plugin: &PathBuf, event: &str, session: &[(&str, &str)]) {
-        self.hook_of(std::process::id(), hooks, plugin, event, session);
+        self.hook_on("pts/1", hooks, plugin, event, session);
     }
 
-    fn hook_of(
+    /// `tty` is what `ps` says of the session's Claude Code.
+    fn hook_on(
         &self,
-        pid: u32,
+        tty: &str,
         hooks: &Value,
         plugin: &PathBuf,
         event: &str,
         session: &[(&str, &str)],
     ) {
+        std::fs::write(self.path("tty"), tty).unwrap();
         let command = hooks["hooks"][event][0]["hooks"][0]["command"].as_str();
         let mut cmd = self.command("sh");
         cmd.args(["-c", command.unwrap()]);
         cmd.env("CLAUDE_PLUGIN_ROOT", plugin);
-        cmd.env("CLAUDE_PID", pid.to_string());
+        cmd.env("CLAUDE_PID", "7");
         cmd.envs(session.iter().copied()).stdin(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
         serde_json::to_writer(child.stdin.take().unwrap(), &json!({})).unwrap();
@@ -163,16 +167,17 @@ fn an_open_session_is_named_until_it_runs_on_the_installed_hooks() {
     m.hook(&new, &plugin, "SessionStart", &ONE);
     assert_eq!(m.named(), [two]);
     assert!(m.doctor()[0].starts_with("work 2 (lane-2): "));
+    m.hook_on("?", &before, &plugin, "PreToolUse", &ONE);
+    assert_eq!(
+        m.named(),
+        [two],
+        "a `claude -p` it started is no word of its own"
+    );
     m.hook(&before, &plugin, "PreToolUse", &ONE);
-    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
-    m.hook_of(child.id(), &new, &plugin, "PreToolUse", &ONE);
-    assert_eq!(m.named(), [one, two], "a `claude -p` it started is newer");
-    m.hook(&new, &plugin, "SessionStart", &ONE);
-    m.hook_of(child.id(), &before, &plugin, "PreToolUse", &ONE);
-    assert_eq!(m.named(), [one, two]);
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert_eq!(m.named(), [two], "the older one has ended");
+    for none in ["?", "??", ""] {
+        m.hook_on(none, &new, &plugin, "PreToolUse", &ONE);
+        assert_eq!(m.named(), [one, two], "nor does one hide it: {none:?}");
+    }
     m.hook(&other, &plugin, "SessionStart", &ONE);
     assert_eq!(
         m.named(),

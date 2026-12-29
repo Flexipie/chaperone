@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Ledger};
@@ -14,14 +15,18 @@ use crate::orchestrate::agent_name;
 use crate::output::CliError;
 use crate::plugin::installed_hooks;
 
-/// One file per process: a `claude -p` that a lane starts has the lane's names, and may outlive
-/// its turn.
-fn records(db: &Path, agent: &str) -> PathBuf {
+const PS_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn record(db: &Path, agent: &str) -> PathBuf {
     beside(db, &format!(".hooks-{agent}"))
 }
 
-fn runs(pid: &OsStr) -> bool {
-    child::signal("-0", pid.to_string_lossy().into()).is_ok_and(|s| s.success())
+/// A `claude -p` that a lane starts has the lane's names, and no terminal.
+fn has_terminal() -> bool {
+    let pid = std::env::var("CLAUDE_PID").unwrap_or_default();
+    let args = ["-o", "tty=", "-p", &pid];
+    let tty = child::cli("ps", OsStr::new("ps"), &args, PS_TIMEOUT, "");
+    tty.is_ok_and(|tty| !matches!(tty.trim().chars().next(), None | Some('?')))
 }
 
 /// Keeps what this session's hooks.json passed.
@@ -30,29 +35,14 @@ pub fn keep(db: &Path) {
         Ok(repo) => Some(agent_name(&repo)),
         Err(_) => ActorArgs::default().resolve().agent,
     };
-    let (Some(agent), Some(pid)) = (agent, std::env::var_os("CLAUDE_PID")) else {
+    let Some(record) = agent.map(|a| record(db, &a)) else {
         return;
     };
     let sha = std::env::var("CHAPERONE_HOOKS").unwrap_or_default();
-    let dir = records(db, &agent);
-    if std::fs::read_to_string(dir.join(&pid)).is_ok_and(|kept| kept == sha) {
-        return;
+    let kept = std::fs::read_to_string(&record);
+    if !kept.is_ok_and(|kept| kept == sha) && has_terminal() {
+        let _ = std::fs::write(record, sha);
     }
-    let _ = std::fs::create_dir_all(&dir);
-    for file in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        if !runs(&file.file_name()) {
-            let _ = std::fs::remove_file(file.path());
-        }
-    }
-    let _ = std::fs::write(dir.join(pid), sha);
-}
-
-/// Whether each running session of `agent` that called a hook has the `installed` ones, and one did.
-fn is_new(db: &Path, agent: &str, installed: &str) -> bool {
-    let files = std::fs::read_dir(records(db, agent)).into_iter().flatten();
-    let mut running = files.flatten().filter(|f| runs(&f.file_name())).peekable();
-    running.peek().is_some()
-        && running.all(|f| std::fs::read_to_string(f.path()).is_ok_and(|sha| sha == installed))
 }
 
 /// `inbox` rows of herdr's open `agents`, for the orchestrators and the sessions that ever claimed a lane.
@@ -68,7 +58,8 @@ pub fn rows(ledger: &Ledger, db: &Path, agents: &[Value]) -> Result<Vec<Value>, 
         };
         // Codex and Cursor read no hooks of ours.
         let other = agent["agent"].as_str().is_some_and(|cli| cli != "claude");
-        if other || is_new(db, name, &installed) {
+        let kept = std::fs::read_to_string(record(db, name));
+        if other || kept.is_ok_and(|sha| sha == installed) {
             continue;
         }
         let looks_after = orchestrators.iter().find(|o| agent_name(&o.repo) == name);
