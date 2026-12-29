@@ -1245,11 +1245,11 @@ fn a_bots_run_whose_tokens_cannot_be_counted_is_stopped_at_the_end_of_its_turn()
         input
     };
     let none = |lane: &Lane| json!({"transcript_path": lane.dir.path().join("projects/p/s.jsonl")});
-    let no_numbers = |lane: &Lane| {
+    let no_usage = |lane: &Lane| {
         let input = past(lane);
         let transcript = input["transcript_path"].as_str().unwrap();
         let text = std::fs::read_to_string(transcript).unwrap();
-        std::fs::write(transcript, text.replace("_tokens", "_of_a_newer_cli")).unwrap();
+        std::fs::write(transcript, text.replace(r#""usage":"#, r#""none":"#)).unwrap();
         input
     };
     let cases = [
@@ -1258,7 +1258,7 @@ fn a_bots_run_whose_tokens_cannot_be_counted_is_stopped_at_the_end_of_its_turn()
             "usage needs an absolute folder",
         ),
         (&none, "no transcript of its worktree has any"),
-        (&no_numbers, "no transcript of its worktree has any"),
+        (&no_usage, "no transcript of its worktree has any"),
     ];
     for (input, why) in cases {
         let lane = run_of_a_bot();
@@ -1297,6 +1297,27 @@ fn a_bots_run_whose_tokens_cannot_be_counted_is_stopped_at_the_end_of_its_turn()
         let run = lane.cli(&["bots", "list"])["items"][0]["runs"][0].take();
         assert!(run["result"].as_str().unwrap().contains(why), "{run}");
     }
+}
+
+#[test]
+fn one_message_with_counts_keeps_a_bots_run_going() {
+    let lane = run_of_a_bot();
+    lane.sql(
+        "UPDATE events SET payload_json = json_set(payload_json, '$.token_limit', 20)
+         WHERE kind = 'queue.added'",
+    );
+    let input = past(&lane);
+    let transcript = input["transcript_path"].as_str().unwrap();
+    let text = std::fs::read_to_string(transcript).unwrap();
+    let without = text.replace(r#""usage":"#, r#""none":"#);
+    let without = without.replace(r#""id":"m""#, r#""id":"n""#);
+    std::fs::write(transcript, text + &without).unwrap();
+    assert_eq!(lane.hook(Some("2"), "stop", input), "");
+    assert_eq!(lane.cli(&["work", "get", "2"])["status"], "claimed");
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let both = "SELECT count(*) FROM events WHERE lane_id = 2 AND kind = 'usage.reported'";
+    let both: i64 = db.query_row(both, [], |r| r.get(0)).unwrap();
+    assert_eq!(both, 2, "the one without is recorded too");
 }
 
 /// Holds the ledger's write lock past the hook's wait.
