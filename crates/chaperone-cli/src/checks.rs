@@ -23,7 +23,7 @@ use chaperone_core::checks::{
     sha_ok,
 };
 use chaperone_core::child;
-use chaperone_core::comments::only_comments;
+use chaperone_core::comments::{code_lines, only_comments};
 use chaperone_core::extra::{self, Reviewer};
 use chaperone_core::full_send::{Under, UnreadFix, Waived};
 use chaperone_core::git::{self, ChangedFile};
@@ -1120,46 +1120,24 @@ fn settles_under(
     })
 }
 
-/// Whether the lane is on the commit `fix` names, and since the last review its own commits, merges
-/// apart, changed code of the file each finding names, and what the lane changes of that file against
-/// its base is not what the review read: read from git, never the lane's word.
+/// Whether the lane is on the commit `fix` names, and its code of the file each finding names is
+/// neither what the review read nor what merging the base alone makes of that: read from git, never
+/// the lane's word. What git cannot tell is no fix.
 fn has_fix(ledger: &Ledger, work: i64, fix: &UnreadFix) -> Result<bool, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
     let (wt, branch) = (item.worktree_path.as_deref(), item.branch.as_deref());
-    let Some(on) = observed_head(wt, branch)? else {
+    if observed_head(wt, branch)?.as_deref() != Some(&*fix.head) {
+        return Ok(false);
+    }
+    let wt = Path::new(wt.unwrap_or_default());
+    let Some(merged) = only_merged(wt, &fix.read, &fix.head) else {
         return Ok(false);
     };
-    let wt = Path::new(wt.unwrap_or_default());
-    let (read, head) = (&*fix.read, &*fix.head);
-    if on != head || fix.base.is_empty() || !ancestor(wt, read, head) {
+    let since = |from: &str| code_changed(wt, from, &fix.head, &fix.paths);
+    let (Some(read), Some(own)) = (since(&fix.read), since(&merged)) else {
         return Ok(false);
-    }
-    let deadline = Instant::now() + RUN_TIMEOUT;
-    let range = format!("{read}..{head}");
-    let args = ["rev-list", "--first-parent", "--no-merges", &range];
-    let (commits, _) = harness_git(wt, &args, deadline)?;
-    let mut own = BTreeSet::new();
-    for commit in commits.lines() {
-        let before = format!("{commit}^");
-        let args = ["diff", "--name-only", "--no-renames", "-z", &before, commit];
-        let (names, _) = harness_git(wt, &args, deadline)?;
-        for name in names.split('\0').filter(|name| !name.is_empty()) {
-            let (removed, added) = code_moved(wt, &before, commit, name)?;
-            if removed != added {
-                own.insert(name.to_string());
-            }
-        }
-    }
-    let from = (
-        merge_base(wt, &fix.base, read)?,
-        merge_base(wt, &fix.base, head)?,
-    );
-    let mut fixed = BTreeSet::new();
-    for name in own {
-        if code_moved(wt, &from.0, read, &name)? != code_moved(wt, &from.1, head, &name)? {
-            fixed.insert(name);
-        }
-    }
+    };
+    let fixed: BTreeSet<_> = read.intersection(&own).collect();
     let answers = |path: &Option<String>| match path {
         Some(path) => fixed.contains(path),
         None => !fixed.is_empty(),
@@ -1167,61 +1145,66 @@ fn has_fix(ledger: &Ledger, work: i64, fix: &UnreadFix) -> Result<bool, CliError
     Ok(fix.paths.iter().all(answers))
 }
 
-/// The lines `path` lost and got from commit `from` to `to`, without comments and blank lines.
-fn code_moved(
-    dir: &Path,
+/// What `read` is with only the merges up to `head` in it: `read` itself with none. None when one
+/// conflicts, or `read` is not on the lane's own line of commits.
+fn only_merged(wt: &Path, read: &str, head: &str) -> Option<String> {
+    let git = |args: &[&str]| harness_git(wt, args, Instant::now() + RUN_TIMEOUT).ok();
+    let range = format!("{read}..{head}");
+    let (commits, cut) = git(&["rev-list", "--first-parent", "--parents", &range])?;
+    let commits: Vec<Vec<&str>> = commits.lines().map(|l| l.split(' ').collect()).collect();
+    if cut || commits.last()?.get(1) != Some(&read) {
+        return None;
+    }
+    let mut merges = commits.iter().flat_map(|c| c.iter().skip(2));
+    let Some(last) = merges.next() else {
+        return Some(read.to_string());
+    };
+    if !merges.all(|earlier| ancestor(wt, earlier, last)) {
+        return None;
+    }
+    let (tree, _) = git(&["merge-tree", "--write-tree", read, last])?;
+    Some(tree.trim().to_string())
+}
+
+/// The files whose code differs between `from` and `to`: of `paths` only, unless one names none. A
+/// file too large to read is left out.
+fn code_changed(
+    wt: &Path,
     from: &str,
     to: &str,
-    path: &str,
-) -> Result<(Vec<String>, Vec<String>), CliError> {
-    let file = format!(":(top,literal){path}");
+    paths: &[Option<String>],
+) -> Option<BTreeSet<String>> {
     let args = [
         "diff",
-        NO_CONTEXT,
-        "--inter-hunk-context=0",
+        "--name-status",
         "--no-renames",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
+        "-z",
         from,
         to,
         "--",
-        &file,
     ];
-    let (diff, cut) = harness_git(dir, &args, Instant::now() + RUN_TIMEOUT)?;
+    let mut args: Vec<_> = args.map(String::from).into();
+    if let Some(paths) = paths.iter().cloned().collect::<Option<Vec<_>>>() {
+        args.extend(paths.iter().map(|path| format!(":(top,literal){path}")));
+    }
+    let args: Vec<_> = args.iter().map(|arg| &**arg).collect();
+    let (listed, cut) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT).ok()?;
     if cut {
-        return Err(refuse(format!("the diff of {path} is too long to read")));
+        return None;
     }
-    let (mut removed, mut added) = (Vec::new(), Vec::new());
-    for line in diff.lines().skip_while(|line| !line.starts_with("@@")) {
-        let to = match line.as_bytes().first() {
-            Some(b'-') => &mut removed,
-            Some(b'+') => &mut added,
-            _ => continue,
+    let listed: Vec<_> = listed.split_terminator('\0').collect();
+    let differs = |status: &str, path: &str| {
+        let text = |none: &str, sha: &str| match status == none {
+            true => Some(String::new()),
+            false => text_at(wt, sha, path),
         };
-        let code = without_comment(path, &line[1..]);
-        to.extend((!code.is_empty()).then(|| code.to_string()));
-    }
-    Ok((removed, added))
-}
-
-/// `line` up to what may start a comment, in a string too: that only leaves the owner more.
-fn without_comment<'a>(path: &str, line: &'a str) -> &'a str {
-    let line = line.trim();
-    let name = path.rsplit('/').next().unwrap_or_default();
-    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
-    let marks: &[&str] = match ext {
-        "md" | "mdx" | "txt" | "html" => &["<!--"],
-        "" | "py" | "toml" | "sh" | "bash" | "zsh" | "yml" | "yaml" | "rb" | "tf" | "nix" => &["#"],
-        "sql" | "lua" => &["--", "/*"],
-        _ => &["//", "{/*", "/*", "<!--"],
+        let (before, after) = (text("A", from), text("D", to));
+        before
+            .zip(after)
+            .is_some_and(|(before, after)| code_lines(path, &before) != code_lines(path, &after))
     };
-    let within = marks.contains(&"/*") && (line == "*" || line.starts_with("* "));
-    let at = marks.iter().filter_map(|mark| line.find(mark)).min();
-    match within {
-        true => "",
-        false => line[..at.unwrap_or(line.len())].trim_end(),
-    }
+    let changed = listed.chunks_exact(2).filter(|f| differs(f[0], f[1]));
+    Some(changed.map(|f| f[1].to_string()).collect())
 }
 
 fn risks_left(

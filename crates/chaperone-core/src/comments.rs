@@ -110,6 +110,83 @@ pub fn only_comments(path: &str, before: &str, after: &str) -> bool {
     code(before).is_some_and(|b| Some(b) == code(after))
 }
 
+/// The lines of `text` without comments, docstrings and blank lines, for any language. What it cannot
+/// tell from a comment it leaves out too, so equal lines may still hide a change, as in a string of
+/// several lines that has a comment's mark in it.
+pub fn code_lines(path: &str, text: &str) -> Vec<String> {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let hash = [
+        "", "py", "pyi", "toml", "sh", "bash", "zsh", "yml", "yaml", "rb", "tf", "nix",
+    ];
+    let (line_mark, blocks): (&str, &[(&str, &str)]) = match ext {
+        "md" | "mdx" | "txt" | "html" => ("", &[("<!--", "-->")]),
+        "py" | "pyi" => ("#", &[("\"\"\"", "\"\"\""), ("\'\'\'", "\'\'\'")]),
+        _ if hash.contains(&ext) => ("#", &[]),
+        "sql" | "lua" => ("--", &[("--[[", "]]"), ("/*", "*/")]),
+        "css" => ("", &[("/*", "*/")]),
+        _ => ("//", &[("/*", "*/"), ("<!--", "-->")]),
+    };
+    // `$#` and `a#b` are code there.
+    let spaced = ["", "sh", "bash", "zsh", "yml", "yaml"].contains(&ext);
+    let quotes: &[char] = match ext {
+        "md" | "mdx" | "txt" | "html" => &[],
+        // A lifetime is no string.
+        "rs" => &['"'],
+        _ => &['"', '\'', '`'],
+    };
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some((open, close)) = blocks.iter().find(|(open, _)| rest.starts_with(open)) {
+            let inner = &rest[open.len()..];
+            rest = inner
+                .find(close)
+                .map_or("", |at| &inner[at + close.len()..]);
+            if out.is_empty() || out.ends_with([' ', '\t', '\n']) {
+                rest = rest.trim_start_matches([' ', '\t']);
+            }
+            continue;
+        }
+        let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+        if !line_mark.is_empty()
+            && line.starts_with(line_mark)
+            && (!spaced || out.is_empty() || out.ends_with(char::is_whitespace))
+        {
+            rest = &rest[line.len()..];
+            continue;
+        }
+        let mut len = c.len_utf8();
+        if quotes.contains(&c) {
+            let mut escaped = false;
+            let end = line[len..].find(|x| {
+                let ends = x == c && !escaped;
+                escaped = x == '\\' && !escaped;
+                ends
+            });
+            len += end.map_or(0, |end| end + len);
+        }
+        out.push_str(&rest[..len]);
+        rest = &rest[len..];
+    }
+    if ["tsx", "jsx"].contains(&ext) {
+        out = out.replace("{}", "");
+    }
+    // Where a line starts means something in these.
+    let indented = line_mark != "//" && ext != "css";
+    out.lines()
+        .map(|line| {
+            if indented {
+                line.trim_end()
+            } else {
+                line.trim()
+            }
+        })
+        .filter(|line| !line.trim().is_empty())
+        .map(String::from)
+        .collect()
+}
+
 /// The brackets `text` leaves open, those in strings and comments aside.
 pub fn open_brackets(path: &str, text: &str) -> Option<i64> {
     code(path, text).map(|(_, open)| open)
@@ -289,6 +366,59 @@ fn opens(rest: &str, rust: bool, before: Option<char>) -> (Option<String>, Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_lines_leave_out_comments_of_any_language() {
+        let same = [
+            (
+                "a.rs",
+                "/*\n old words\n*/\na();\n",
+                "/*\n new\n words\n*/\na();\n",
+            ),
+            ("a.rs", "/// Doc.\n//! x\na(); // y\n", "  a();\n"),
+            ("a.ts", "f(a, /* x */ b);\n", "f(a, b);\n"),
+            ("a.tsx", "<p>\n{/* x\n y */}\n</p>\n", "<p>\n</p>\n"),
+            (
+                "a.py",
+                "def f():\n    \"\"\"Old.\n    x\"\"\"\n    a()\n",
+                "def f():\n    a()  # b\n",
+            ),
+            ("a.sh", "a # x\n", "a # y\n"),
+            ("a.sql", "-- x\nSELECT 1;\n", "SELECT 1;\n"),
+            ("a.go", "/* never closed", "/* never"),
+        ];
+        for (path, before, after) in same {
+            assert_eq!(
+                code_lines(path, before),
+                code_lines(path, after),
+                "{before}"
+            );
+        }
+        let code = [
+            ("a.rs", "work();\nauth()?;\n", "auth()?;\nwork();\n"),
+            (
+                "a.py",
+                "for x in y:\n    a()\n    return 1\n",
+                "for x in y:\n    a()\nreturn 1\n",
+            ),
+            ("a.ts", "g('https://x');\n", "g('https://y');\n"),
+            ("a.ts", "g('src/**');\na();\n", "g('src/**');\nb();\n"),
+            (
+                "a.rs",
+                "fn f<'a>(x: &'a str) {}\n",
+                "fn f<'a>(y: &'a str) {}\n",
+            ),
+            ("a.sh", "a $# 1\n", "a $# 2\n"),
+            ("a.md", "Old.\n", "New.\n"),
+        ];
+        for (path, before, after) in code {
+            assert_ne!(
+                code_lines(path, before),
+                code_lines(path, after),
+                "{before}"
+            );
+        }
+    }
 
     #[test]
     fn only_a_comment_is_no_code() {

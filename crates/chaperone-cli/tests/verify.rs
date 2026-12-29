@@ -7909,7 +7909,7 @@ fn a_finding_with_no_fix_committed_stays_the_owners() {
     lane.next(&[("other.rs", b"o\n")]);
     assert_eq!(lane.decides(), "owner", "another file");
     lane.refused(&f);
-    lane.next(&[("lib.rs", b"a\nb\n4\n/// done\n// done\n")]);
+    lane.next(&[("lib.rs", b"a\nb\n4\n/// done\n/*\ndone\n*/\n")]);
     assert_eq!(lane.decides(), "owner", "only comments");
     lane.refused(&f);
     lane.next(FIX);
@@ -7921,8 +7921,9 @@ fn a_finding_with_no_fix_committed_stays_the_owners() {
     std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
     assert_eq!(lane.decides(), "owner", "a merge of the base");
     lane.refused(&f);
-    lane.next(FIX);
-    assert_eq!(lane.decides(), "orchestrator");
+    let big = "x\n".repeat(3 << 20);
+    lane.next(&[FIX[0], ("big.lock", big.as_bytes())]);
+    assert_eq!(lane.decides(), "orchestrator", "beside a large file");
     git(&lane.wt, &["reset", "-q", "--hard", "HEAD^"], &[]);
     lane.refused(&f);
     git(&lane.wt, &["reset", "-q", "--hard", "ORIG_HEAD"], &[]);
@@ -7949,7 +7950,21 @@ fn a_finding_with_no_fix_committed_stays_the_owners() {
         "the base changed the file, the fix is out"
     );
     lane.refused(&f);
+    git(
+        &lane.wt,
+        &["update-ref", "refs/remotes/origin/main", "HEAD~3"],
+        &[],
+    );
+    lane.refused(&f);
     git(&lane.wt, &["reset", "-q", "--hard", &still], &[]);
+    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    assert_eq!(
+        lane.decides(),
+        "orchestrator",
+        "the fix beside the base's change"
+    );
     std::fs::rename(&lane.wt, lane.dir.path().join("gone")).unwrap();
     lane.refused(&f);
 }

@@ -44,9 +44,6 @@ pub struct UnreadFix {
     pub head: String,
     /// The last commit such a review read.
     pub read: String,
-    /// What `head` was measured against.
-    #[serde(skip)]
-    pub base: String,
     /// The file each finding names.
     #[serde(skip)]
     pub paths: Vec<Option<String>>,
@@ -247,20 +244,17 @@ fn unread(
     // One of only the lenses a repo requires read the commit for what it raised itself.
     let raised = found.iter().map(|f| f.check_event_id).max();
     let newest = |check: &str| {
-        let sql =
-            "SELECT payload_json->>'$.head_sha', coalesce(payload_json->>'$.base', '') FROM events
+        let sql = "SELECT payload_json->>'$.head_sha' FROM events
             WHERE lane_id = ?1 AND kind = 'check.finished' AND payload_json->>'$.check' = ?2
               AND payload_json->>'$.producer.kind' = 'harness'
               AND (?2 = 'diff' OR payload_json->>'$.complete' = 1)
               AND payload_json->>'$.carried_by' IS NOT 'after_review'
               AND (payload_json->>'$.verdict_from' IS NULL OR id = ?3)
             ORDER BY id DESC LIMIT 1";
-        conn.query_row(sql, params![work, check, raised], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .optional()
+        conn.query_row(sql, params![work, check, raised], |r| r.get::<_, String>(0))
+            .optional()
     };
-    let (Some((head, base)), Some((read, _))) = (newest("diff")?, newest(&check)?) else {
+    let (Some(head), Some(read)) = (newest("diff")?, newest(&check)?) else {
         return Ok(None);
     };
     let facts = project(conn, work, Some(&head))?;
@@ -285,7 +279,6 @@ fn unread(
         check,
         head,
         read,
-        base,
         paths: found.into_iter().map(|f| f.path).collect(),
     }))
 }
