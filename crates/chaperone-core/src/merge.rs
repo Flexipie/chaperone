@@ -301,8 +301,8 @@ fn ci_refusal(
     let of_old = |c: &Value| {
         let url = c["detailsUrl"].as_str().unwrap_or_default();
         let ids = url.split_once("/actions/runs/").map(|(_, ids)| ids);
-        let id = ids.and_then(|ids| ids.split('/').next());
-        id.is_some_and(|id| old.iter().any(|run| run["id"].to_string() == id))
+        let id = ids.and_then(|ids| ids.split('/').next()?.parse::<u64>().ok());
+        id.is_some_and(|id| old.iter().any(|run| run["id"] == id))
     };
     let checks: Vec<_> = checks.iter().filter(|c| !of_old(c)).cloned().collect();
     // A run has a name, a status and a conclusion, as a check run does; a
