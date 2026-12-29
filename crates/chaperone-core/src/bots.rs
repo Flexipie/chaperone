@@ -116,6 +116,14 @@ pub struct BotRun {
     pub uncounted: Option<String>,
 }
 
+/// What an open run with a limit has used of it.
+pub struct BotUse {
+    pub tokens: i64,
+    pub limit: i64,
+    /// Its session's own are in it, not only those of Chaperone's reviews.
+    pub own: bool,
+}
+
 /// A run as it was queued, still there or not.
 struct Asked {
     key: String,
@@ -170,15 +178,21 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [work], |r| r.get(0))?)
     }
 
-    /// What the open lane `item`, a run of a bot, used (None: nothing is recorded) and its limit, when
-    /// it has one.
-    pub fn bot_used(&self, item: &WorkItem) -> Result<Option<(Option<i64>, i64)>, LedgerError> {
+    /// None: the open lane `item`, a run of a bot, has no limit.
+    pub fn bot_used(&self, item: &WorkItem) -> Result<Option<BotUse>, LedgerError> {
         let key = item.source_id.as_deref();
         let asked = self.bot_asks()?.into_iter().rfind(|a| Some(&*a.key) == key);
+        let Some(limit) = asked.and_then(|a| a.token_limit) else {
+            return Ok(None);
+        };
         let used = self.usage_open()?.remove(&item.id);
-        let used = used.and_then(|u| u.tokens[0]);
-        let limit = asked.and_then(|a| a.token_limit);
-        Ok(limit.map(|limit| (used, limit)))
+        let own = "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1
+             AND kind = 'usage.reported' AND payload_json->>'source' != 'harness')";
+        Ok(Some(BotUse {
+            tokens: used.and_then(|u| u.tokens[0]).unwrap_or(0),
+            limit,
+            own: self.conn().query_row(own, [item.id], |r| r.get(0))?,
+        }))
     }
 
     /// Every run of a bot, newest first.

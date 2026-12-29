@@ -1255,6 +1255,12 @@ fn a_bots_run_whose_tokens_cannot_be_counted_is_stopped_at_the_end_of_its_turn()
     for (input, why) in cases {
         let lane = run_of_a_bot();
         let input = input(&lane);
+        // A review's own tokens are no count of its session's.
+        lane.sql(
+            r#"INSERT INTO events (at, lane_id, kind, idempotency_key, payload_json)
+               SELECT max(at), 2, 'usage.reported', 'usage:2:review',
+               '{"source": "harness", "uncached_input": 1, "output": 1}' FROM events"#,
+        );
         let hook = |event: &str| lane.hook(Some("2"), event, input.clone());
         let status = |to: &str| lane.sql(&format!("UPDATE lanes SET status = '{to}' WHERE id = 2"));
         assert_eq!(hook("tool-batch"), "", "the next batch counts again");
@@ -1284,6 +1290,51 @@ fn a_bots_run_whose_tokens_cannot_be_counted_is_stopped_at_the_end_of_its_turn()
         let run = lane.cli(&["bots", "list"])["items"][0]["runs"][0].take();
         assert!(run["result"].as_str().unwrap().contains(why), "{run}");
     }
+}
+
+/// Holds the ledger's write lock past the hook's wait.
+#[test]
+fn a_slow_count_stops_only_a_bots_run_that_was_never_counted() {
+    let slow = |lane: &Lane, input: Value| {
+        let db = rusqlite::Connection::open(&lane.db).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let let_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(7));
+            db.execute_batch("COMMIT").unwrap();
+        });
+        let out = lane.hook(Some("2"), "stop", input);
+        let_go.join().unwrap();
+        (out, lane.cli(&["work", "get", "2"])["status"].take())
+    };
+    let counted = || {
+        let lane = run_of_a_bot();
+        lane.sql(
+            "UPDATE events SET payload_json = json_set(payload_json, '$.token_limit', 20)
+             WHERE kind = 'queue.added'",
+        );
+        let input = past(&lane);
+        assert_eq!(lane.hook(Some("2"), "stop", input.clone()), "");
+        let transcript = input["transcript_path"].as_str().unwrap();
+        let text = std::fs::read_to_string(transcript).unwrap();
+        let more = text.replace(r#""id":"m""#, r#""id":"n""#);
+        std::fs::write(transcript, text + &more).unwrap();
+        let (out, status) = slow(&lane, input);
+        assert_eq!(
+            (&*out, status),
+            ("", json!("claimed")),
+            "the next turn counts again"
+        );
+    };
+    let never = || {
+        let lane = run_of_a_bot();
+        let (out, status) = slow(&lane, past(&lane));
+        assert!(out.contains("the count took too long"), "{out}");
+        assert_eq!(status, "cancelled");
+    };
+    std::thread::scope(|s| {
+        s.spawn(counted);
+        s.spawn(never);
+    });
 }
 
 fn past_its_limit(event: &str) {

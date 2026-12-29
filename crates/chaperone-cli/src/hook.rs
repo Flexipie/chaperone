@@ -204,10 +204,10 @@ fn read_only() -> bool {
 /// pass the hook's timeout), once the answer is out. A writable open, so
 /// never under `DAISY_CLI_READONLY=1`. A busy ledger is left after
 /// [`USAGE_DEADLINE`]: each event is its own transaction, so only whole
-/// ones are written, and the next turn adds the rest.
-fn report_usage(db: &Path, work: i64, project: PathBuf) -> Result<(), String> {
+/// ones are written, and the next turn adds the rest. Ok is why there can be none all the same.
+fn report_usage(db: &Path, work: i64, project: PathBuf) -> Result<&'static str, String> {
     if read_only() {
-        return Ok(());
+        return Ok("DAISY_CLI_READONLY is set");
     }
     let db = db.to_path_buf();
     let (done, wait) = std::sync::mpsc::channel();
@@ -218,13 +218,13 @@ fn report_usage(db: &Path, work: i64, project: PathBuf) -> Result<(), String> {
         };
         let report = |l: Ledger| l.usage_report(&ActorArgs::default().resolve(), work, &roots);
         let _ = done.send(match Ledger::open(&db).and_then(report) {
-            Ok(Ok(_)) => Ok(()),
+            Ok(Ok(_)) => Ok("no transcript of its worktree has any"),
             Ok(Err(refused)) => Err(refused.to_string()),
             Err(e) => Err(e.to_string()),
         });
     });
     let ended = wait.recv_timeout(USAGE_DEADLINE);
-    ended.unwrap_or_else(|_| Err(format!("no count within {} s", USAGE_DEADLINE.as_secs())))
+    ended.unwrap_or(Ok("the count took too long"))
 }
 
 /// The hook's answer; for `stop` on a lane it reads, `usage` is set to the
@@ -566,20 +566,21 @@ fn past_limit(
     ledger: &Ledger,
     actor: &Actor,
     item: &WorkItem,
-    counted: Option<Result<(), String>>,
+    counted: Option<Result<&str, String>>,
 ) -> Option<Value> {
-    let (used, limit) = ledger.bot_used(item).ok()??;
+    let used = ledger.bot_used(item).ok()??;
     let waits = ledger.ci_wait(item).ok()?;
     if item.status == "review" || waits.is_some_and(|w| w.untold.is_none()) {
         return None;
     }
     let uncounted = |why: &str| format!("{}{why}", bots::UNCOUNTED);
-    let why = match (used, counted) {
-        (Some(used), _) if used > limit => {
-            format!("past its token limit: it used {used} new tokens of {limit}")
-        }
-        (_, Some(Err(why))) => uncounted(&unbroken(&why)),
-        (None, Some(Ok(()))) => uncounted("no transcript of its worktree has any"),
+    let why = match counted {
+        _ if used.tokens > used.limit => format!(
+            "past its token limit: it used {} new tokens of {}",
+            used.tokens, used.limit
+        ),
+        Some(Err(why)) => uncounted(&unbroken(&why)),
+        Some(Ok(why)) if !used.own => uncounted(why),
         _ => return None,
     };
     let ledger = Ledger::open(db).ok()?;

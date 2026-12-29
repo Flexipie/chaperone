@@ -57,7 +57,8 @@ cancelled with the reason, what it left running ends, and its result is `stopped
 still ask its session what it did. A run you cancel yourself ends the same way, after its next tool calls. A
 PR the run had opened stays open and holds the next run until you merge or close it. A run that is ready is not stopped, as it only
 waits for its merge, nor one whose `verify` passed and that waits for its CI: when that fails and it works again, the limit counts again.
-A run with a limit whose tokens cannot be counted at the end of a turn is stopped the same way, and its result says why.
+A run with a limit whose tokens cannot be counted at the end of a turn is stopped the same way, and its result says why. A count that is only slow
+is made again at the next turn, unless none of its session's tokens were ever counted.
 The count is the Claude Code hook's, so a lane in another CLI is not stopped.
 
 ## A run
