@@ -452,20 +452,26 @@ impl Ledger {
     }
 
     /// Queues a run of `bot` in `repo`, as `queue_add` does an issue.
-    pub fn queue_bot(&self, actor: &Actor, bot: &Bot, repo: &str) -> Checked<Recorded> {
+    pub fn queue_bot(
+        &self,
+        actor: &Actor,
+        bot: &Bot,
+        repo: &str,
+        token_limit: Option<i64>,
+    ) -> Checked<Recorded> {
         if let Some(why) = self.bot_held(bot)? {
             return conflict(why);
         }
         let mut known = self.bot_repos()?.into_iter();
-        let known = known.find(|r| r.eq_ignore_ascii_case(repo));
-        let repo = known.as_deref().unwrap_or(repo);
+        let known = known.find(|(r, _)| r.eq_ignore_ascii_case(repo));
+        let repo = known.as_ref().map_or(repo, |(known, _)| known);
         let cause = Cause {
             why: format!("a run of the bot {}, which Chaperone ships", bot.id),
             ..Cause::default()
         };
         let fields = json!({
             "key": bots::run_key(repo, bot, &self.now()?), "after": [], "cause": cause,
-            "source_text": { "title": bot.title },
+            "source_text": { "title": bot.title }, "token_limit": token_limit,
         });
         self.queue_write(
             actor,

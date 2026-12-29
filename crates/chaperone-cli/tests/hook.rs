@@ -1151,3 +1151,65 @@ fn a_prompt_after_a_model_switch_is_not_stopped_for_the_old_model() {
         assert_eq!(!why.is_empty(), stops, "{lines}{why}");
     }
 }
+
+/// #842: tokens are known after a turn, so the limit is passed by one.
+#[test]
+fn a_bots_run_past_its_token_limit_is_stopped() {
+    let lane = Lane::new();
+    let project = lane.dir.path().join("projects/p");
+    std::fs::create_dir_all(&project).unwrap();
+    let wt = lane.dir.path().join("wt");
+    let cwd = wt.to_str().unwrap();
+    let run = lane.cli(&["bots", "run", "checks", "--repo", "o/r"]);
+    let key = run["key"].as_str().unwrap();
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let limit = "UPDATE events SET payload_json = json_set(payload_json, '$.token_limit', 10)
+        WHERE kind = 'queue.added'";
+    db.execute(limit, []).unwrap();
+    let create = ["work", "create", "--title", "t", "--source-id", key];
+    lane.cli(&create);
+    lane.cli(&["work", "claim", "2", "--worktree", cwd]);
+    lane.cli(&["work", "cancel", "1"]);
+    let turn = |n: u32| {
+        let usage = json!({"input_tokens": 5, "cache_read_input_tokens": 700, "output_tokens": 5});
+        let mut text = format!("{}\n", json!({"type": "user", "cwd": cwd}));
+        for id in 0..n {
+            let said = json!({"id": format!("m{id}"), "model": "claude-x", "usage": usage,
+                "stop_reason": "end_turn"});
+            text += &format!("{}\n", json!({"type": "assistant", "message": said}));
+        }
+        std::fs::write(project.join("s1.jsonl"), text).unwrap();
+        lane.hook(
+            Some("2"),
+            "stop",
+            json!({"transcript_path": project.join("s1.jsonl")}),
+        )
+    };
+    let status = || lane.cli(&["work", "get", "2"])["status"].take();
+    assert_eq!(
+        turn(1),
+        "",
+        "at its limit, and what the cache gave is not new"
+    );
+    db.execute("UPDATE lanes SET status = 'review' WHERE id = 2", [])
+        .unwrap();
+    assert_eq!(turn(2), "", "a ready run waits for its merge");
+    assert_eq!(status(), "review");
+    db.execute("UPDATE lanes SET status = 'active' WHERE id = 2", [])
+        .unwrap();
+    let out: Value = serde_json::from_str(&turn(2)).unwrap();
+    assert_eq!(out["continue"], false);
+    assert!(
+        out["stopReason"]
+            .to_string()
+            .contains("20 new tokens of 10"),
+        "{out}"
+    );
+    assert_eq!(status(), "cancelled");
+    let run = lane.cli(&["bots", "list"])["items"][0]["runs"][0].take();
+    assert_eq!(run["result"], "stopped past its token limit");
+    assert_eq!((&run["ok"], &run["tokens"]), (&json!(false), &json!(20)));
+    let prompt = |text: &str| lane.hook(Some("2"), "prompt", json!({"prompt": text}));
+    assert!(prompt("<task-notification>x").contains("is cancelled"));
+    assert_eq!(prompt("what did you find?"), "", "the owner may still ask");
+}

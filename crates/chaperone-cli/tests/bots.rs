@@ -352,3 +352,217 @@ fn what_is_no_pr_is_not_asked_of_github() {
     assert_eq!(rows[1]["runs"][0]["opened"], "T-1");
     assert!(fresh["github"].is_null(), "{fresh}");
 }
+
+const ON: &str = "every_days = 7\ntoken_limit = 1000\n";
+
+impl Setup {
+    /// `o/r` as a clone whose base branch has `profile`.
+    fn profile(&self, profile: &str) {
+        let (origin, clone) = (self.path("origin"), self.path("clone"));
+        if !origin.exists() {
+            std::fs::create_dir(&origin).unwrap();
+            common::git(&origin, &["init", "-q", "-b", "main"]);
+            self.commit(profile);
+            let to = clone.to_str().unwrap();
+            common::git(&origin, &["clone", "-q", ".", to]);
+            self.auto("laptop", "o/r", to);
+            return;
+        }
+        self.commit(profile);
+    }
+
+    fn commit(&self, profile: &str) {
+        let origin = self.path("origin");
+        std::fs::create_dir_all(origin.join(".chaperone")).unwrap();
+        std::fs::write(origin.join(".chaperone/profile.toml"), profile).unwrap();
+        common::git(&origin, &["add", "."]);
+        common::git(&origin, &["commit", "-q", "--allow-empty", "-m", "profile"]);
+    }
+
+    fn auto(&self, machine: &str, repo: &str, path: &str) {
+        let ledger = Ledger::open(&self.path(machine).join("ledger.db")).unwrap();
+        let set = ledger.level_set(&who("owner"), repo, Level::Auto, path, None, false);
+        set.unwrap().unwrap();
+    }
+
+    /// What the timer queued, and why it did not read a setting.
+    fn tick(&self) -> (usize, Value) {
+        let mut bots = self.ok(&["queue", "run"])["bots"].take();
+        let queued = bots["queued"].as_array().unwrap().len();
+        (queued, bots["unread"].take())
+    }
+
+    fn row(&self) -> Value {
+        let mut rows = self.list().0;
+        rows.retain(|r| r["machine"] != "server" && r["repo"] == "o/r");
+        rows.remove(0)
+    }
+
+    fn sql(&self, sql: &str) {
+        let conn = rusqlite::Connection::open(self.path("laptop/ledger.db")).unwrap();
+        conn.execute_batch(sql).unwrap();
+    }
+
+    fn days_pass(&self, days: u32) {
+        self.sql(&format!(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', at, '-{days} days')
+             WHERE kind = 'queue.added'"
+        ));
+    }
+
+    fn pr_is(&self, state: &str) {
+        let data = json!({ "data": { "p0": { "pullRequest": { "state": state } } } });
+        self.script("bin/gh", &format!("echo '{data}'"));
+    }
+}
+
+#[test]
+fn a_bot_is_off_until_the_base_branch_or_the_owner_switches_it_on() {
+    let s = Setup::new();
+    s.profile("");
+    assert_eq!(s.tick(), (0, json!({})));
+    assert_eq!(s.row()["next_run_at"], Value::Null);
+    let on = format!("[bots.checks]\n{ON}");
+    std::fs::create_dir_all(s.path("clone/.chaperone")).unwrap();
+    std::fs::write(s.path("clone/.chaperone/profile.toml"), &on).unwrap();
+    assert_eq!(s.tick().0, 0, "a checkout's own file is no base branch");
+    s.commit(&on);
+    assert_eq!(s.tick(), (1, json!({})), "the timer fetches the base");
+    let row = s.row();
+    assert_eq!(
+        (&row["every_days"], &row["token_limit"]),
+        (&json!(7), &json!(1000))
+    );
+    assert_eq!(row["runs"][0]["token_limit"], 1000);
+
+    let s = Setup::new();
+    s.profile("");
+    std::fs::write(s.path("laptop/bots.toml"), format!("['O/R'.checks]\n{ON}")).unwrap();
+    assert_eq!(s.tick().0, 1);
+}
+
+#[test]
+fn the_owners_file_wins_over_the_repos_and_the_pause_over_both() {
+    let s = Setup::new();
+    s.profile(&format!("[bots.checks]\n{ON}"));
+    let own = "['o/r'.checks]\nevery_days = 30\ntoken_limit = 5\n";
+    std::fs::write(s.path("laptop/bots.toml"), own).unwrap();
+    let row = s.row();
+    assert_eq!(
+        (&row["every_days"], &row["token_limit"]),
+        (&json!(30), &json!(5))
+    );
+    s.ok(&["bots", "pause", "checks"]);
+    assert_eq!(s.tick().0, 0);
+    s.ok(&["bots", "resume", "checks"]);
+    assert_eq!(s.tick().0, 1);
+}
+
+#[test]
+fn a_setting_that_cannot_be_read_is_said_and_starts_nothing() {
+    let s = Setup::new();
+    for (bad, says) in [
+        ("[bots.checks]\nevery_days = 7\n", "token_limit"),
+        (
+            "[bots.checks]\nevery_days = 0\ntoken_limit = 1\n",
+            "nonzero",
+        ),
+        (
+            "[bots.checks]\nevery_days = 7\ntoken_limit = 1\ncommand = 'x'\n",
+            "command",
+        ),
+        (
+            "[bots.mine]\nevery_days = 7\ntoken_limit = 1\n",
+            "ships no bot",
+        ),
+        ("bots = [", ".chaperone/profile.toml"),
+    ] {
+        s.profile(bad);
+        let (queued, unread) = s.tick();
+        let why = unread["o/r"].as_str().unwrap_or_default();
+        assert!(queued == 0 && why.contains(says), "{bad}: {unread}");
+        assert_eq!(s.row()["unread"], json!(why));
+    }
+    s.profile(&format!("[bots.checks]\n{ON}"));
+    std::fs::write(s.path("laptop/bots.toml"), "command = ['x']").unwrap();
+    let (queued, unread) = s.tick();
+    assert!(
+        queued == 0 && unread["o/r"].to_string().contains("bots.toml"),
+        "{unread}"
+    );
+    std::fs::remove_file(s.path("laptop/bots.toml")).unwrap();
+    std::fs::rename(s.path("origin"), s.path("gone")).unwrap();
+    let (queued, unread) = s.tick();
+    assert!(
+        queued == 0 && unread["o/r"].is_string(),
+        "not fetched: {unread}"
+    );
+}
+
+#[test]
+fn a_due_bot_runs_once_however_long_the_machine_slept() {
+    let s = Setup::new();
+    s.profile(&format!("[bots.checks]\n{ON}"));
+    assert_eq!(s.tick().0, 1);
+    let end = "UPDATE lanes SET status = 'done'";
+    s.sql(end);
+    s.days_pass(6);
+    assert_eq!(s.tick().0, 0);
+    s.days_pass(60);
+    assert_eq!(s.tick().0, 1);
+    s.sql(end);
+    assert_eq!(s.tick().0, 0, "not once per missed time");
+    s.days_pass(8);
+    let key = s.start();
+    s.ok(&["queue", "remove", &key]);
+    assert_eq!(s.tick().0, 0, "a removed run was the last one");
+}
+
+#[test]
+fn a_due_bot_waits_for_its_last_run_and_its_pr() {
+    let s = Setup::new();
+    s.profile(&format!("[bots.checks]\n{ON}"));
+    s.tick();
+    s.days_pass(8);
+    let waits = |says: &str| {
+        assert_eq!(s.tick().0, 0, "{says}");
+        let why = s.row()["waits"].to_string();
+        assert!(why.contains(says), "{says}: {why}");
+    };
+    waits("is not over: being built");
+    s.sql("UPDATE lanes SET status = 'done', pr_ref = 'o/r#7'");
+    waits("whether its PR o/r#7 is still open is not known");
+    s.pr_is("OPEN");
+    waits("its PR o/r#7 is still open");
+    std::fs::remove_file(s.path("laptop/ledger.db.github-read")).unwrap();
+    s.pr_is("CLOSED");
+    assert_eq!(s.tick().0, 1);
+}
+
+#[test]
+fn of_two_machines_one_runs_the_bot() {
+    let s = Setup::new();
+    s.profile(&format!("[bots.checks]\n{ON}"));
+    let file = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'host'\n[repos]\n";
+    let on = |machines: &str| {
+        let text = format!("{file}'o/r' = {machines}\n");
+        std::fs::write(s.path("laptop/machines.toml"), text).unwrap();
+    };
+    on("['laptop', 'server']");
+    s.auto("server", "o/r", s.path("clone").to_str().unwrap());
+    for _ in 0..2 {
+        assert_eq!(s.tick().0, 0);
+        assert_eq!(s.row()["waits"], "server runs it");
+    }
+    s.script("bin/ssh", "echo 'no route' >&2; exit 255");
+    std::fs::remove_dir_all(s.path("laptop/machines-last")).unwrap();
+    assert_eq!(s.tick().0, 0);
+    let why = s.row()["waits"].to_string();
+    assert!(why.contains("whether server runs it is not known"), "{why}");
+    on("['server']");
+    assert_eq!(s.tick().0, 0);
+    on("['laptop']");
+    assert_eq!(s.tick().0, 1, "server may not run it");
+    let ran = s.on("server", &["queue", "run"]);
+    assert_eq!(ran["data"]["bots"]["queued"].as_array().unwrap().len(), 1);
+}

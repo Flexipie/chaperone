@@ -339,7 +339,8 @@ pub fn base_branch(wt: &Path, base: &str, until: Instant) -> Result<String, CliE
     Ok(name.trim().trim_start_matches("origin/").into())
 }
 
-fn fetched(wt: &Path) -> Result<String, CliError> {
+/// The commit of the base branch in `wt`, fetched now.
+pub fn fetched(wt: &Path) -> Result<String, CliError> {
     let until = Instant::now() + GIT_TIMEOUT;
     let read = || -> Result<(&str, String), CliError> {
         git::base_commit(Path::new("git"), wt, until)

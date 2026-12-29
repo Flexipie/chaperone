@@ -29,6 +29,8 @@ lane, hands off lanes that wait for CI, reruns known flakes, and jobs that never
 ready lane whose suite failed on a Mac; records how CI ended on the commit of a merged PR, which `brief` shows as `red:` when a
 job failed), and over ssh offers the other machines to run the suites their ready lanes wait for
 (`suites` says which it started, and in `errors` which machine did not answer and why). Hidden.
+It fetches the base branch of each repo at `auto` and queues the bots that are due there: `bots` has their keys in `queued`, and in `unread`
+each repo whose setting was not read and why ([bots.md](../bots.md)).
 
 `issues`: read, no cursor, with `source_freshness`; calls gh or daisy-cli.
 

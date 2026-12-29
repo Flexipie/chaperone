@@ -19,6 +19,7 @@ use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::{CHAT_CONTEXT, Orchestrator};
 use chaperone_core::pipeline::sha_prefix_eq;
+use chaperone_core::procs::stop_in;
 use chaperone_core::review::source_text;
 use chaperone_core::usage::{Roots, last_model};
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
@@ -241,6 +242,13 @@ fn answer(
             (HookEvent::Stop, "done") if input["stop_hook_active"] != true => {
                 move_on(&ledger, work)
             }
+            // What the stop ended says so, and the session would go on with it.
+            (HookEvent::Prompt, "cancelled") if item.source == bots::SOURCE => {
+                let prompt = input["prompt"].as_str()?.trim_start();
+                let tool = TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t));
+                let reason = "this run of a bot is cancelled";
+                tool.then(|| json!({"decision": "block", "reason": reason}))
+            }
             _ => None,
         };
     }
@@ -324,6 +332,15 @@ fn answer(
         HookEvent::Stop => {
             let project = input["transcript_path"].as_str().map(Path::new);
             *usage = project.and_then(Path::parent).map(|p| (work, p.into()));
+            if item.source == bots::SOURCE {
+                // Before the answer, which can send the session on.
+                if let Some((work, project)) = usage.take() {
+                    report_usage(db, work, project);
+                }
+                if let Some(stop) = past_limit(db, &ledger, &actor, &item) {
+                    return Some(stop);
+                }
+            }
             let moved = || -> Option<String> {
                 if input["stop_hook_active"] == true {
                     return None;
@@ -496,6 +513,22 @@ fn answer(
             None
         }
     }
+}
+
+/// Ends a bot's run that is past its token limit (#842). A ready one only waits for its merge.
+fn past_limit(db: &Path, ledger: &Ledger, actor: &Actor, item: &WorkItem) -> Option<Value> {
+    let (used, limit) = ledger.bot_past(item).ok()??;
+    if item.status == "review" {
+        return None;
+    }
+    let why = format!("past its token limit: it used {used} new tokens of {limit}");
+    let ledger = Ledger::open(db).ok()?;
+    let cancelled = ledger.work_cancel(actor, item.id, Some(why.clone()), None, None, false);
+    cancelled.ok()?.ok()?;
+    let _ = stop_in(&ledger, item.id, item.worktree_path.as_deref());
+    let why =
+        format!("Chaperone stopped this run of a bot {why}. The bot runs again at its next time.");
+    Some(json!({"continue": false, "stopReason": why}))
 }
 
 /// Such an end needs no turn, unless the lane starts its outside review in it (#646).

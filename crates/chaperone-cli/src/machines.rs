@@ -222,6 +222,11 @@ impl Machines {
         Asked(self.remote.iter().map(read).collect())
     }
 
+    /// The owner's file `name` beside machines.toml and the ledger.
+    pub fn beside(&self, name: &str) -> PathBuf {
+        self.file.with_file_name(name)
+    }
+
     /// Changes with each reading kept.
     pub fn version(&self) -> Option<SystemTime> {
         let dir = std::fs::metadata(self.file.with_file_name("machines-last"));

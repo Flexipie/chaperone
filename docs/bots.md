@@ -8,7 +8,53 @@ a bot from the table below, never a command.
 | --- | --- |
 | `checks` | Turns one written rule of the repo into a type, a lint rule or a CI check, in one small PR ([the task](../pipelines/bots/checks.md)) |
 
-No bot runs by itself yet: `bots run` starts each run.
+## Switch one on
+
+A bot is off until a repo or you switch it on for that repo, with both keys. A repo does it in `.chaperone/profile.toml`:
+
+```toml
+[bots.checks]
+every_days = 7
+token_limit = 3000000
+```
+
+You do it for any repo in `bots.toml`, beside the ledger (`chaperone/` in the user data dir), which wins over the repo's profile:
+
+```toml
+["owner/repo".checks]
+every_days = 7
+token_limit = 3000000
+```
+
+- **The profile is read from the base branch,** which `queue run` fetches first, so a PR switches nothing on until it is merged. It holds for
+  its own repo alone, and `bots pause` wins over both files.
+- **A repo at level `auto`** is the only one where a bot starts, as with every lane.
+- **What cannot be read starts nothing:** a base that is not fetched, a file that does not parse, another key, a zero, or a name from no row of
+  the table above. `bots list` says why in `unread`, `queue run` in `bots.unread`.
+
+## When it runs
+
+The timer's `queue run` queues a run when `every_days` have passed since the last one was queued in that repo, by the timer or by
+`bots run`, and at once for a bot that never ran there. A machine that slept past several times queues one run, and the next is counted from
+that one. A run you removed from the queue still counts as the last. A due run waits, and `waits` says for what, while
+
+- an earlier run of the bot in that repo is not over, on any machine that can be read;
+- the PR of one is still open, or GitHub does not say whether it is;
+- another machine runs the bot in that repo, or may and was not read.
+
+**One machine runs it.** Only the machine whose `machines.toml` names the others knows of them, so it leaves the bot to another that has the repo
+at `auto` and the bot on, every time. Two machines that can neither read the other do not know of each other: have the repo at `auto` on one.
+
+## The token limit
+
+It counts the new tokens of the run's lane: fresh input, cache writes and output, with its subagents and Chaperone's own reviews, as `new_tokens`
+in `lanes`. The limit is stored with the run when it is queued, so an edit counts from the next one. `bots run` takes the same limit where the
+bot is on, and has none elsewhere.
+
+A lane's tokens are known after each turn, so one turn, and the reviews it started, can pass the limit. The run is then stopped: its lane is
+cancelled with the reason, what it left running ends, and its result is `stopped past its token limit`. The bot starts again at its next time. A
+PR the run had opened stays open and holds the next run until you merge or close it. A run that is ready is not stopped: it only waits for its merge.
+The count is the Claude Code hook's, so a lane in another CLI is not stopped.
 
 ## A run
 
@@ -34,14 +80,18 @@ A row for each bot in each repo where it can start (level `auto`) or ran. With n
 | --- | --- |
 | `id`, `title`, `repo`, `machine` | `age_secs` too when the row is that machine's last reading |
 | `paused` | By `bots pause <id>`, which holds the bot in every repo of the machine until `bots resume <id>`. A lane that works goes on |
+| `every_days`, `token_limit` | The setting. Null: it is off there |
+| `next_run_at` | When it runs next; in the past: it is due. Null: it is off there |
+| `waits` | Why it does not start then, though it is on |
+| `unread` | Why it is not known whether it is on |
 | `running` | The lane that works now: `since`, and `on`, its PR or its key. Null when there is none, or it is blocked or waits for its merge |
-| `runs` | The last 10, newest first: `at`, `key`, `ok` (false: it was cancelled or could not start), `result` in a few words, `said` (what its last handoff says), `opened` (its PR) and `became` |
+| `runs` | The last 10, newest first: `at`, `key`, `ok` (false: it was cancelled or could not start), `result` in a few words, `said` (what its last handoff says), `opened` (its PR), `became`, `status` (its lane's, or `queued`), and `tokens` of its `token_limit` (null: none recorded, no limit) |
 
 `became` is `merged`, `open` or `closed without a change`: the ledger says a merge, GitHub the rest. Null: no PR, or not known.
 `meta.source_freshness` has `machines` and `github`, each with what was not read and why.
 
 ## In the terminal UI
 
-The page Bots (key `6`) has the same rows, and the last line of Home says of how many the last run failed, when any did. `↵` opens a
+The page Bots (key `6`) has the same rows, with the next run and what the last one used of its limit, and the last line of Home says of how many the last run failed, when any did. `↵` opens a
 bot with its last runs, `R` queues a run in the row's repo, `p` pauses or resumes the bot; both ask first. The bots are read once a
 minute, and only while Home or Bots is shown. A machine that was not read is named with the reason.

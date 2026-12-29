@@ -589,7 +589,7 @@ fn a_question_on_a_bots_run_approves_no_plan_and_holds_nothing() {
     limit(&ledger, None, 9);
     level(&ledger, "o/p", Level::Auto, Some(9));
     let bot = named("checks").unwrap();
-    let queued = ledger.queue_bot(&agent("owner"), bot, "o/p");
+    let queued = ledger.queue_bot(&agent("owner"), bot, "o/p", None);
     queued.unwrap().unwrap();
     let key = first(&ledger).key;
     let work = create(&ledger, &key);
