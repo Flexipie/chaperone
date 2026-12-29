@@ -496,7 +496,7 @@ fn one_yes_runs_a_bot_once() {
     let why = err["message"].as_str().unwrap_or_default();
     assert!(!ok && why.contains("before there was this"), "{err}");
     let queued = "kind = 'queue.added' AND actor_agent = 'owner'
-        AND payload_json->>'$.key' LIKE 'o/r/bot/checks#%'";
+        AND payload_json->>'$.key' LIKE 'bot/checks-%/o/r#1'";
     assert_eq!(chat.count(queued), 1);
 }
 

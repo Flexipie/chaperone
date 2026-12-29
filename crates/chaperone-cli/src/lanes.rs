@@ -978,3 +978,24 @@ fn by_person(c: &Value) -> bool {
         && !BOTS.contains(&login.as_str())
         && !BOT_MARKERS.iter().any(|m| body.contains(m))
 }
+
+#[cfg(test)]
+mod tests {
+    use chaperone_core::bots::{BOTS, run_key};
+
+    use super::*;
+
+    #[test]
+    fn two_runs_of_a_bot_a_second_apart_have_two_names_in_a_repo_with_a_long_one() {
+        let repo = format!("owner/{}", "r".repeat(40));
+        for bot in BOTS {
+            let name = |at| lane_name(&run_key(&repo, bot, at));
+            let (one, two) = (
+                name("2026-12-29T11:27:39.354Z"),
+                name("2026-12-29T11:27:40.354Z"),
+            );
+            assert_eq!(one.len(), 40);
+            assert_ne!(one, two);
+        }
+    }
+}

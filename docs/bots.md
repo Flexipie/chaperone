@@ -16,7 +16,8 @@ No bot runs by itself yet: `bots run` starts each run.
 limits, the cap of ready PRs, `queue pause`), but for no plan of the repo's orchestrator. The repo's level is told as `will_not_start` when
 it holds the run. `queue move` and `queue remove` work on it by its key.
 
-The key is `owner/repo/bot/<bot>#<yymmddhhmmss>`, the second it was queued in UTC. `spawn` takes it as it takes an issue's key and gives the
+The key is `bot/<bot>-<yymmddhhmmss>/<owner>/<repo>#1`, with the second it was queued in UTC. The lane is named by the first 40
+characters after `bot/`, so two runs never share a name, however long the repo's is. `spawn` takes it as it takes an issue's key and gives the
 title it was called with. What `spawn` or anyone else says the work is does not count: `work create` with such a key stores the source `bot`,
 the title Chaperone ships and the repo it was queued for, and the first claim stores the task Chaperone ships. A key that `bots run` did not
 queue is refused. The lane gets its task when its session starts, and its reviewers read the same text.

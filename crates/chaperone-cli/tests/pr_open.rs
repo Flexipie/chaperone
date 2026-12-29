@@ -815,6 +815,19 @@ fn pr_open_closes_a_github_lanes_issue() {
     }
 }
 
+#[test]
+fn a_bots_pr_neither_links_nor_closes_an_issue() {
+    let lane = lane(&["--source", "github", "--source-id", "o/r#5"], "");
+    let key = "bot/checks-261229112739/o/r#1";
+    let sql = "UPDATE lanes SET source = 'bot', source_id = ?1";
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    db.execute(sql, [key]).unwrap();
+    lane.run("lane", &["pr", "open", "--work", "1"]);
+    let body = lane.file("body.md");
+    assert!(body.contains(&format!("Tracker: `{key}`\n")), "{body}");
+    assert!(!body.contains("Closes"), "{body}");
+}
+
 /// Each `owner:` finding a recheck ruled fixed, and each item the newest
 /// harness `cases` on the head left for the owner, is listed under "Check by
 /// hand"; one the recheck left open is not.

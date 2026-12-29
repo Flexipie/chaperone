@@ -1,3 +1,4 @@
+use chaperone_core::bots::of_key;
 use chaperone_core::queue::Level;
 use chaperone_core::usage::new_cached_total;
 use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
@@ -2976,6 +2977,9 @@ fn read_at(read: &Value) -> String {
 
 fn lane_key(row: &Value) -> &str {
     let key = str(row, "key");
+    if of_key(key).is_some() {
+        return key.split('/').nth(1).unwrap_or(key);
+    }
     key.find('#').map_or(key, |at| &key[at..])
 }
 

@@ -126,7 +126,10 @@ impl Setup {
 fn a_run_is_an_ordinary_lane_with_the_task_chaperone_ships() {
     let s = Setup::new();
     let key = s.start();
-    assert!(key.starts_with("o/r/bot/checks#"), "{key}");
+    assert!(
+        key.starts_with("bot/checks-") && key.ends_with("/o/r#1"),
+        "{key}"
+    );
     let item = &s.ok(&["queue", "next"])["start"][0];
     assert_eq!(
         (&item["key"], &item["stage"]),
@@ -168,7 +171,7 @@ fn a_run_is_an_ordinary_lane_with_the_task_chaperone_ships() {
 #[test]
 fn nothing_but_bots_run_makes_a_run() {
     let s = Setup::new();
-    let key = "o/r/bot/checks#2612010101";
+    let key = "bot/checks-261201010101/o/r#1";
     for source in ["github", "linear", "issue", "bot", "manual"] {
         let create = ["work", "create", "--title=t", "--source", source];
         let who = ["--agent=lane", "--session=w"];
@@ -312,7 +315,7 @@ fn a_repo_keeps_its_own_spelling_however_it_is_typed() {
     assert_eq!(s.list().0[1]["repo"], "Own/Repo");
     let run = s.ok(&["bots", "run", "checks", "--repo", "own/repo"]);
     let key = run["key"].as_str().unwrap();
-    assert!(key.starts_with("Own/Repo/bot/checks#"), "{key}");
+    assert!(key.ends_with("/Own/Repo#1"), "{key}");
     assert_eq!(s.ok(&["queue", "list"])["items"][0]["repo"], "Own/Repo");
     let (rows, _) = s.list();
     assert_eq!((rows.len(), &rows[1]["runs"][0]["key"]), (2, &json!(key)));
