@@ -1255,7 +1255,6 @@ fn a_bots_run_whose_tokens_cannot_be_counted_is_stopped_at_the_end_of_its_turn()
     for (input, why) in cases {
         let lane = run_of_a_bot();
         let input = input(&lane);
-        // A review's own tokens are no count of its session's.
         lane.sql(
             r#"INSERT INTO events (at, lane_id, kind, idempotency_key, payload_json)
                SELECT max(at), 2, 'usage.reported', 'usage:2:review',
