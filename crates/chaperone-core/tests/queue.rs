@@ -632,6 +632,7 @@ fn a_plan_the_owner_refuses_is_planned_again_until_a_yes() {
     assert_consistent(&path);
 }
 
+/// (case plan-words-unchanged)
 #[test]
 fn a_no_to_any_one_way_question_holds_the_item() {
     let (_dir, _path, ledger, session) = planned_repo();
@@ -655,7 +656,7 @@ fn a_no_to_any_one_way_question_holds_the_item() {
     plan(&ledger, "keep it, and backfill");
     refused("nobody approved the changed plan");
     let changed = ask(&ledger, work, "question.one_way", "Backfill only?");
-    answer(&ledger, changed, "Yes");
+    answer(&ledger, changed, "Approved.");
     assert_eq!(stage(&ledger).0, "ready");
 }
 

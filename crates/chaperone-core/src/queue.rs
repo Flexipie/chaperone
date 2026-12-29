@@ -29,7 +29,19 @@ pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
 /// The failed starts after which an item waits for someone.
 pub const TRIES: u32 = 2;
 
-pub(crate) const APPROVES: &[&str] = &["yes", "ok", "approved"];
+const APPROVES: &[&str] = &["yes", "ok", "approved"];
+
+/// Whether the owner's answer is a yes: to a plan, or to the command of a question.
+pub fn approves(answer: &str) -> bool {
+    let mut words = answer.split(|c: char| !c.is_alphanumeric());
+    let first = words.find(|w| !w.is_empty());
+    first.is_some_and(|w| APPROVES.iter().any(|y| w.eq_ignore_ascii_case(y)))
+}
+
+/// The words an answer starts with to be a yes, as people read them.
+pub fn approving() -> String {
+    APPROVES.join(" or ")
+}
 
 const READY_CAP: u32 = 3;
 
@@ -1210,14 +1222,9 @@ pub fn refused_plan<'a>(questions: &'a [Question], item: &'a QueueItem) -> Optio
     let newest = approvals(questions, item).map(|q| q.id).max();
     let settled = item.planned.iter().filter(|v| newest > Some(**v)).max();
     approvals(questions, item).find(|q| {
-        q.answer.as_ref().is_some_and(|a| {
-            let first = a
-                .text
-                .split(|c: char| !c.is_alphanumeric())
-                .find(|w| !w.is_empty());
-            settled < Some(&a.id)
-                && !first.is_some_and(|w| APPROVES.iter().any(|y| w.eq_ignore_ascii_case(y)))
-        })
+        q.answer
+            .as_ref()
+            .is_some_and(|a| settled < Some(&a.id) && !approves(&a.text))
     })
 }
 
