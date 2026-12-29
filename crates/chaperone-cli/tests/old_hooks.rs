@@ -146,7 +146,6 @@ fn an_open_session_is_named_until_it_runs_on_the_installed_hooks() {
     m.hook(&new, &plugin, "SessionStart", &ONE);
     assert_eq!(m.named(), [two]);
     assert!(m.doctor()[0].starts_with("work 2 (lane-2): "));
-    // What a `claude -p` of the lane left is not the lane's own.
     m.hook(&before, &plugin, "PreToolUse", &ONE);
     assert_eq!(m.named(), [one, two]);
     m.hook(&other, &plugin, "SessionStart", &ONE);
