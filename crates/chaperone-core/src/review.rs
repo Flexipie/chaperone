@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use crate::backend::{self, Cost};
 use crate::checks::{
     BODY_CHARS, COMPLETE_REVIEWS, FindingMove, HIGH_RISK, NON_BLOCKING_SEVERITIES, NOTE_CHARS,
-    Recorded, RunInput, line_break,
+    Recorded, RunInput, findings_where, line_break,
 };
 use crate::extra::{CHECK, LIMIT, Reviewer, SECOND, STAND_IN, beside, confirm, settled, stand_in};
 use crate::git::ChangedFile;
@@ -1370,8 +1370,12 @@ pub fn earlier_of(
     work: i64,
     checks: &[&str],
 ) -> Result<Vec<Finding>, LedgerError> {
+    earlier_in(ledger.conn(), work, checks)
+}
+
+fn earlier_in(conn: &Connection, work: i64, checks: &[&str]) -> Result<Vec<Finding>, LedgerError> {
     let mut earlier = Vec::new();
-    for f in ledger.lane_findings(work)? {
+    for f in findings_where(conn, work, COMPLETE_REVIEWS)? {
         if !checks.contains(&f.check.as_str()) {
             continue;
         }
@@ -2456,6 +2460,14 @@ pub struct HighRisk {
 impl HighRisk {
     /// `head` is a sha or a prefix.
     pub fn on(ledger: &Ledger, work: i64, head: &str) -> Result<HighRisk, LedgerError> {
+        HighRisk::on_conn(ledger.conn(), work, head)
+    }
+
+    pub(crate) fn on_conn(
+        conn: &Connection,
+        work: i64,
+        head: &str,
+    ) -> Result<HighRisk, LedgerError> {
         let sql = "SELECT id, payload_json->>'$.head_sha', payload_json->>'$.complete' = 1,
                      payload_json->>'$.rechecked_from' IS NOT NULL
                        AND payload_json->>'$.base_merge' IS NULL, at,
@@ -2463,13 +2475,13 @@ impl HighRisk {
                        AND coalesce(json_array_length(payload_json, '$.lenses'), 0) > 0
                    FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
                      AND payload_json->>'$.check' = ?2 ORDER BY id";
-        let mut stmt = ledger.conn().prepare(sql)?;
+        let mut stmt = conn.prepare(sql)?;
         let row = |r: &rusqlite::Row<'_>| {
             let (id, sha, complete) = (r.get(0)?, r.get(1)?, r.get(2)?);
             Ok((id, sha, complete, r.get(3)?, r.get(4)?, r.get(5)?))
         };
         let rows = stmt.query_map(params![work, HIGH_RISK], row)?;
-        let mut open = earlier_of(ledger, work, &[HIGH_RISK])?;
+        let mut open = earlier_in(conn, work, &[HIGH_RISK])?;
         open.retain(fixable);
         let mut state = HighRisk {
             last: None,
@@ -2479,8 +2491,8 @@ impl HighRisk {
             open,
             rechecks: 0,
             round: 1,
-            granted: granted_rechecks(ledger.conn(), work)?,
-            proof: proof(ledger.conn(), work, HIGH_RISK)?,
+            granted: granted_rechecks(conn, work)?,
+            proof: proof(conn, work, HIGH_RISK)?,
         };
         for row in rows {
             let (id, sha, complete, recheck, at, fresh): (i64, String, bool, bool, String, bool) =

@@ -39,9 +39,10 @@ changing production data or moving money takes a second yes, to exactly what you
 
 ## What you settle on a lane
 
-Read the code before you let a risk stay: nobody checks you.
+Read the code first: nobody checks you.
 - **A fix no review is left to read** (committed, no recheck left). Grant a recheck:
-  `chaperone check waive recheck --work <id> --reason "<why>"`, and the lane verifies. Or, when the fix answers the finding, let it stand:
+  `chaperone check waive recheck --work <id> --reason "<why>"`, and the lane verifies. Or, when the fix answers the finding, let it stand,
+  as you may any risk on a lane below high risk:
   `chaperone finding waive <event> <key> --kind accepted --reason "<why>" --by orchestrator`. Then answer the question. Refused: the owner's.
 - **Full send on** (the lane's line says so): also its other questions, risks, scope, size and rechecks, but nothing under "The owner's".
 

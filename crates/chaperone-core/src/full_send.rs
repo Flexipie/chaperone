@@ -17,7 +17,7 @@ use crate::orchestrators::{PAUSED, holds};
 use crate::pipeline::Fact;
 use crate::queue::{LANE_REPO, MERGED};
 use crate::review::{self, HighRisk};
-use crate::risk::{Tier, orchestrates};
+use crate::risk::{Tier, orchestrates, risk_in};
 use crate::spec::slice::KEY_LANES;
 use crate::work::OWNER_UI;
 
@@ -212,9 +212,9 @@ fn lets(
     }
 }
 
-/// The commit that may hold the fix of `what` and that no review of its kind read. Of a recheck,
-/// `what` is every finding it would rule on. None too for what stays the owner's, and while the
-/// harness's tests or smoke failed there.
+/// The commit that may hold the fix of `what`, when no review of its kind read it or is left to, and
+/// the repo's orchestrator settles it. Of a recheck, `what` is every finding it would rule on. None
+/// too for what stays the owner's, and while the harness's tests or smoke failed there.
 fn unread(
     conn: &Connection,
     work: i64,
@@ -231,10 +231,7 @@ fn unread(
     }
     for f in &found {
         let finding = Waived::Finding(f.check_event_id, &f.finding_key);
-        if f.title.starts_with("owner:")
-            || f.status == "disputed"
-            || taken_back(conn, work, finding)?
-        {
+        if f.owners() || f.status == "disputed" || taken_back(conn, work, finding)? {
             return Ok(None);
         }
     }
@@ -263,6 +260,19 @@ fn unread(
     let facts = project(conn, work, Some(&head))?;
     let failed = |fact| facts.get(fact) == &Fact::Bool(false);
     if head == read || failed("tests.passed") || failed("smoke.passed") {
+        return Ok(None);
+    }
+    let theirs = risk_in(conn, work, &head)?.orchestrator == Tier::None;
+    let sql = format!("SELECT 1 WHERE {}", orchestrated("?1"));
+    let plan = pipeline_of(conn, work)?.and_then(|p| review::plan(p).ok());
+    let Some(plan) = plan.filter(|_| !theirs) else {
+        return Ok(None);
+    };
+    let left = match check == HIGH_RISK {
+        true => HighRisk::on_conn(conn, work, &head)?.rechecks_next(&plan),
+        false => !review::spent(conn, work, &plan, Some(&head))?,
+    };
+    if left || !exists(conn, &sql, [work])? {
         return Ok(None);
     }
     Ok(Some(UnreadFix {
@@ -396,21 +406,12 @@ impl Ledger {
         work: i64,
         what: Waived<'_>,
     ) -> Result<Option<UnreadFix>, LedgerError> {
-        let conn = self.conn();
-        let Some(fix) = unread(conn, work, what)? else {
-            return Ok(None);
-        };
+        unread(self.conn(), work, what)
+    }
+
+    pub fn orchestrator_on(&self, work: i64) -> Result<bool, LedgerError> {
         let sql = format!("SELECT 1 WHERE {}", orchestrated("?1"));
-        let theirs = self.risk(work, &fix.head)?.orchestrator == Tier::None;
-        let plan = pipeline_of(conn, work)?.and_then(|p| review::plan(p).ok());
-        let Some(plan) = plan.filter(|_| !theirs) else {
-            return Ok(None);
-        };
-        let left = match fix.check == HIGH_RISK {
-            true => HighRisk::on(self, work, &fix.head)?.rechecks_next(&plan),
-            false => !review::spent(conn, work, &plan, Some(&fix.head))?,
-        };
-        Ok((!left && exists(conn, &sql, [work])?).then_some(fix))
+        exists(self.conn(), &sql, [work])
     }
 
     /// [`Ledger::unread_fix`], when it lets `actor` settle `what`.

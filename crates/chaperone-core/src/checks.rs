@@ -363,6 +363,12 @@ impl LaneFinding {
             && !self.title.starts_with("cut:")
     }
 
+    /// Only the owner waives it: no revert undoes what it names.
+    pub fn owners(&self) -> bool {
+        let start = self.title.get(..6);
+        start.is_some_and(|start| start.eq_ignore_ascii_case("owner:"))
+    }
+
     /// Its fix is a comment or doc edit, not code (#521).
     pub fn wording(&self) -> bool {
         let light = ["nit", "convention"].contains(&self.severity.as_str());
@@ -1712,7 +1718,7 @@ impl Ledger {
             let found = found.iter().find(ours);
             let pipeline = pipeline_of(self.conn(), lane)?;
             let proves = outcome == "wrong" && pipeline.is_some_and(Pipeline::settles_risks);
-            let proves = |f: &LaneFinding| proves && f.risk() && !f.title.starts_with("owner:");
+            let proves = |f: &LaneFinding| proves && f.risk() && !f.owners();
             if found.is_some_and(|f| f.blocks && !proves(f)) {
                 return invalid(
                     "a lane fixes a finding that blocks; from lean7 on it may label a risk `wrong`, \

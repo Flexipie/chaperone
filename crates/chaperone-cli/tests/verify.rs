@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use chaperone_core::checks::FindingMove;
+use chaperone_core::checks::{FindingMove, RECHECK_WAIVER};
 use chaperone_core::full_send::{Under, UnreadFix, Waived};
 use chaperone_core::ledger::{Actor, Applied, EventKind, Mutation, lock_lane};
 use chaperone_core::review;
@@ -7838,6 +7838,23 @@ fn the_orchestrator_lets_a_fix_no_review_read_stand_until_the_owner_overrules_it
     let late = ledger.finding_update(&actor("orchestrator", "orchestrator"), &input, false);
     let late = late.unwrap().unwrap_err().to_string();
     assert!(late.contains("changed meanwhile"), "{late}");
+    let orchestrator = actor("orchestrator", "orchestrator");
+    let recheck = Waived::Limit(RECHECK_WAIVER.0);
+    let granted = ledger.unread_fix_lets(&orchestrator, 1, recheck).unwrap();
+    let granted = granted.map(Under::UnreadFix);
+    lane.paused(true);
+    let paused = ledger.limit_waive_under(
+        &orchestrator,
+        1,
+        &lane.head(),
+        RECHECK_WAIVER,
+        None,
+        "r",
+        granted.as_ref(),
+    );
+    let paused = paused.unwrap().map(|_| ()).unwrap_err().to_string();
+    assert!(paused.contains("changed meanwhile"), "{paused}");
+    lane.paused(false);
 
     let (code, waived) = lane.stands(&f, "the new line answers it");
     assert_eq!(code, 0, "{waived}");
@@ -7892,6 +7909,13 @@ fn a_finding_with_no_fix_committed_stays_the_owners() {
     lane.next(&[("other.rs", b"o\n")]);
     assert_eq!(lane.decides(), "owner", "another file");
     lane.refused(&f);
+    lane.next(&[("lib.rs", b"a\nb\n4\n// done\n")]);
+    assert_eq!(lane.decides(), "owner", "only a comment");
+    lane.refused(&f);
+    lane.next(FIX);
+    lane.next(&[("lib.rs", b"a\nb\n4\n")]);
+    assert_eq!(lane.decides(), "owner", "taken out again");
+    lane.refused(&f);
     merge_main(&lane, "lib2.rs");
     lane.smoke();
     std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
@@ -7899,6 +7923,9 @@ fn a_finding_with_no_fix_committed_stays_the_owners() {
     lane.refused(&f);
     lane.next(FIX);
     assert_eq!(lane.decides(), "orchestrator");
+    git(&lane.wt, &["reset", "-q", "--hard", "HEAD^"], &[]);
+    lane.refused(&f);
+    git(&lane.wt, &["reset", "-q", "--hard", "ORIG_HEAD"], &[]);
     std::fs::rename(&lane.wt, lane.dir.path().join("gone")).unwrap();
     lane.refused(&f);
 }
@@ -7907,7 +7934,7 @@ fn a_finding_with_no_fix_committed_stays_the_owners() {
 #[test]
 fn what_stays_the_owners_does_so_with_a_fix_no_review_read() {
     let none = "[risk]\nhigh = [\"lib.rs\"]\norchestrator = \"none\"\n";
-    for (title, rules) in [("owner: drops a table", HIGH), ("x", none)] {
+    for (title, rules) in [("Owner: drops a table", HIGH), ("x", none)] {
         let (lane, f) = out_of_rechecks(title, rules);
         lane.next(FIX);
         assert_eq!(lane.decides(), "owner", "{title}");

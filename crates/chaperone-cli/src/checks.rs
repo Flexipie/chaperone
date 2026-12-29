@@ -1120,38 +1120,38 @@ fn settles_under(
     })
 }
 
-/// Whether the lane's own commits since the last review, merges apart, change the file each finding
-/// names: read from git, never the lane's word.
+/// Whether the lane is on the commit `fix` names, and its own commits since the last review, merges
+/// apart, change code of the file each finding names, which is still changed there: read from git,
+/// never the lane's word.
 fn has_fix(ledger: &Ledger, work: i64, fix: &UnreadFix) -> Result<bool, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
     let Some(wt) = item.worktree_path.as_deref().map(Path::new) else {
         return Ok(false);
     };
-    if !ancestor(wt, &fix.read, &fix.head) {
+    let (read, head) = (&*fix.read, &*fix.head);
+    if lane_head(&item)? != head || !ancestor(wt, read, head) {
         return Ok(false);
     }
-    let range = format!("{}..{}", fix.read, fix.head);
-    for path in &fix.paths {
-        let path = path
-            .as_ref()
-            .map_or(".".into(), |p| format!(":(top,literal){p}"));
-        let args = [
-            "rev-list",
-            "--first-parent",
-            "--no-merges",
-            "-1",
-            &range,
-            "--",
-            &path,
-        ];
-        if harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?
-            .0
-            .is_empty()
-        {
-            return Ok(false);
-        }
+    let git = |args: &[&str]| harness_git(wt, args, Instant::now() + RUN_TIMEOUT);
+    let changed = |from: &str, to: &str| -> Result<Vec<String>, CliError> {
+        let (names, _) = git(&["diff", "--name-only", "--no-renames", "-z", from, to])?;
+        let names = names.split('\0').filter(|name| !name.is_empty());
+        let code = names.filter(|name| !same_code(wt, from, to, name));
+        Ok(code.map(String::from).collect())
+    };
+    let mut own = Vec::new();
+    let range = format!("{read}..{head}");
+    let (commits, _) = git(&["rev-list", "--first-parent", "--no-merges", &range])?;
+    for commit in commits.lines() {
+        own.extend(changed(&format!("{commit}^"), commit)?);
     }
-    Ok(true)
+    let still = changed(read, head)?;
+    own.retain(|name| still.contains(name));
+    let fixed = |path: &Option<String>| match path {
+        Some(path) => own.contains(path),
+        None => !own.is_empty(),
+    };
+    Ok(fix.paths.iter().all(fixed))
 }
 
 fn risks_left(
@@ -1178,7 +1178,7 @@ fn risks_left(
              after that waits for a decision"
         ));
     }
-    let mut owners = left.iter().any(|f| f.title.starts_with("owner:"));
+    let mut owners = left.iter().any(|f| f.owners());
     for f in &left {
         owners |= ledger.taken_back(work, Waived::Finding(f.check_event_id, &f.finding_key))?;
     }
@@ -1206,9 +1206,17 @@ fn risks_left(
         ),
         false => ("orchestrator", "orchestrator", ""),
     };
+    let theirs = owners || sent || fixed || risk.orchestrator == Tier::None;
+    let first = match high && !theirs && ledger.orchestrator_on(work)? {
+        true => {
+            "If one holds, commit its fix and verify again before you ask: a fix no review is left \
+             to read is the orchestrator's to decide. "
+        }
+        false => "",
+    };
     Ok(format!(
         "{n} risk(s) are still open and no recheck is left. A lane leaves none by itself: the {who} \
-         decides. Ask once for each: `chaperone ask --work {work} --to {to} --reason \
+         decides. {first}Ask once for each: `chaperone ask --work {work} --to {to} --reason \
          question.verdict_no \"<the risk, and may it stay?>\" --recommend \"<your answer and why>\" \
          --blocks ready{act}`; once it is waived, verify again"
     ))
