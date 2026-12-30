@@ -305,7 +305,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `verifier` | `review` | The recheck's session row with `rulings` `{key, verdict, why}` (`fixed`, `disproved` or `open`; left out when carried); null without one |
 | `complete` | `review` | Every session it needed answered (extra reviewers aside) |
 | `verdict` | `review` | `decision` to `would_meet`, as on `merge_verdict` |
-| `findings` | `review`, daisy | The list: `finding_key`, `severity`, `title`, `body`, `body_truncated`, `path`, `line`, and below. A number on a session's `plan_check` |
+| `findings` | `review`, daisy | `finding_key`, `severity`, `title`, `body` (4,000 characters; daisy's 600), `body_truncated`, `path`, `line`; below. A count on a session's `plan_check` |
 | `findings[]`: `lens`, `kind` | `review` | Who raised it; what a `lean` one is about: `behaviour`, `proof`, `rule`, `test`, `comment` |
 | `findings[]`: `raised_as`, `outside_fix`, `found_by` | `review` | The severity the harness changed (`question` on one whose yes is a bug, now a `risk`); true on a recheck's outside the fix (from lean7 on, outside the change); all who found it, when an extra reviewer did |
 | `findings[]`: `lenses`, `verified` | daisy | As daisy gives them |
