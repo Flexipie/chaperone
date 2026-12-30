@@ -41,12 +41,13 @@ pub fn retry(ledger: &Ledger) -> Result<HashSet<i64>, CliError> {
     };
     for lane in again.into_iter().filter(|l| l.failed < TRIES) {
         let retried = match status(&agents, lane) {
-            // `watch` looks for it once more.
-            None => true,
-            Some("idle" | "done") if !setting_up(lane) => {
-                prompt_agent(OsStr::new("herdr"), &lane.agent, &lane.prompt()).is_ok()
+            Some("working" | "blocked") => false,
+            Some("idle" | "done") => {
+                !setting_up(lane)
+                    && prompt_agent(OsStr::new("herdr"), &lane.agent, &lane.prompt()).is_ok()
             }
-            Some(_) => false,
+            // `watch` looks for it once more.
+            _ => true,
         };
         if retried {
             tried.insert(lane.work_id);
@@ -73,8 +74,11 @@ pub fn watch(ledger: &Ledger, actor: &Actor, tried: &HashSet<i64>) -> Result<Vec
         for lane in &lanes {
             let status = status(&agents, lane);
             let what = match status {
-                Some("blocked") => Some("its agent shows a prompt of its own".to_string()),
-                Some("working") => None,
+                Some("blocked") if lane.failed == 0 => {
+                    Some("its agent shows a prompt of its own".to_string())
+                }
+                // Once that is answered, `retry` prompts it.
+                Some("working" | "blocked") => None,
                 _ if setting_up(lane) => None,
                 _ => {
                     let since = *quiet.entry(lane.work_id).or_insert_with(Instant::now);
@@ -132,9 +136,12 @@ fn setting_up(lane: &Unprompted) -> bool {
         let text = text.unwrap_or_default();
         text.contains("worktree-setup: done") || text.contains("worktree-setup: failed")
     };
-    let panes = crate::orchestrate::rows("pane").unwrap_or_default();
+    let Ok(panes) = crate::orchestrate::rows("pane") else {
+        return true;
+    };
     let mut own = panes
         .iter()
-        .filter(|p| p["workspace_id"] == lane.session.as_str());
-    !own.any(ended)
+        .filter(|p| p["workspace_id"] == lane.session.as_str())
+        .peekable();
+    own.peek().is_some() && !own.any(ended)
 }

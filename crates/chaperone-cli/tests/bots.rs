@@ -411,6 +411,12 @@ impl Setup {
         ));
     }
 
+    /// herdr with `agents`, and no pane.
+    fn agents(&self, agents: &str) {
+        let list = format!(r#"{{"result":{{"agents":[{agents}],"panes":[]}}}}"#);
+        self.script("bin/herdr", &format!("[ \"$2\" = list ] && echo '{list}'"));
+    }
+
     fn pr_is(&self, state: &str) {
         let data = json!({ "data": { "p0": { "pullRequest": { "state": state } } } });
         self.script("bin/gh", &format!("echo '{data}'"));
@@ -584,13 +590,12 @@ fn unstarted(agents: &str) -> Setup {
     let s = Setup::new();
     s.profile(&format!("[bots.checks]\n{ON}"));
     s.script("bin/spawn", NO_AGENT);
-    s.script(
-        "bin/herdr",
-        &format!(r#"[ "$2" = list ] && echo '{{"result":{{"agents":[{agents}]}}}}'"#),
-    );
+    s.agents(agents);
     assert_eq!(s.tick().0, 1);
     s
 }
+
+const BLOCKED: &str = r#"{"name":"lane","agent_status":"blocked"}"#;
 
 const DID_NOT: &str = "it did not start: no agent lane ran for 1s";
 
@@ -622,7 +627,7 @@ fn a_run_with_no_agent_did_not_start_and_the_next_one_takes_its_place() {
 
 #[test]
 fn a_run_whose_agent_shows_a_dialog_may_still_start_and_keeps_its_place() {
-    let s = unstarted(r#"{"name":"lane","agent_status":"blocked"}"#);
+    let s = unstarted(BLOCKED);
     s.ok(&["queue", "limit", "1"]);
     s.tick();
     s.days_pass(8);
@@ -634,6 +639,40 @@ fn a_run_whose_agent_shows_a_dialog_may_still_start_and_keeps_its_place() {
     s.script("bin/spawn", SPAWN);
     s.start();
     assert_eq!(s.ok(&["queue", "run"])["started"], json!([]));
+}
+
+#[test]
+fn a_run_whose_agent_comes_up_late_with_a_dialog_is_not_over() {
+    let s = unstarted("");
+    s.agents(BLOCKED);
+    s.tick();
+    s.tick();
+    assert_eq!(s.row()["runs"][0]["ok"], true);
+}
+
+#[test]
+fn a_run_whose_agent_is_never_ready_is_over_after_the_second_look() {
+    let s = unstarted(r#"{"name":"lane","agent_status":"unknown"}"#);
+    s.tick();
+    let why = "it did not start: its agent took no prompt and did nothing for 1s";
+    assert_eq!(said(&s.row()["runs"][0]), json!([false, "claimed", why]));
+
+    let s = unstarted("");
+    let wt = s.path("wt");
+    std::fs::create_dir_all(wt.join(".herdr")).unwrap();
+    let setup = r#"{"setup": ["npm ci"]}"#;
+    std::fs::write(wt.join(".herdr/setup-worktree.json"), setup).unwrap();
+    s.sql(&format!(
+        "UPDATE lanes SET worktree_path = '{}'",
+        wt.display()
+    ));
+    s.tick();
+    let run = s.row()["runs"][0].take();
+    assert_eq!(
+        said(&run),
+        json!([false, "claimed", DID_NOT]),
+        "its workspace is gone"
+    );
 }
 
 #[test]
