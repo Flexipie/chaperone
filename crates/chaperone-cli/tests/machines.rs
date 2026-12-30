@@ -2437,7 +2437,7 @@ fn a_step_after_a_merge_there_is_closed_from_here_in_the_owners_words() {
     merged_with(
         &s,
         "server",
-        json!([step("rotate ann's key"), step("--drop it")]),
+        json!([step("rotate ann's key"), step("--help ann")]),
     );
     let shown = s.inbox();
     let row = "overdue  server:o/server#1  by 2020-01-02, after the merge of o/server#9: \
@@ -2462,8 +2462,17 @@ fn a_step_after_a_merge_there_is_closed_from_here_in_the_owners_words() {
         true
     );
 
-    assert!(shown.contains("server:o/server#9 '--drop it'"), "{shown}");
-    let own = ["step", "not_needed", "server:o/server#9", "--drop it"];
+    assert!(
+        shown.contains("server:o/server#9 -- '--help ann'"),
+        "{shown}"
+    );
+    let own = [
+        "step",
+        "not_needed",
+        "server:o/server#9",
+        "--",
+        "--help ann",
+    ];
     let out = s.run("laptop", "owner", &own);
     assert!(out.status.success(), "{out:?}");
     let shown = s.inbox();

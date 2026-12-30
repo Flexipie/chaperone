@@ -174,22 +174,27 @@ fn the_owners_first_word_stands_and_only_theirs_counts() {
 }
 
 #[test]
-fn a_reopened_lanes_next_pr_does_not_bring_back_the_steps_of_the_first() {
+fn a_card_is_of_one_merge_and_a_cancelled_attempts_is_of_none() {
     let (_dir, _path, ledger) = common::ledger();
     let id = lane(&ledger);
-    let reopen = || {
-        event(
-            &ledger,
-            id,
-            EventKind::LaneReopened,
-            json!({"reason": "again"}),
-        )
-    };
+    let first = [is("o/r#7", "rotate the key")];
     words(&ledger, id, json!([after("rotate the key")]));
-    reopen();
+    let again = json!({"reason": "again"});
+    event(&ledger, id, EventKind::LaneReopened, again);
     merge(&ledger, id, "o/r#7");
-    assert_eq!(open(&ledger), [is("o/r#7", "rotate the key")]);
-    reopen();
+    assert_eq!(open(&ledger), first);
     merge(&ledger, id, "o/r#8");
-    assert_eq!(open(&ledger), [is("o/r#7", "rotate the key")]);
+    assert_eq!(open(&ledger), first, "with no reopening between them");
+
+    words(&ledger, id, json!([after("of the attempt")]));
+    let cancelled = ledger.work_cancel(&actor("1"), id, None, None, None, false);
+    cancelled.unwrap().unwrap();
+    let queued = UpdateInput {
+        status: Some("queued".into()),
+        ..UpdateInput::default()
+    };
+    let reopened = ledger.work_update(&actor("1"), id, &queued, None, None, false);
+    reopened.unwrap().unwrap();
+    merge(&ledger, id, "o/r#9");
+    assert_eq!(open(&ledger), first);
 }

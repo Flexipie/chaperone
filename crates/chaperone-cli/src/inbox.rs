@@ -474,7 +474,9 @@ pub fn gather(rows: &mut Vec<Value>, machines: &Machines, others: Asked) -> Opti
         row["state"] = json!(due(row["deadline"].as_str()));
         let show = |k: &str| row[k].as_str().unwrap_or_default();
         let at = machine_of(row, &machines.machine);
-        let step = quote(&one_spaced(show("step")));
+        let step = one_spaced(show("step"));
+        let ends_flags = if step.starts_with('-') { "-- " } else { "" };
+        let step = ends_flags.to_string() + &quote(&step);
         let close = format!("chaperone step done {at}{} {step}", show("pr"));
         row["close_with"] = json!(close);
     }
