@@ -14,7 +14,8 @@ use crate::pipeline::{Phase, Route, by_id};
 use crate::queue::LANE_REPO;
 use crate::review::HighRisk;
 use crate::risk::Tier;
-use crate::work::{OWNER_UI, When, suite_left};
+use crate::suites;
+use crate::work::{OWNER_UI, When};
 
 /// The check recorded right before such a merge: its `pr`, and the card's solution (`changes`) and
 /// problem (`why`).
@@ -141,7 +142,7 @@ impl Ledger {
         if doc.holds("verdict_yes_on_head", &facts) != Some(true) {
             return Ok(Some("the verdict on this commit is not yes".into()));
         }
-        if let Some(why) = suite_left(self, work, head)? {
+        if let Some(why) = self.suite_left(work, head)? {
             return Ok(Some(why));
         }
         let review = HighRisk::on(self, work, head)?;
@@ -201,6 +202,41 @@ impl Ledger {
                     _ => "did not say whether it",
                 };
                 return Ok(Some(format!("the high-risk review {says} {does}")));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The first suite of the tests or the smoke with no pass for `head`. A pass of CI says nothing of
+    /// the suites, so it is the last whole run of a machine that counts, however many merges of the
+    /// base came after it.
+    fn suite_left(&self, work: i64, head: &str) -> Result<Option<String>, LedgerError> {
+        if let Some(why) = self.suites_refusal(work, head)? {
+            return Ok(Some(why));
+        }
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT payload_json->'$.not_run' FROM events
+              WHERE lane_id = ?1 AND kind = 'check.finished' AND payload_json->>'$.check' = ?2
+                AND payload_json->>'$.producer.kind' = 'harness'
+                AND payload_json->'$.ci' IS NULL AND payload_json->'$.{}' IS NULL
+              ORDER BY instr(payload_json->>'$.head_sha', ?3) = 1 DESC, id DESC LIMIT 1",
+            suites::ONLY
+        ))?;
+        for check in ["tests", "smoke"] {
+            let list: Option<Option<String>> = stmt
+                .query_row(params![work, check, head], |r| r.get(0))
+                .optional()?;
+            let list = list.flatten().unwrap_or_else(|| "[]".into());
+            let list: Vec<Value> = serde_json::from_str(&list).map_err(std::io::Error::other)?;
+            // `suites_refusal` read the tests' suites that need a Mac.
+            let left = |s: &&Value| check != "tests" || s["needs"]["system"] != "macos";
+            if let Some(s) = list.iter().find(left) {
+                let text = |key: &str| s[key].as_str().unwrap_or_default();
+                return Ok(Some(format!(
+                    "not run, {} ({check}): {}",
+                    text("name"),
+                    text("why")
+                )));
             }
         }
         Ok(None)

@@ -27,7 +27,7 @@ pub use self::merge_page::{
     CARD, CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WHY,
     WORDING, deploy_order,
 };
-pub(crate) use self::merge_page::{judged, suite_left, unread_reviews};
+pub(crate) use self::merge_page::{judged, unread_reviews};
 pub use self::step::{
     CI_MINS, CONFLICTS, CiWait, EMPTY_MINS, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAIT_MINS,
     WAITS_FOR_CI, may_wait_for_ci, step_name, waits_for,

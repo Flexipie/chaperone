@@ -3340,6 +3340,18 @@ fn each_condition_of_the_standing_approval_refuses_alone() {
         lane.checked(check, json!({"result": "pass", "not_run": tool}));
         lane.the_owners("browser suite");
     }
+    // CI passed on each merge of the base since the run that left a suite out.
+    let lane = Risky::covered();
+    lane.sql(
+        r#"UPDATE events SET payload_json = json_set(payload_json, '$.head_sha', 'before',
+             '$.not_run', json('[{"name": "browser suite", "why": "w", "needs": {"system": "any"}}]'))
+           WHERE kind = 'check.finished' AND payload_json->>'$.check' = 'tests'"#,
+    );
+    lane.checked(
+        "tests",
+        json!({"result": "pass", "ci": {"pr": "o/r#1", "jobs": ["t"]}}),
+    );
+    lane.the_owners("browser suite");
 
     let lane = Risky::covered();
     let step = |when: &str| json!([{"what": "look at it", "when": when, "deadline": null}]);
