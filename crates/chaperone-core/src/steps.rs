@@ -41,7 +41,7 @@ fn answer_key(pr: &str, step: &str) -> String {
 }
 
 /// Of the newest card before each merge: a handoff after it may have none, or another PR's. A card
-/// is one merge's, and a cancelled attempt's is none's.
+/// is one merge's, and a cancelled attempt's is none's unless its own PR merges after all.
 fn read(conn: &Connection) -> Result<Vec<StepAfter>, LedgerError> {
     let mut stmt = conn.prepare(
         "SELECT l.id, l.source_id, l.repo_slug, l.title, m.payload_json->>'$.pr',
@@ -52,7 +52,12 @@ fn read(conn: &Connection) -> Result<Vec<StepAfter>, LedgerError> {
                AND c.id > coalesce((SELECT max(p.id) FROM events p
                  WHERE p.lane_id = m.lane_id AND p.id < m.id AND (p.kind = 'pr.merged'
                    OR p.kind = 'lane.reopened'
-                     AND p.payload_json->>'$.changed.status.from' = 'cancelled')), 0)
+                     AND p.payload_json->>'$.changed.status.from' = 'cancelled'
+                     AND NOT EXISTS (SELECT 1 FROM events h
+                       WHERE h.lane_id = m.lane_id AND h.id < p.id
+                         AND lower(m.payload_json->>'$.pr') IN (
+                           lower(h.payload_json->>'$.changed.pr_ref.to'),
+                           iif(h.kind = 'pr.opened', lower(h.payload_json->>'$.pr'), NULL))))), 0)
                AND (c.payload_json->'$.words.brief' IS NOT NULL
                  OR c.payload_json->'$.handoff.brief' IS NOT NULL
                    AND c.payload_json->>'$.handoff.ready' = 1

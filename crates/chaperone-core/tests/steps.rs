@@ -173,6 +173,36 @@ fn the_owners_first_word_stands_and_only_theirs_counts() {
     assert!(open(&ledger).is_empty());
 }
 
+fn hold(ledger: &Ledger, id: i64, update: UpdateInput) {
+    let held = ledger.work_update(&actor("1"), id, &update, None, None, false);
+    held.unwrap().unwrap();
+}
+
+fn cancel_and_reopen(ledger: &Ledger, id: i64) {
+    let cancelled = ledger.work_cancel(&actor("1"), id, None, None, None, false);
+    cancelled.unwrap().unwrap();
+    let queued = UpdateInput {
+        status: Some("queued".into()),
+        ..UpdateInput::default()
+    };
+    hold(ledger, id, queued);
+}
+
+#[test]
+fn a_cancel_that_is_undone_keeps_the_steps_of_the_same_pr() {
+    let (_dir, _path, ledger) = common::ledger();
+    let id = lane(&ledger);
+    let pr = UpdateInput {
+        pr_ref: Some("o/r#7".into()),
+        ..UpdateInput::default()
+    };
+    hold(&ledger, id, pr);
+    words(&ledger, id, json!([after("rotate the key")]));
+    cancel_and_reopen(&ledger, id);
+    merge(&ledger, id, "o/r#7");
+    assert_eq!(open(&ledger), [is("o/r#7", "rotate the key")]);
+}
+
 #[test]
 fn a_card_is_of_one_merge_and_a_cancelled_attempts_is_of_none() {
     let (_dir, _path, ledger) = common::ledger();
@@ -187,14 +217,7 @@ fn a_card_is_of_one_merge_and_a_cancelled_attempts_is_of_none() {
     assert_eq!(open(&ledger), first, "with no reopening between them");
 
     words(&ledger, id, json!([after("of the attempt")]));
-    let cancelled = ledger.work_cancel(&actor("1"), id, None, None, None, false);
-    cancelled.unwrap().unwrap();
-    let queued = UpdateInput {
-        status: Some("queued".into()),
-        ..UpdateInput::default()
-    };
-    let reopened = ledger.work_update(&actor("1"), id, &queued, None, None, false);
-    reopened.unwrap().unwrap();
+    cancel_and_reopen(&ledger, id);
     merge(&ledger, id, "o/r#9");
     assert_eq!(open(&ledger), first);
 }
