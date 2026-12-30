@@ -11,7 +11,7 @@ use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError};
 use crate::pipeline;
 use crate::review::{self, PROMPT_DIFF_BYTES, Planned, cut, fenced};
 use crate::runner::Agent;
-use crate::work::{CI, MergePage, ORDER, PEOPLE, WHAT};
+use crate::work::{CARD, CI, MergePage, ORDER, PEOPLE, WHAT};
 
 pub const CHECK: &str = "explain";
 
@@ -81,7 +81,7 @@ fn schema() -> Value {
 }
 
 fn checked(page: &MergePage) -> String {
-    let unread = [ORDER, WHAT, CI, PEOPLE];
+    let unread = [CARD, ORDER, WHAT, CI, PEOPLE];
     let sections = page.sections.iter();
     let sections = sections.filter(|s| !unread.contains(&s.name.as_str()));
     sections

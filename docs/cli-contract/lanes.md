@@ -4,7 +4,7 @@
 and no `--format`. `suites`: what a lane handed off ready needs a Mac for, `{name, commit, needs, ran}`, `ran` null while it waits.
 `waits_for`: with `--live`, the command an idle lane waits for, else null.
 
-`lane`: read; a page of text unless `--format` is given; with `--merge` calls gh.
+`lane`: read; a page of text unless `--format` is given; with `--merge` calls gh. `card`: `inbox --help`.
 
 `explain`: write, runs one session. Hidden.
 

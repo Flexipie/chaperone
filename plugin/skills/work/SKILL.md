@@ -15,14 +15,14 @@ Each command prints JSON; `--help` has the rest. `<repo>` is `owner/name` or a p
   machine `chaperone queue --machine <name> add ...`. A refusal names the machines the repo may run on, or the one
   that has the issue already. `unchecked` names each machine that could not be checked: tell the owner.
   When `will_not_start` is not null, tell the owner what it says: the repo is not at `auto`.
-  When `no_text` is not null, this machine could not read the tracker issue. If you can read it another way, remove it
-  and add it again with `--source-text-stdin` and its `{"title", "body"}` as JSON on stdin.
+  When `no_text` is not null, this machine could not read the issue. Leave a GitHub one queued: its lane reads it again.
+  A tracker issue you can read another way: remove it and add it again with `--source-text-stdin` and its `{"title", "body"}` as JSON on stdin.
   The orchestrator plans each item before a lane starts; `stage` in `queue list` says `planning`, `question` or
   `ready`. When the owner says so, `--direct` (or `chaperone queue direct <key>` later) skips the plan, and
   `--approve` starts it only once they approved the plan. When they want it merged at any risk without their yes, `--full-send`
   (or `chaperone queue full-send on <key or work id>` later, `off` to undo); tell them its `note`.
   `--reason` is one to three plain sentences on one line: what happened or who asked, and what goes wrong without the
-  work; `--when` it happened and the `--link` to the message, error, lane or measurement (a Linear issue's own is its `url` in `chaperone issues`). The merge page and the review start with it. Take it from
+  work; `--when` it happened and the `--link` to the message, error, lane or measurement (a Linear issue's own is its `url` in `chaperone issues`). The merge page shows it and the review starts with it. Take it from
   what the owner said or the source shows. You do not know it: leave all three out, and the issue's own words stand in. Never make one up.
 - **Order:** `chaperone queue list` shows every machine's, and why an item waits. `chaperone queue move <key> --before
   <key>` or `--last`, `chaperone queue remove <key>`, each with `--machine <name>` after `queue` for another's.

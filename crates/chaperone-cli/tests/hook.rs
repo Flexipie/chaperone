@@ -253,7 +253,8 @@ fn a_lane_stamped_with_an_older_hash_keeps_working() {
     let renewed = lane.cli(&["work", "claim", "1"]);
     assert_eq!(renewed["pipeline_hash"], "older");
     let handoff = lane.dir.path().join("handoff.json");
-    let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": "abc1234"});
+    let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": "abc1234",
+        "brief": {"problem": "p", "solution": "s"}});
     std::fs::write(&handoff, ready.to_string()).unwrap();
     let out = Command::new(BIN)
         .arg("--db")
@@ -489,7 +490,8 @@ fn verify_asks_for_no_commit_and_for_the_lanes_words_until_they_are_stored() {
     assert_eq!(out["permissionDecision"], Value::Null);
 
     let file = lane.dir.path().join("words.json");
-    let words = json!({"summary": "s", "brief": {"goal": "g", "merge_case": "m"}});
+    let words = json!({"summary": "s", "brief": {"goal": "g", "merge_case": "m",
+        "problem": "p", "solution": "s"}});
     std::fs::write(&file, words.to_string()).unwrap();
     lane.cli(&["work", "words", "1", file.to_str().unwrap()]);
     let out = lane.json("pre-bash", verify);

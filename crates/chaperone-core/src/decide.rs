@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::card::Card;
 use crate::ledger::{Ledger, LedgerError};
 use crate::merge::short;
 use crate::questions::Question;
@@ -22,7 +23,7 @@ pub struct Decide {
     #[serde(default)]
     pub plan: bool,
     pub advice: String,
-    /// What only a person can check, as the lane lists it.
+    /// The steps of the PR's card, as text.
     pub by_hand: Vec<String>,
 }
 
@@ -77,7 +78,7 @@ impl Decide {
 
     pub fn merge(ledger: &Ledger, item: &WorkItem) -> Result<Decide, LedgerError> {
         let handoff = ledger.lane_page(item.id)?.handoff.map(|h| h.handoff);
-        let (commit, brief) = handoff.map_or((None, None), |h| (h.commit, h.brief));
+        let commit = handoff.and_then(|h| h.commit);
         let pr = item.pr_ref.as_deref();
         let judged = match &commit {
             Some(commit) => Some(judged(ledger, item, commit)?),
@@ -115,7 +116,7 @@ impl Decide {
             yes,
             plan: false,
             advice,
-            by_hand: brief.map(|b| b.check_by_hand).unwrap_or_default(),
+            by_hand: Card::of(ledger, item.id, commit.as_deref())?.by_hand(),
         })
     }
 }

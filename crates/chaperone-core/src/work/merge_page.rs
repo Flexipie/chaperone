@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Handoff, Plan, WorkItem};
+use crate::card::Card;
 use crate::checks::{HIGH_RISK, LaneFinding};
 use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
@@ -12,6 +13,7 @@ use crate::risk::{Merges, Tier};
 use crate::why::{self, Why};
 use crate::{backend, cases, explain, extra, overlap, plan, review as reviews, suites, tidy};
 
+pub const CARD: &str = "In short";
 pub const ORDER: &str = "Merge order";
 pub const WHY: &str = "Why this exists";
 pub const WHAT: &str = "What changes";
@@ -28,6 +30,9 @@ pub struct MergePage {
     pub pr: Option<String>,
     pub head: Option<String>,
     pub merges: Merges,
+    /// None in the page of an older chaperone.
+    #[serde(default)]
+    pub card: Option<Card>,
     pub sections: Vec<Section>,
 }
 
@@ -156,7 +161,8 @@ pub(super) fn merge_page(
     what.extend(said.map(|(who, text)| Point::new(Note, format!("{who}: {text}"))));
     what.extend(over_cap(&checks, item, at));
 
-    let by_hand = brief.check_by_hand.iter();
+    let card = Card::of(ledger, item.id, head.as_deref())?;
+    let by_hand = card.by_hand().into_iter();
     let mut by_hand: Vec<Point> = by_hand.map(|c| Point::new(Unchecked, c)).collect();
     if by_hand.is_empty() {
         by_hand.push(Point::new(Note, "the lane lists nothing"));
@@ -179,6 +185,7 @@ pub(super) fn merge_page(
     reviewed.push(Point::new(mark, format!("second review: {}", second.said)));
     reviewed.extend(high_risk(ledger, item, at)?);
     let sections = [
+        (CARD, card.rows().map(|text| Point::new(Note, text)).into()),
         (WHY, exists(ledger, &checks, item, at, passed)?),
         (WHAT, what),
         ("Done when", done),
@@ -207,6 +214,7 @@ pub(super) fn merge_page(
         pr: item.pr_ref.clone(),
         merges: ledger.who_merges(item.id, item.pr_ref.as_deref(), at)?,
         head,
+        card: Some(card),
         sections,
     })
 }

@@ -22,6 +22,9 @@ pub enum QueueCmd {
     /// read: `unchecked` names one not read. A machine without that file cannot look, and takes
     /// a key another one has. In a repo that is not at `auto` it does not
     /// start: `will_not_start` has the command that changes that
+    ///
+    /// It reads a GitHub issue's text with gh, a tracker's with daisy: `no_text` says why when it
+    /// could not
     Add {
         /// owner/repo#N, or a tracker key (TEAM-123)
         key: String,
@@ -45,7 +48,7 @@ pub enum QueueCmd {
         #[arg(long)]
         source_text_stdin: bool,
         /// Why the work exists, in one to three plain sentences on one line: what happened or who
-        /// asked, and what goes wrong without it. The merge page and the review start with it
+        /// asked, and what goes wrong without it. The merge page shows it and the review starts with it
         #[arg(long, value_name = "TEXT")]
         reason: Option<String>,
         /// When that happened or was asked

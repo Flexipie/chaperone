@@ -38,7 +38,9 @@ use crate::quiet;
 use crate::starts;
 use crate::suites;
 use crate::tail;
-use crate::work::{items, observed_head, one, resolve_repo, sweep_due, sweep_merged, value};
+use crate::work::{
+    github_issue, items, observed_head, one, resolve_repo, sweep_due, sweep_merged, value,
+};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
@@ -216,7 +218,11 @@ pub fn run(
             title,
             source_text_stdin,
             ..
-        } => issue_text(key, given(title.as_deref(), *source_text_stdin)?)?,
+        } => issue_text(
+            key,
+            given(title.as_deref(), *source_text_stdin)?,
+            remote.is_some(),
+        )?,
         _ => (None, None),
     };
     let mut dry = |dry_run: bool| {
@@ -245,7 +251,8 @@ pub fn run(
             done["unchecked"] = json!(unchecked);
             say_level(&mut done, on);
             say_unseen(&mut done, &[], on);
-            if done.get("no_text").is_none_or(|v| !v.is_null()) {
+            let unread = done.get("no_text").is_none_or(|v| !v.is_null());
+            if unread && text_unread.is_some() {
                 say_unread(&mut done, text_unread, on);
             }
         }
@@ -548,8 +555,13 @@ fn say_unseen(added: &mut Value, unread: &[String], on: Option<&str>) {
 fn say_unread(added: &mut Value, why: Option<String>, on: Option<&str>) {
     let text = |k: &str| added["payload"][k].as_str().unwrap_or_default();
     let how = give_title(text("key"), text("repo"), on);
-    let why = why.map(|why| {
-        format!(
+    let github = text("key").contains('#');
+    let why = why.map(|why| match github {
+        true => format!(
+            "the issue's title and text were not read ({why}), so the queue does not have them; \
+             its lane reads them again when it starts"
+        ),
+        false => format!(
             "the issue's title and text were not read ({why}). Where daisy cannot read them either, its lane \
              starts only once a plan names it, and its reviewers do not get the text. {how}"
         )
@@ -590,18 +602,37 @@ fn given(title: Option<&str>, stdin: bool) -> Result<Option<SourceText>, CliErro
     Ok(Some(text))
 }
 
-/// A GitHub issue has neither: `spawn` reads it.
+/// A GitHub issue for another machine (`there`) is read by that machine: an older chaperone
+/// refuses a text for one.
 pub fn issue_text(
     key: &str,
     given: Option<SourceText>,
+    there: bool,
 ) -> Result<(Option<SourceText>, Option<String>), CliError> {
-    let key = key.trim().to_uppercase();
-    if key.contains('#') && given.is_some() {
-        return Err(refuse(
-            "--title and --source-text-stdin go with a tracker key: a GitHub issue is read when its lane starts"
-                .into(),
-        ));
+    if let Some((repo, n)) = key.trim().split_once('#') {
+        if given.is_some() {
+            return Err(refuse(
+                "--title and --source-text-stdin go with a tracker key: gh reads a GitHub issue"
+                    .into(),
+            ));
+        }
+        if there || !pr_ref_ok(key.trim()) {
+            return Ok((None, None));
+        }
+        let read = github_issue(repo, n).and_then(|issue| {
+            let title = issue["title"].as_str().filter(|t| !t.trim().is_empty());
+            Ok(SourceText {
+                title: title.ok_or("gh has no title for it")?.into(),
+                body: Some(issue["body"].as_str().unwrap_or_default().into()),
+                url: None,
+            })
+        });
+        return Ok(match read {
+            Ok(text) => (Some(text), None),
+            Err(why) => (None, Some(why)),
+        });
     }
+    let key = key.trim().to_uppercase();
     if given.is_some() || !issue_key_ok(&key) {
         return Ok((given, None));
     }

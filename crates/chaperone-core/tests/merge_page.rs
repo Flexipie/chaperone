@@ -1,10 +1,13 @@
 mod common;
 
+use chaperone_core::card::Card;
 use chaperone_core::decide::Decide;
-use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
+use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation, Refusal};
 use chaperone_core::queue::{QueueAdd, SourceText};
 use chaperone_core::why::{self, Cause};
-use chaperone_core::work::{Brief, ClaimInput, CreateInput, HandoffInput, Mark, MergePage, Point};
+use chaperone_core::work::{
+    Brief, ClaimInput, CreateInput, HandoffInput, Mark, MergePage, Point, Words,
+};
 use common::actor;
 use serde_json::{Value, json};
 
@@ -97,6 +100,7 @@ fn a_lane_with_nothing_recorded_says_so_in_every_part() {
     let page = Lane::new("abc1234").page();
     let names: Vec<_> = page.sections.iter().map(|s| &*s.name).collect();
     let order = [
+        "In short",
         "Why this exists",
         "What changes",
         "Done when",
@@ -112,7 +116,7 @@ fn a_lane_with_nothing_recorded_says_so_in_every_part() {
         "Check by hand",
     ];
     assert_eq!(names, order);
-    for name in &order[..12] {
+    for name in &order[1..13] {
         let rows = rows(&page, name);
         assert!(rows.iter().any(|r| r.mark == Mark::Unchecked), "{name}");
         assert!(rows.iter().all(|r| r.mark != Mark::Ok), "{name}: {rows:?}");
@@ -139,9 +143,9 @@ fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
 
     lane.check("explain", &first, text("old words"));
     let page = lane.page();
-    assert_eq!(page.sections[1].name, "What changes");
+    assert_eq!(page.sections[2].name, "What changes");
     let about = "this text is about aaaaaaa, not bbbbbbb";
-    assert!(page.sections[1].rows[0].text.starts_with(about));
+    assert!(rows(&page, "What changes")[0].text.starts_with(about));
     says(&page, "What changes", Mark::Note, "old words");
 
     lane.check("explain", &head, text("new words"));
@@ -161,7 +165,7 @@ fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
     lane.check("explain", &head, failed);
     let page = lane.page();
     let again = "writing the plain-words text again failed: it was down";
-    assert!(page.sections[1].rows[0].text.starts_with(again));
+    assert!(rows(&page, "What changes")[0].text.starts_with(again));
     says(&page, "What changes", Mark::Note, "new words");
 
     lane.check("explain", &head, text("new words"));
@@ -782,7 +786,10 @@ fn a_pr_to_merge_says_what_was_checked_and_what_a_yes_does() {
     assert!(yes.advice.starts_with("merge it: word") && yes.advice.ends_with(" ..."));
     assert!(yes.advice.chars().count() < 220);
     assert!(yes.yes.starts_with("merges it at aaaaaaa"), "{}", yes.yes);
-    assert_eq!(yes.by_hand, ["look at the menu"]);
+    assert_eq!(
+        yes.by_hand,
+        ["before the merge, no deadline: look at the menu"]
+    );
 
     let text = json!({"changes": "c", "risks": "r", "look_at": "l", "merge": "yes",
         "why": "Nothing is lost."});
@@ -819,4 +826,227 @@ fn a_pr_to_merge_names_each_suite_that_did_not_pass() {
     );
     lane.check("tests", &head, mac("pass"));
     assert!(!checked().contains("full"), "{}", checked());
+}
+
+fn brief(fields: Value) -> Brief {
+    serde_json::from_value(fields).unwrap()
+}
+
+impl Lane {
+    fn words(&self, fields: Value) -> Result<(), Refusal> {
+        let mut brief = brief(fields);
+        (brief.goal, brief.merge_case) = ("g".into(), "m".into());
+        let words = Words {
+            summary: "s".into(),
+            brief,
+            ..Words::default()
+        };
+        let stored = self
+            .ledger
+            .work_words(&actor("1"), self.id, &words, false)
+            .unwrap();
+        stored.map(drop)
+    }
+
+    /// As an older chaperone stored it: nothing asked for a problem or a solution.
+    fn ready(&self, head: &str, fields: Value) {
+        let handoff = HandoffInput {
+            summary: "s".into(),
+            status: Some("review".into()),
+            commit: Some(head.into()),
+            brief: Some(brief(fields)),
+            ..HandoffInput::default()
+        };
+        let handed = self
+            .ledger
+            .work_handoff(&actor("1"), self.id, &handoff, None, None, false);
+        let sql = "UPDATE events SET payload_json = json_set(payload_json, '$.handoff.ready', json('true'))
+                    WHERE id = ?1";
+        let db = rusqlite::Connection::open(self.dir.path().join("ledger.db")).unwrap();
+        assert_eq!(db.execute(sql, [handed.unwrap().unwrap().id]).unwrap(), 1);
+    }
+
+    fn status(&self) -> String {
+        self.ledger.work_get(self.id, NOW).unwrap().unwrap().status
+    }
+
+    fn card(&self, head: &str) -> Card {
+        Card::of(&self.ledger, self.id, Some(head)).unwrap()
+    }
+}
+
+const NOT_SAID: &str = "not known: the lane does not say it";
+
+#[test]
+fn the_card_is_the_same_everywhere_and_an_empty_part_says_so() {
+    let head = "a".repeat(40);
+    let lane = Lane::new(&head);
+    let words = json!({"problem": "Ann waits", "solution": "she does not",
+        "effects": {"money": "none"}, "check_by_hand": ["look"],
+        "steps": [{"what": "tell ann", "when": "after", "deadline": "2028-02-29"},
+            {"what": "back it up", "when": "before"}]});
+    lane.words(words).unwrap();
+    let card = lane.card(&head);
+    assert_eq!(
+        json!(card),
+        json!({"problem": "Ann waits", "solution": "she does not",
+            "effects": {"users": NOT_SAID, "data": NOT_SAID, "money": "none",
+                "backend_cost": NOT_SAID, "could_go_wrong": NOT_SAID},
+            "steps": [{"what": "back it up", "when": "before", "deadline": null},
+                {"what": "look", "when": "before", "deadline": null},
+                {"what": "tell ann", "when": "after", "deadline": "2028-02-29"}]})
+    );
+    let steps = [
+        "before the merge, no deadline: back it up",
+        "before the merge, no deadline: look",
+        "after the merge, by 2028-02-29: tell ann",
+    ];
+    assert_eq!(decide(&lane).by_hand, steps);
+    let page = lane.page();
+    for step in steps {
+        says(&page, "Check by hand", Mark::Unchecked, step);
+    }
+    says(&page, "In short", Mark::Note, "problem: Ann waits");
+    says(
+        &page,
+        "In short",
+        Mark::Note,
+        &format!("backend cost: {NOT_SAID}"),
+    );
+    assert_eq!(page.card, Some(card));
+}
+
+#[test]
+fn new_words_win_over_the_ready_handoff_of_an_older_head() {
+    let (old, new) = ("a".repeat(40), "b".repeat(40));
+    let lane = Lane::new(&old);
+    lane.ready(
+        &old,
+        json!({"problem": "first", "solution": "s", "check_by_hand": ["old step"]}),
+    );
+    lane.words(json!({"problem": "second", "solution": "s", "check_by_hand": ["new step"]}))
+        .unwrap();
+    let old = lane.card(&old);
+    assert_eq!((&*old.problem, &*old.steps[0].what), ("first", "old step"));
+    let new = lane.card(&new);
+    assert_eq!((&*new.problem, &*new.steps[0].what), ("second", "new step"));
+    assert_eq!(new.steps.len(), 1);
+}
+
+#[test]
+fn a_lane_ready_before_the_card_stays_ready_and_its_card_says_what_is_missing() {
+    let head = "a".repeat(40);
+    let lane = Lane::new(&head);
+    lane.ready(&head, json!({"goal": "g", "check_by_hand": ["look"]}));
+    assert_eq!(lane.status(), "review");
+    let handoff = HandoffInput {
+        summary: "again".into(),
+        status: Some("review".into()),
+        ready: Some(true),
+        commit: Some(head.clone()),
+        brief: Some(brief(json!({"solution": "s"}))),
+        ..HandoffInput::default()
+    };
+    let again = lane
+        .ledger
+        .work_handoff(&actor("1"), lane.id, &handoff, None, None, false);
+    let Err(Refusal::InvalidInput(why)) = again.unwrap() else {
+        panic!("a handoff without a problem was taken");
+    };
+    let said = "the brief has no `problem`, which";
+    assert!(
+        why.contains(said) && why.contains("`chaperone work words 1 <file>`"),
+        "{why}"
+    );
+    assert_eq!(lane.status(), "review");
+    let card = lane.card(&head);
+    assert_eq!((&*card.problem, &*card.solution), (NOT_SAID, NOT_SAID));
+    assert_eq!(card.steps[0].what, "look");
+}
+
+#[test]
+fn a_secret_in_the_card_is_not_stored() {
+    let lane = Lane::new(&"a".repeat(40));
+    let secret = format!("ghp_{}", "a1".repeat(18));
+    let said = format!("it leaked {secret}");
+    let effects = json!({"users": said, "data": said, "money": said, "backend_cost": said,
+        "could_go_wrong": said});
+    let step = json!({"what": said, "when": "after"});
+    lane.words(json!({"problem": said, "solution": said, "effects": effects, "steps": [step]}))
+        .unwrap();
+    let words = json!(lane.ledger.lane_words(lane.id).unwrap()).to_string();
+    assert!(!words.contains(&secret), "{words}");
+    assert_eq!(words.matches("[redacted:github_token]").count(), 8);
+}
+
+#[test]
+fn a_steps_deadline_is_a_real_date() {
+    let lane = Lane::new(&"a".repeat(40));
+    let on = |day: &str| {
+        let step = json!({"what": "w", "when": "after", "deadline": day});
+        lane.words(json!({"problem": "p", "solution": "s", "steps": [step]}))
+    };
+    for day in ["2027-12-31", "2028-02-29", "2000-02-29"] {
+        on(day).unwrap();
+    }
+    for day in [
+        "2027-02-29",
+        "2100-02-29",
+        "2027-04-31",
+        "2027-13-01",
+        "2027-00-10",
+        "2027-01-00",
+        "2027-1-5",
+        "+027-01-05",
+        "tomorrow",
+        "",
+        "2027-01-0é",
+    ] {
+        let Err(Refusal::InvalidInput(why)) = on(day) else {
+            panic!("{day} was taken");
+        };
+        assert!(why.contains("steps[0].deadline is not a date"), "{why}");
+    }
+}
+
+#[test]
+fn a_chaperone_from_before_the_card_reads_a_handoff_that_has_one() {
+    #[derive(serde::Deserialize)]
+    struct Older {
+        goal: String,
+        check_by_hand: Vec<String>,
+    }
+    let now = brief(
+        json!({"goal": "g", "check_by_hand": ["look"], "problem": "p",
+        "solution": "s", "effects": {"users": "u"}, "steps": [{"what": "w", "when": "after"}]}),
+    );
+    let older: Older = serde_json::from_value(json!(now)).unwrap();
+    assert_eq!((&*older.goal, &*older.check_by_hand[0]), ("g", "look"));
+    let old = json!(brief(json!({"goal": "g"})));
+    assert!(old.get("problem").is_none() && old.get("steps").is_none());
+}
+
+#[test]
+fn a_handoff_keeps_the_stored_steps_of_the_kind_it_does_not_give() {
+    let dated = |what: &str| json!([{"what": what, "when": "after", "deadline": "2027-01-05"}]);
+    let merged = |own: Value| {
+        let words =
+            json!({"brief": {"check_by_hand": ["stored look"], "steps": dated("tell ann")}});
+        let words: Words = serde_json::from_value(words).unwrap();
+        let mut handoff = HandoffInput {
+            brief: Some(brief(own)),
+            ..HandoffInput::default()
+        };
+        handoff.or_words(words);
+        let brief = json!(handoff.brief);
+        (brief["check_by_hand"].clone(), brief["steps"].clone())
+    };
+    assert_eq!(
+        merged(json!({"check_by_hand": ["own look"]})),
+        (json!(["own look"]), dated("tell ann"))
+    );
+    assert_eq!(
+        merged(json!({"steps": dated("tell bo")})),
+        (json!(["stored look"]), dated("tell bo"))
+    );
 }

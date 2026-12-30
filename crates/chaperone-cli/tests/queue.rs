@@ -1040,7 +1040,7 @@ fn daisy_is_read_when_the_issue_is_queued_and_its_failure_refuses_nothing() {
 }
 
 #[test]
-fn a_github_issue_is_still_read_by_spawn_alone() {
+fn a_github_issue_goes_to_spawn_without_its_text() {
     let m = Machine::new("cat >\"$LOG.text\"");
     let body = m.path("spec.md");
     std::fs::write(&body, "## slice 1: s  (o/r#2)\ndone when: x\n").unwrap();
@@ -1050,7 +1050,7 @@ fn a_github_issue_is_still_read_by_spawn_alone() {
     let titled = [&add[..], &["--title", "t"]].concat();
     let refused = m.command(&titled).output().unwrap();
     assert!(!refused.status.success(), "{refused:?}");
-    assert_eq!(m.run(&add)["no_text"], Value::Null);
+    m.run(&add);
     m.run(&["queue", "run"]);
     let log = m.log();
     assert!(log.ends_with("--no-focus --spec o/r#1 o/r#2\n"), "{log}");
@@ -1239,8 +1239,8 @@ fn a_start_github_refused_for_its_limit_is_charged_to_no_item() {
     let m = Machine::new(
         "echo \"spawn: gh can't read o/r#1: GraphQL: API rate limit already exceeded\" >&2; exit 1",
     );
-    limited(&m, 4807);
     m.run(&["queue", "add", "o/r#1", "--direct"]);
+    limited(&m, 4807);
     let item = || m.run(&["queue", "list"])["items"][0].clone();
     for _ in 0..3 {
         let ran = m.run(&["queue", "run"]);
@@ -1303,4 +1303,61 @@ fn another_services_limit_is_the_tracker_items_own_failure() {
     m.run(&["queue", "run"]);
     assert_eq!(m.run(&["queue", "list"])["items"][0]["failed"], 1);
     assert!(!m.path("ledger.db.github-limit").exists());
+}
+
+#[test]
+fn a_github_issue_is_stored_with_its_text_and_queued_without_it_when_gh_fails() {
+    let m = Machine::new(STARTED);
+    let gh = |body: &str| {
+        common::program(m.path("bin/gh"), body);
+    };
+    gh(
+        r#"[ "$*" = "issue view 2 -R o/r --json title,body,author,createdAt" ] &&
+        echo '{"title":"slow","body":"Ann waits.","author":{"login":"ann"},"createdAt":"2026-12-01T10:00:00Z"}'"#,
+    );
+    let added = m.run(&["queue", "add", "o/r#2"]);
+    assert_eq!(added["no_text"], Value::Null, "{added}");
+    let ledger = Ledger::open(&m.path("ledger.db")).unwrap();
+    let text = ledger.queue_text("o/r#2").unwrap().unwrap();
+    assert_eq!(
+        (&*text.title, text.body.as_deref()),
+        ("slow", Some("Ann waits."))
+    );
+
+    gh("echo 'no route' >&2; exit 1");
+    let why = m.run(&["queue", "add", "o/r#3"])["no_text"].to_string();
+    assert!(
+        why.contains("no route") && why.contains("its lane reads them again"),
+        "{why}"
+    );
+    let items = m.run(&["queue", "list"])["items"].clone();
+    assert_eq!(
+        (&items[0]["title"], &items[1]["key"]),
+        (&json!("slow"), &json!("o/r#3"))
+    );
+
+    m.run(&[
+        "work",
+        "create",
+        "--title=t",
+        "--source=github",
+        "--source-id=o/r#2",
+    ]);
+    m.run(&["work", "claim", "1"]);
+    let claimed = m.claimed_text();
+    let error = claimed["error"].as_str().unwrap();
+    assert!(
+        error.contains("no route") && claimed["body"].is_null(),
+        "{claimed}"
+    );
+    let item = ledger.work_get(1, &ledger.now().unwrap()).unwrap().unwrap();
+    let goal = chaperone_core::review::goal(&ledger, &item).unwrap();
+    for said in [
+        "could not be read when the lane was claimed",
+        "from the issue as it was queued",
+        "Ann waits.",
+    ] {
+        assert!(goal.contains(said), "no {said:?}: {goal}");
+    }
+    assert!(!goal.contains("as the tracker held it"), "{goal}");
 }

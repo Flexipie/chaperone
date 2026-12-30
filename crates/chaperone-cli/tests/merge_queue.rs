@@ -177,6 +177,8 @@ fn a_queued_lane_that_is_not_ready_waits_for_the_queue_and_not_for_the_owner() {
     s.pr(Some(queued(2, "QUEUED")));
     let why = "position 2 in the merge queue, waiting";
     assert_eq!(s.inbox(), [["ready", "merging", why]]);
+    let row = s.ok(&["inbox", "--json"])["data"]["items"][0].take();
+    assert!(row["card"]["problem"].is_string(), "{row}");
 }
 
 #[test]

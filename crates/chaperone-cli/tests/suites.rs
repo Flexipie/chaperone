@@ -195,7 +195,8 @@ impl Setup {
             json!({"check": "merge_verdict", "head_sha": head, "decision": "yes"}),
         ]);
         let handoff = json!({"summary": "s", "commit": head, "pull_request": "o/r#9", "ready": true,
-            "status": "review", "next_action": "needs you: review and merge o/r#9"});
+            "status": "review", "next_action": "needs you: review and merge o/r#9",
+            "brief": {"problem": "p", "solution": "s"}});
         std::fs::write(self.path("handoff"), handoff.to_string()).unwrap();
         let file = self.path("handoff").display().to_string();
         self.on("server", &["work", "handoff", "1", &file]);

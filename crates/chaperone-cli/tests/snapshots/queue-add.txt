@@ -1,27 +1,72 @@
 Put an issue at the end of the queue. Refused when it is in the queue, a lane has it or its work is over, on another machine in machines.toml too, as last read: `unchecked` names one not read. A machine without that file cannot look, and takes a key another one has. In a repo that is not at `auto` it does not start: `will_not_start` has the command that changes that
 
+It reads a GitHub issue's text with gh, a tracker's with daisy: `no_text` says why when it could not
+
 Usage: chaperone queue add [OPTIONS] <KEY>
 
 Arguments:
-  <KEY>  owner/repo#N, or a tracker key (TEAM-123)
+  <KEY>
+          owner/repo#N, or a tracker key (TEAM-123)
 
 Options:
-      --db <DB>                    Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --machine <MACHINE>          The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
-      --repo <REPO>                Where the lane runs: owner/name or a path to its checkout (default: the repo of an owner/repo#N key; a tracker key needs it)
-      --format <FORMAT>            Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --label <LABEL>              A name to group items by, one line
-      --after <KEY>                Wait until this key's work item is merged or done, or, for a GitHub key with no lane anywhere, until GitHub calls it completed or merged (repeat the flag for more)
-      --title <TEXT>               The issue's title, for a tracker key this machine's daisy app cannot read
-      --source-text-stdin          Read the issue's title and text from stdin, as JSON {"title", "body"}: its lane starts and its reviewers read it on a machine without daisy
-      --reason <TEXT>              Why the work exists, in one to three plain sentences on one line: what happened or who asked, and what goes wrong without it. The merge page and the review start with it
-      --when <TEXT>                When that happened or was asked
-      --link <URL>                 Where it is written down: the message, the error, the lane or the measurement (default: the issue)
-      --agent <AGENT>              The CLI that runs the lane, not you: see --actor-agent [possible values: claude, codex, cursor]
-      --direct                     Straight to a lane: the repo's orchestrator plans nothing first
-      --approve                    Start it only once you approved the orchestrator's plan: an answer to its question that does not begin with yes, ok or approved sends the plan back
-      --full-send                  Turn full send on for it and the lane that starts from it: see `queue full-send`
-      --actor-agent <ACTOR_AGENT>  Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --said <WORDS>               The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
-      --asked <QUESTION>           In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
-  -h, --help                       Print help
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --machine <MACHINE>
+          The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
+
+      --repo <REPO>
+          Where the lane runs: owner/name or a path to its checkout (default: the repo of an owner/repo#N key; a tracker key needs it)
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+      --label <LABEL>
+          A name to group items by, one line
+
+      --after <KEY>
+          Wait until this key's work item is merged or done, or, for a GitHub key with no lane anywhere, until GitHub calls it completed or merged (repeat the flag for more)
+
+      --title <TEXT>
+          The issue's title, for a tracker key this machine's daisy app cannot read
+
+      --source-text-stdin
+          Read the issue's title and text from stdin, as JSON {"title", "body"}: its lane starts and its reviewers read it on a machine without daisy
+
+      --reason <TEXT>
+          Why the work exists, in one to three plain sentences on one line: what happened or who asked, and what goes wrong without it. The merge page shows it and the review starts with it
+
+      --when <TEXT>
+          When that happened or was asked
+
+      --link <URL>
+          Where it is written down: the message, the error, the lane or the measurement (default: the issue)
+
+      --agent <AGENT>
+          The CLI that runs the lane, not you: see --actor-agent
+          
+          [possible values: claude, codex, cursor]
+
+      --direct
+          Straight to a lane: the repo's orchestrator plans nothing first
+
+      --approve
+          Start it only once you approved the orchestrator's plan: an answer to its question that does not begin with yes, ok or approved sends the plan back
+
+      --full-send
+          Turn full send on for it and the lane that starts from it: see `queue full-send`
+
+      --actor-agent <ACTOR_AGENT>
+          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+
+      --said <WORDS>
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+
+      --asked <QUESTION>
+          In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+
+  -h, --help
+          Print help (see a summary with '-h')

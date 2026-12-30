@@ -61,14 +61,16 @@ pub(crate) fn of(ledger: &Ledger, item: &WorkItem) -> Result<Why, LedgerError> {
         });
     }
     let mut source = source_text(ledger, item.id)?;
-    if source.is_null()
+    let mut said = "from the issue, in its own words".to_string();
+    if (source.is_null() || source["error"].is_string())
         && let Some((text, ..)) = queued(ledger, item, "source_text")?
     {
         source = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+        said = "from the issue as it was queued, in its own words".into();
     }
     if source.is_null() {
         let why = "nobody recorded it, and no issue text is stored: a GitHub issue is read when \
-                   its lane starts";
+                   it is queued and when its lane starts";
         return Ok(Why::Unknown(why.into()));
     }
     if let Some(e) = source["error"].as_str() {
@@ -80,7 +82,6 @@ pub(crate) fn of(ledger: &Ledger, item: &WorkItem) -> Result<Why, LedgerError> {
         let why = "nobody recorded it, and no issue text says it before its done-when";
         return Ok(Why::Unknown(why.into()));
     };
-    let mut said = "from the issue, in its own words".to_string();
     if let Some(author) = source["author"].as_str() {
         said += &format!(", by {author}");
     }

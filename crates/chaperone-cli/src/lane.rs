@@ -1,6 +1,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
+use chaperone_core::card::NO_CARD;
 use chaperone_core::checks::{LaneCheck, LaneFinding, NOTE_CHARS};
 use chaperone_core::ledger::{Evidence, Ledger};
 use chaperone_core::usage::new_cached_total;
@@ -67,6 +68,9 @@ fn before_merge(story: LaneStory, text: bool) -> Result<Outcome, CliError> {
     let mut out = format!("{title}\n{pr} at {}\n", short(page.head.as_deref()));
     let _ = writeln!(out, "{}", page.merges.said());
     out += "✓ shown  ! wrong  ? not checked, or yours to check\n";
+    if page.card.is_none() {
+        let _ = writeln!(out, "? {NO_CARD}");
+    }
     for s in &page.sections {
         let rows = s.rows.iter();
         let rows = rows.map(|r| format!("{} {}", symbol(r.mark), r.text));

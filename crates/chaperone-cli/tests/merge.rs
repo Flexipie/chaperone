@@ -1348,7 +1348,7 @@ fn an_orchestrator_merges_no_lane_that_has_not_answered_an_overruled_choice() {
     }
     let handoff = lane.dir.path().join("handoff.json");
     let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head,
-        "pull_request": "o/r#1"});
+        "pull_request": "o/r#1", "brief": {"problem": "p", "solution": "s"}});
     std::fs::write(&handoff, ready.to_string()).unwrap();
     let (ok, out) = lane.run("lane", &["work", "handoff", "1", handoff.to_str().unwrap()]);
     assert!(ok, "{out}");

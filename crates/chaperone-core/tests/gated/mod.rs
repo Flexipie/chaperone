@@ -10,7 +10,7 @@ use chaperone_core::ledger::{
     Actor, Applied, EventKind, Finding, Findings, Ledger, Mutation, Payload, Refusal,
 };
 use chaperone_core::pipeline::{self, Fact};
-use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput};
+use chaperone_core::work::{Brief, ClaimInput, CreateInput, HandoffInput};
 use serde_json::{Map, Value, json};
 
 pub const HEAD: &str = "abc1234abc1234abc1234abc1234abc1234abc12";
@@ -298,6 +298,11 @@ impl Gated {
             status: Some(status.into()),
             commit: Some(commit.into()),
             ready: (status == "review").then_some(true),
+            brief: Some(Brief {
+                problem: "p".into(),
+                solution: "s".into(),
+                ..Brief::default()
+            }),
             ..HandoffInput::default()
         };
         let h = self

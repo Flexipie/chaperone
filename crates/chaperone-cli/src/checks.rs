@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::bots;
+use chaperone_core::card::Card;
 use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FITS, FindingMove,
@@ -671,14 +672,14 @@ fn runs_tests(facts: &FactBundle) -> bool {
 }
 
 pub(crate) fn ask_words(ledger: &Ledger, work: i64) -> Result<Option<String>, CliError> {
-    Ok(ledger.lane_words(work)?.is_none().then(|| {
-        format!(
+    Ok(match ledger.lane_words(work)? {
+        Some(words) => words.brief.no_card(work),
+        None => Some(format!(
             "The lane has not said what its PR needs. Store it now, `verify` does not wait for \
-             it: `chaperone work words {work} <file>`, JSON with `summary` (what changed and what \
-             proves it) and `brief` {{`goal`, `merge_case`, `decisions`, `look_at`, \
-             `check_by_hand`}}. `pr open` and the ready handoff use it."
-        )
-    }))
+             it: `chaperone work words {work} <file>` (its --help has the form). `pr open` and the \
+             ready handoff use it."
+        )),
+    })
 }
 
 fn no_room_stops(ledger: &Ledger, actor: &Actor, work: i64, why: &str) -> Result<(), CliError> {
@@ -1699,6 +1700,45 @@ pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome
     one(ledger.merge_approve(work, head)??)
 }
 
+const MADE_BY: &str = "Made by `chaperone pr open` from the ledger.";
+const BY_HAND_HEAD: &str = "\nCheck by hand:\n";
+
+fn by_hand(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliError> {
+    let steps = Card::of(ledger, item.id, Some(head))?.by_hand();
+    let steps: String = steps.iter().map(|step| format!("- {step}\n")).collect();
+    Ok(match steps.is_empty() {
+        true => steps,
+        false => BY_HAND_HEAD.to_string() + &steps,
+    })
+}
+
+/// Writes the body `pr open` gave `pr` again when its steps by hand are not the card's.
+pub(crate) fn same_steps(
+    ledger: &Ledger,
+    db: &Path,
+    item: &WorkItem,
+    pr: &str,
+    head: &str,
+) -> Result<(), CliError> {
+    if review::pr_rounds(ledger, item.id)?.is_none() {
+        return Ok(());
+    }
+    let (repo, n) = pr.rsplit_once('#').unwrap_or_default();
+    let path = format!("repos/{repo}/pulls/{n}");
+    let args = ["api", &path, "--jq", ".body"];
+    let body = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "");
+    let body = body.map_err(CliError::Internal)?.replace("\r\n", "\n");
+    let hand = by_hand(ledger, item, head)?;
+    let same = match hand.is_empty() {
+        true => !body.contains(BY_HAND_HEAD),
+        false => body.contains(&(hand + "\n")),
+    };
+    if same || !body.contains(MADE_BY) {
+        return Ok(());
+    }
+    rewrite_body(ledger, db, item, pr, head)
+}
+
 /// A GitHub lane's issue is closed as `#N` only when `pr` (the PR, once it
 /// exists) is in the issue's repo.
 fn pr_body(
@@ -1712,7 +1752,6 @@ fn pr_body(
     let handoff = ledger.work_handoffs(item.id)?.pop().map(|h| h.handoff);
     let (brief, questions) = handoff.map_or((None, vec![]), |h| (h.brief, h.open_questions));
     let goal = brief.map(|b| b.goal).filter(|g| !g.is_empty());
-    let mut hand = String::new();
     let mut body = match ledger.lane_words(item.id)? {
         None => goal.unwrap_or(item.title.clone()) + "\n\n",
         Some(words) => {
@@ -1722,9 +1761,6 @@ fn pr_body(
                 let lines: Vec<String> =
                     brief.decisions.iter().map(|d| format!("- {d}\n")).collect();
                 said += &format!("Decisions:\n{}\n", lines.concat());
-            }
-            for i in &brief.check_by_hand {
-                hand += &format!("- {i}\n");
             }
             if let Some(at) = words.commit.filter(|at| at != head) {
                 said += &format!(
@@ -1754,18 +1790,7 @@ fn pr_body(
         let local = pr_repo.is_some_and(|r| r.eq_ignore_ascii_case(repo));
         body += &format!("Closes {}#{n}\n\n", if local { "" } else { repo });
     }
-    if let Some(c) = cases::on_head(ledger, item.id, head)? {
-        let items = c.rest.get("to_owner").and_then(Value::as_array);
-        for i in items.into_iter().flatten() {
-            hand += &format!("- {}\n", i.as_str().unwrap_or_default());
-        }
-    }
-    for i in review::owner_fixed(ledger, item.id)? {
-        hand += &format!("- {i}\n");
-    }
-    if !hand.is_empty() {
-        hand = format!("\nCheck by hand:\n{hand}");
-    }
+    let hand = by_hand(ledger, item, head)?;
     let mut reviewed = String::new();
     if let Some((_, v)) = verdict::newest(ledger, item.id, verdict::EVENT_CHECK, head)? {
         let why = v
@@ -1990,7 +2015,7 @@ fn pr_body(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
          {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
-         Made by `chaperone pr open` from the ledger.\n",
+         {MADE_BY}\n",
         diff["code_lines"],
         diff["test_lines"],
         diff["files"],

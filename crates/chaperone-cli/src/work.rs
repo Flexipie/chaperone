@@ -31,7 +31,7 @@ use crate::lanes;
 use crate::machines::Machines;
 use crate::merge::in_agent_session;
 use crate::orchestrate;
-use crate::output::{CliError, Meta, Outcome};
+use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::tail;
 use crate::update;
 
@@ -464,9 +464,14 @@ pub(crate) fn hand_off(
     let wt = item.worktree_path.as_deref().map(Path::new);
     let wt = wt.filter(|wt| wt.is_absolute());
     let url = input.pull_request.as_deref().and_then(crate::checks::pr_of);
-    let (Some(pr), Some(wt)) = (item.pr_ref.or(url), wt) else {
+    let (Some(pr), Some(wt)) = (item.pr_ref.clone().or(url), wt) else {
         return one(out);
     };
+    if let Some(at) = head.or(input.commit)
+        && let Err(e) = crate::checks::same_steps(ledger, db, &item, &pr, &at)
+    {
+        out["pr_body_error"] = json!(ErrorBody::from_cli(&e).message);
+    }
     out["reviewers"] = match crate::checks::request_reviewers(wt, &pr) {
         Ok(requested) => json!({"requested": requested}),
         Err(error) => json!({"error": error}),
@@ -642,24 +647,19 @@ fn source_text(item: &WorkItem, supplied: Option<Value>) -> Option<Value> {
     else {
         return supplied;
     };
-    let read = || {
-        let args = [
-            "issue",
-            "view",
-            n,
-            "-R",
-            repo,
-            "--json",
-            "title,body,author,createdAt",
-        ];
-        let out = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "")?;
-        let v: Value = serde_json::from_str(&out).map_err(|e| format!("gh issue view: {e}"))?;
-        Ok(
-            json!({"title": v["title"], "body": v["body"], "from": "harness",
-            "author": v["author"]["login"], "created_at": v["createdAt"]}),
-        )
-    };
-    Some(read().unwrap_or_else(|e: String| supplied.unwrap_or_else(|| json!({"error": e}))))
+    let read = github_issue(repo, n);
+    Some(read.unwrap_or_else(|e| supplied.unwrap_or_else(|| json!({"error": e}))))
+}
+
+pub(crate) fn github_issue(repo: &str, n: &str) -> Result<Value, String> {
+    let fields = "title,body,author,createdAt";
+    let args = ["issue", "view", n, "-R", repo, "--json", fields];
+    let out = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "")?;
+    let v: Value = serde_json::from_str(&out).map_err(|e| format!("gh issue view: {e}"))?;
+    Ok(
+        json!({"title": v["title"], "body": v["body"], "from": "harness",
+        "author": v["author"]["login"], "created_at": v["createdAt"]}),
+    )
 }
 
 /// [`take_sweep`] now.

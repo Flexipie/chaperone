@@ -1,6 +1,7 @@
 mod home;
 
 use chaperone_core::bots::of_key;
+use chaperone_core::card::NO_CARD;
 use chaperone_core::queue::Level;
 use chaperone_core::usage::new_cached_total;
 use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
@@ -10,7 +11,7 @@ use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::app::{
     Act, App, Dialog, Issue, KEYS, Key, New, Step, TABS, Tab, item, lane_id, needs_owner, repo_name,
@@ -24,7 +25,7 @@ use super::theme::{
 };
 use chaperone_core::decide::Decide;
 
-use crate::inbox::{decide, span};
+use crate::inbox::{by_hand, decide, span};
 use crate::lane::{COUNTED, spent, started};
 use crate::lanes::MERGING;
 use crate::orchestrate::ago;
@@ -567,7 +568,7 @@ impl Ui<'_> {
                 }
                 out.strong("Order", str(row, "order"));
                 out.field("Why safe", str(brief, "merge_case"));
-                out.list("By hand", &brief["check_by_hand"]);
+                out.list("By hand", &json!(by_hand(row)));
             }
             "choice" => {
                 out.strong("Chosen", str(row, "choice"));
@@ -2087,6 +2088,9 @@ fn before_merge(out: &mut Prose, page: &MergePage, commit: &str, github: Option<
     if !page.head.as_deref().is_some_and(|h| h.starts_with(commit)) {
         let moved = "the lane handed off another commit since: esc, then m again";
         out.point(WRONG.fg(BAD), moved, Style::new());
+    }
+    if page.card.is_none() {
+        out.point(ASKS.fg(NEEDS), NO_CARD, Style::new());
     }
     for s in &page.sections {
         out.head(&s.name);

@@ -906,8 +906,9 @@ fn pr_open_lists_the_cases_to_check_by_hand() {
     );
     lane.run("lane", &["pr", "open", "--work", "1"]);
     let body = lane.file("body.md");
-    let hand = "\nCheck by hand:\n- s (hand: a screen)\n- g (run): no case line in the smoke\n\
-        - owner: drops a table: the recheck says the fix answers it: lib.rs:2; the owner confirms\n";
+    let hand = "\nCheck by hand:\n- before the merge, no deadline: s (hand: a screen)\n\
+        - before the merge, no deadline: g (run): no case line in the smoke\n\
+        - before the merge, no deadline: owner: drops a table: the recheck says the fix answers it: lib.rs:2; the owner confirms\n";
     assert!(body.contains(hand), "{body}");
     assert!(body.contains(&format!("- Verdict: {why}\n")), "{body}");
 }
@@ -1042,7 +1043,9 @@ fn pr_open_shows_the_words_the_lane_stored() {
     };
     let said = |summary: &str| {
         json!({"summary": summary, "brief": {"goal": "the goal", "merge_case": "small",
-            "decisions": ["chose a", "chose b"], "check_by_hand": ["the look"]}})
+            "decisions": ["chose a", "chose b"], "check_by_hand": ["the look"],
+            "problem": "it is slow", "solution": "it is fast",
+            "steps": [{"what": "tell ann", "when": "after", "deadline": "2027-01-05"}]}})
     };
     assert_eq!(words("lane", said("first")).0, 0);
     let (code, out) = words("lane", said("second"));
@@ -1051,6 +1054,8 @@ fn pr_open_shows_the_words_the_lane_stored() {
     for (field, why) in [
         ("goal", "goal is empty"),
         ("merge_case", "merge_case is empty"),
+        ("problem", "problem is empty"),
+        ("solution", "solution is empty"),
     ] {
         let mut bad = said("third");
         bad["brief"][field] = json!(" ");
@@ -1065,7 +1070,9 @@ fn pr_open_shows_the_words_the_lane_stored() {
     let body = lane.file("body.md");
     let start = "the goal\n\nsecond\n\nDecisions:\n- chose a\n- chose b\n\n- Risk: ";
     assert!(body.starts_with(start), "{body}");
-    assert!(body.contains("\nCheck by hand:\n- the look\n"), "{body}");
+    let hand = "\nCheck by hand:\n- before the merge, no deadline: the look\n\
+        - after the merge, by 2027-01-05: tell ann\n";
+    assert!(body.contains(hand), "{body}");
 
     git(
         &lane.wt,
