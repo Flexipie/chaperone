@@ -2434,7 +2434,11 @@ fn merged_with(s: &Setup, machine: &str, steps: Value) {
 fn a_step_after_a_merge_there_is_closed_from_here_in_the_owners_words() {
     let s = Setup::new(BOTH);
     let step = |what: &str| json!({"what": what, "when": "after", "deadline": "2020-01-02"});
-    merged_with(&s, "server", json!([step("rotate ann's key"), step("-x")]));
+    merged_with(
+        &s,
+        "server",
+        json!([step("rotate ann's key"), step("--drop it")]),
+    );
     let shown = s.inbox();
     let row = "overdue  server:o/server#1  by 2020-01-02, after the merge of o/server#9: \
         rotate ann's key (chaperone never runs it)";
@@ -2458,7 +2462,8 @@ fn a_step_after_a_merge_there_is_closed_from_here_in_the_owners_words() {
         true
     );
 
-    let own = ["step", "not_needed", "server:o/server#9", "--", "-x"];
+    assert!(shown.contains("server:o/server#9 '--drop it'"), "{shown}");
+    let own = ["step", "not_needed", "server:o/server#9", "--drop it"];
     let out = s.run("laptop", "owner", &own);
     assert!(out.status.success(), "{out:?}");
     let shown = s.inbox();

@@ -172,3 +172,24 @@ fn the_owners_first_word_stands_and_only_theirs_counts() {
     assert!(message.ends_with("it is not_needed"), "{message}");
     assert!(open(&ledger).is_empty());
 }
+
+#[test]
+fn a_reopened_lanes_next_pr_does_not_bring_back_the_steps_of_the_first() {
+    let (_dir, _path, ledger) = common::ledger();
+    let id = lane(&ledger);
+    let reopen = || {
+        event(
+            &ledger,
+            id,
+            EventKind::LaneReopened,
+            json!({"reason": "again"}),
+        )
+    };
+    words(&ledger, id, json!([after("rotate the key")]));
+    reopen();
+    merge(&ledger, id, "o/r#7");
+    assert_eq!(open(&ledger), [is("o/r#7", "rotate the key")]);
+    reopen();
+    merge(&ledger, id, "o/r#8");
+    assert_eq!(open(&ledger), [is("o/r#7", "rotate the key")]);
+}

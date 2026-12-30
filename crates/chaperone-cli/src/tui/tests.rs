@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{
 use ratatui::style::{Color, Modifier};
 use serde_json::{Value, json};
 
-use super::app::{Act, App, Dialog, Step, Tab};
+use super::app::{Act, App, Dialog, Step, Tab, item, lane_id};
 use super::data::{
     Binary, Job, Read, Snapshot, keep_known, lasted, local, says, snapshot, tell_orchestrator,
 };
@@ -1924,6 +1924,21 @@ fn a_step_after_a_merge_has_its_own_group_and_says_how_to_close_it() {
     for text in ["To do after a merge", "Overdue", "o/r#7: rotate", close] {
         assert!(shown.contains(text), "{text}: {shown}");
     }
+}
+
+#[test]
+fn steps_of_one_lane_are_apart_and_hide_nothing_the_lane_waits_for() {
+    let step = |n: i64| {
+        json!({"group": "step", "state": "to do", "work_id": 1, "key": "o/r#1", "machine": "m",
+            "why": format!("step {n}"), "close_with": format!("chaperone step done o/r#7 '{n}'")})
+    };
+    assert_ne!(item(&step(1)), item(&step(2)));
+    let stuck = json!({"group": "blocked", "state": "red CI", "work_id": 1, "key": "o/r#1",
+        "machine": "m", "why": "tests fail"});
+    let app = app(vec![step(1), step(2), stuck], vec![]);
+    let row = &app.all(Tab::Inbox)[0];
+    let waits = app.waiting(lane_id(row).unwrap()).unwrap();
+    assert_eq!(waits["group"], "blocked");
 }
 
 #[test]

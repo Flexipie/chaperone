@@ -510,7 +510,7 @@ pub fn lane_id(row: &Value) -> Option<LaneId<'_>> {
     Some((str(row, "machine"), row["work_id"].as_i64()?))
 }
 
-type Identity = ([Value; 8], bool);
+type Identity = ([Value; 9], bool);
 
 /// A row and its state: one that turns from stuck to ready asks something else.
 pub type Item = (Identity, Value);
@@ -527,7 +527,15 @@ fn bot_key(bot: &Value) -> (String, String, String) {
 
 fn identity(row: &Value) -> Identity {
     let fields = [
-        "machine", "work_id", "id", "repo", "key", "tool", "name", "number",
+        "machine",
+        "work_id",
+        "id",
+        "repo",
+        "key",
+        "tool",
+        "name",
+        "number",
+        "close_with",
     ];
     (fields.map(|f| row[f].clone()), row["group"] == "repo")
 }
@@ -844,8 +852,8 @@ impl App {
     }
 
     pub fn waiting<'a>(&'a self, lane: LaneId<'_>) -> Option<&'a Value> {
-        let owners = self.asks_of(lane).find(|r| needs_owner(r));
-        owners.or_else(|| self.asks_of(lane).next())
+        let asks = || self.asks_of(lane).filter(|r| r["group"] != "step");
+        asks().find(|r| needs_owner(r)).or_else(|| asks().next())
     }
 
     pub fn lane(&self, lane: LaneId) -> Option<&Value> {

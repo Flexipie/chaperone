@@ -121,7 +121,7 @@ This guards honest agents: names and sessions are read as declared, and a proces
 - **The owner's yes.** The commands with `--said` in their help are the owner's, whole or in part. An agent runs one on their
   yes: `--said` with their words as typed in its chat ([ADR 0577](decisions/0577-the-owners-yes-in-chat.md)), or `--asked`
   with the question that had the command, when the answer starts with yes, ok or approved and is no option but its yes. It then runs as `owner`, with every gate as it is. For another machine only
-  `answer <machine>:<id>`, `merge` and `approve` with `--machine`, and a `decision` it keeps take `--said`: checked here,
+  `answer <machine>:<id>`, `step`, `merge` and `approve` with `--machine`, and a `decision` it keeps take `--said`: checked here,
   then there against its own ledger.
 - **A held lane.** `work update`, `work handoff` and its other writes take the pair with its live lease, else `conflict`.
 

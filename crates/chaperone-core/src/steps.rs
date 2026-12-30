@@ -40,7 +40,8 @@ fn answer_key(pr: &str, step: &str) -> String {
     format!("step:{}:{digest:x}", pr.to_lowercase())
 }
 
-/// Of the newest card before each merge: a handoff after it may have none, or another PR's.
+/// Of the newest card before each merge: a handoff after it may have none, or another PR's. A lane
+/// reopened after a merge starts with no card.
 fn read(conn: &Connection) -> Result<Vec<StepAfter>, LedgerError> {
     let mut stmt = conn.prepare(
         "SELECT l.id, l.source_id, l.repo_slug, l.title, m.payload_json->>'$.pr',
@@ -48,6 +49,10 @@ fn read(conn: &Connection) -> Result<Vec<StepAfter>, LedgerError> {
            (SELECT coalesce(c.payload_json->'$.words.brief.steps',
                      c.payload_json->'$.handoff.brief.steps') FROM events c
              WHERE c.lane_id = m.lane_id AND c.id < m.id
+               AND c.id > coalesce((SELECT min(r.id) FROM events r
+                 WHERE r.lane_id = m.lane_id AND r.kind = 'lane.reopened' AND r.id < m.id
+                   AND r.id > (SELECT max(p.id) FROM events p WHERE p.lane_id = m.lane_id
+                     AND p.kind = 'pr.merged' AND p.id < m.id)), 0)
                AND (c.payload_json->'$.words.brief' IS NOT NULL
                  OR c.payload_json->'$.handoff.brief' IS NOT NULL
                    AND c.payload_json->>'$.handoff.ready' = 1

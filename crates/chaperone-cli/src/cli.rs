@@ -289,6 +289,7 @@ pub enum Cmd {
         #[arg(value_parser = step_pr)]
         pr: (Option<String>, String),
         /// The step itself, in the words `inbox` shows
+        #[arg(allow_hyphen_values = true)]
         step: String,
         #[arg(long, hide = true)]
         said_stdin: bool,
