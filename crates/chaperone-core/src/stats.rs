@@ -420,8 +420,7 @@ impl Lane {
         self.reviews.iter().any(|r| r.over_cap)
     }
 
-    /// None is not zero rounds: older pipelines recorded no tidy. One without the passes has
-    /// the commits its diff read.
+    /// None is not zero rounds: older pipelines recorded no tidy.
     fn verify_rounds(&self) -> Option<usize> {
         let id = self.pipeline_id.as_deref();
         let rounds = match id.and_then(pipeline::by_id).is_none_or(crate::tidy::runs) {
