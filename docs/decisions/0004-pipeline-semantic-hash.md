@@ -66,6 +66,9 @@ hash unmoved, until no lane is on it.
 Amended for #650 (2026-12-26): lean8 is the default a claim stamps, and the id edited in place. lean7 and lean6 stay
 embedded, their hashes unmoved, each until no lane is on it.
 
+Amended for #874 (2026-12-30): lean9, lean8 without the passes that tidy comments and docs, is embedded beside it and is
+not the default. One of the two goes once #836 has compared their lanes.
+
 ## Alternatives considered
 
 - **An RFC 8785 crate.** Its only gain over the writer above is the float and Unicode

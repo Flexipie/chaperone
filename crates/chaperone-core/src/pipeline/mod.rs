@@ -227,11 +227,12 @@ const PROMPT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-static EMBEDDED: LazyLock<[Pipeline; 3]> = LazyLock::new(|| {
+static EMBEDDED: LazyLock<[Pipeline; 4]> = LazyLock::new(|| {
     let lean8 = include_str!("../../../../pipelines/lean8.toml");
+    let lean9 = include_str!("../../../../pipelines/lean9.toml");
     let lean7 = include_str!("../../../../pipelines/lean7.toml");
     let lean6 = include_str!("../../../../pipelines/lean6.toml");
-    [lean8, lean7, lean6].map(|src| {
+    [lean8, lean9, lean7, lean6].map(|src| {
         Pipeline::load_with_prompts(src, PROMPT_FILES)
             .expect("the embedded pipelines load (each_loads_with_pinned_hash)")
     })
@@ -299,6 +300,7 @@ mod tests {
     const LEAN6_HASH: &str = "ea6f2985030ea83a8903228dba7583f1bfc7876d082df7d17e0621a60582d004";
     const LEAN7_HASH: &str = "8c37b2849e451402048887c006b695c1b9d2d6a7b07e8b461ef4d780f10e42c7";
     const LEAN8_HASH: &str = "95282928145ecfa0946beafc83b02e98b8d58e8f213524e251f6cb8b027890ad";
+    const LEAN9_HASH: &str = "b2d912a88db51c942a6a91efc001513a3b79cde5f7eab44275b6547a37ed8616";
 
     const MINI: &str = r#"
 schema = 1
@@ -351,7 +353,7 @@ requires = ["a"]
         assert!(RETIRED.iter().all(|id| by_id(id).is_none()));
         assert_eq!(current().id, "lean8");
         let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
-        assert_eq!(ids, ["lean8", "lean7", "lean6"]);
+        assert_eq!(ids, ["lean8", "lean9", "lean7", "lean6"]);
     }
 
     /// The hash of every open lane's stamp: only a change of behaviour moves it.
@@ -361,15 +363,20 @@ requires = ["a"]
             ("lean6", LEAN6_HASH),
             ("lean7", LEAN7_HASH),
             ("lean8", LEAN8_HASH),
+            ("lean9", LEAN9_HASH),
         ] {
             let p = by_id(id).unwrap();
             assert_eq!((p.id.as_str(), p.hash.as_str()), (id, hash));
             let review = crate::review::plan(p).unwrap();
             assert_eq!((review.attempts, review.rounds), (2, 1));
             assert_eq!((review.recheck.1, review.extra_rechecks), (2, 1));
-            assert!(crate::tidy::plan(p).is_ok());
+            assert_eq!(crate::tidy::plan(p).is_ok(), id != "lean9");
+            assert_eq!(crate::tidy::runs(p), id != "lean9");
             assert_eq!(crate::tidy::applies(p), id != "lean6");
-            assert_eq!(crate::cases::send_backs(p), i64::from(id != "lean8"));
+            assert_eq!(
+                crate::cases::send_backs(p),
+                i64::from(["lean6", "lean7"].contains(&id))
+            );
         }
         assert!(crate::explain::plan().unwrap().runner.tools.is_empty());
     }
@@ -380,6 +387,24 @@ requires = ["a"]
             .replace("send_backs = 1\n", "")
             .replace("\"lean7\"", "\"lean8\"");
         assert_eq!(hash(&lean7), LEAN8_HASH);
+    }
+
+    #[test]
+    fn lean9_is_lean8_without_the_tidy_passes() {
+        let [mut lean8, lean9] = ["lean8", "lean9"].map(|id| by_id(id).unwrap().clone());
+        lean8.limits.retain(|k, _| !k.starts_with("tidy_"));
+        lean8.runners.retain(|k, _| !k.starts_with("tidy_"));
+        lean8.checks.retain(|k, _| !k.starts_with("tidy_"));
+        let stamp = Pred::Eq {
+            field: "pipeline.id".into(),
+            value: Literal::Str("lean9".into()),
+        };
+        lean8.gates.get_mut("stamp_ok").unwrap().pred = stamp;
+        assert_eq!(lean9.limits, lean8.limits);
+        assert_eq!(lean9.runners, lean8.runners);
+        assert_eq!(lean9.checks, lean8.checks);
+        assert_eq!(lean9.gates, lean8.gates);
+        assert_eq!(lean9.transitions, lean8.transitions);
     }
 
     #[test]

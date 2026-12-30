@@ -1121,6 +1121,21 @@ fn pr_open_lists_what_was_fixed_and_what_was_kept() {
 }
 
 #[test]
+fn pr_open_says_nothing_of_passes_the_pipeline_does_not_have() {
+    for (id, said) in [("lean8", true), ("lean9", false)] {
+        let lane = lane(&[], "");
+        common::restamp(&lane.db, 1, id);
+        let open = ["pr", "open", "--work", "1"];
+        lane.run("lane", &open);
+        assert_eq!(lane.run("lane", &open).0, 0);
+        let body = lane.file("body.md");
+        let line = "- Comments and docs: not checked\n";
+        assert_eq!(body.contains(line), said, "{id}: {body}");
+        assert_eq!(body.contains("Comments and docs"), said, "{id}: {body}");
+    }
+}
+
+#[test]
 fn pr_open_lists_the_findings_still_blocking_and_a_no() {
     let lane = lane(&[], "");
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);

@@ -205,6 +205,7 @@ pub(super) fn merge_page(
         Section { name, rows }
     });
     let mut sections = Vec::from(sections);
+    sections.retain(|s| s.name != WORDING || !s.rows.is_empty());
     if let Some((first, text)) = overlap::said(&ledger.merge_orders()?, item.id) {
         let mark = if first { Note } else { Unchecked };
         let (name, rows) = (ORDER.into(), vec![Point::new(mark, text)]);

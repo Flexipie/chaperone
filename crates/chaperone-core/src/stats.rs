@@ -422,7 +422,12 @@ impl Lane {
 
     /// None is not zero rounds: older pipelines recorded no tidy.
     fn verify_rounds(&self) -> Option<usize> {
-        Some(self.verified.len()).filter(|n| *n > 0)
+        let id = self.pipeline_id.as_deref();
+        let rounds = match id.and_then(pipeline::by_id).is_none_or(crate::tidy::runs) {
+            true => self.verified.len(),
+            false => self.diff_heads.iter().collect::<BTreeSet<_>>().len(),
+        };
+        Some(rounds).filter(|n| *n > 0)
     }
 
     /// When its newest merge was, once the PR it holds is merged: the day `report` and `stats --daily`

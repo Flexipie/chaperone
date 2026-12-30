@@ -905,6 +905,38 @@ fn verify_rounds_and_tokens_by_pipeline() {
     assert_eq!(lean7["tokens_median"]["output"], 3.0);
 }
 
+#[test]
+fn a_lane_without_the_tidy_passes_has_its_rounds_from_its_diffs() {
+    let (_dir, path, ledger) = common::ledger();
+    let lanes = [lane(&ledger), lane(&ledger), lane(&ledger)];
+    for work in &lanes[..2] {
+        for head in ["a", "a", "b"] {
+            let p = json!({"check": "diff", "outcome": "ran", "head_sha": head.repeat(40),
+                "producer": {"kind": "harness", "bin": "chaperone", "version": "0"},
+                "code_lines": 5});
+            let event = Mutation::Event {
+                kind: EventKind::CheckFinished,
+                lane_id: Some(*work),
+                spec_id: None,
+                payload: serde_json::from_value(p).unwrap(),
+            };
+            let now = ledger.now().unwrap();
+            committed(ledger.apply(&actor("h"), None, &now, event).unwrap());
+        }
+    }
+    for (work, id) in lanes.iter().zip(["lean9", "lean8", "lean9"]) {
+        common::restamp(&path, *work, id, None);
+    }
+    let out = stats(&ledger, Cohort::Work(lanes.to_vec()));
+    let of = |i: usize| out["lanes"][i]["verify_rounds"].clone();
+    assert_eq!([of(0), of(1), of(2)], [json!(2), Value::Null, Value::Null]);
+    let by = &out["cohort"]["pipelines"];
+    assert_eq!(
+        (&by["lean9"]["lanes"], &by["lean8"]["lanes"]),
+        (&json!(2), &json!(1))
+    );
+}
+
 /// A lane's estimate is held against its first harness diff: past
 /// `OVER_ESTIMATE` times it counts as over; a later bigger diff, or a
 /// lane diffed before it stated one, does not move the figure, and the

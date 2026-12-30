@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::checks::{BODY_CHARS, Recorded, RunInput};
+use crate::checks::{BODY_CHARS, Recorded, RunInput, pipeline_of};
 use crate::comments::{only_comments, open_brackets};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
 use crate::pipeline::Pipeline;
@@ -22,6 +22,10 @@ const COMMENTS: &str = "tidy_comments";
 const DOCS: &str = "tidy_docs";
 /// What is added after the last pass is the owner's to read.
 pub const PASSES: &str = "tidy_passes";
+
+pub fn runs(pipeline: &Pipeline) -> bool {
+    pipeline.checks.contains_key(COMMENTS)
+}
 
 pub fn applies(pipeline: &Pipeline) -> bool {
     !pipeline.limits.contains_key(PASSES)
@@ -120,11 +124,13 @@ pub fn defers(reason: &str) -> bool {
     later || off.iter().any(|o| said.contains(o))
 }
 
-/// The rows on the lane's comments and docs, for the PR body and the merge page.
+/// The rows on the lane's comments and docs, for the PR body and the merge page. On a pipeline
+/// without the passes only the review's findings are, so there may be none.
 pub fn page(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<(Mark, String)>, LedgerError> {
     let mut out = Vec::new();
     let mut fixed = 0;
     let past = past(ledger, work)?;
+    let passes = pipeline_of(ledger.conn(), work)?.is_none_or(runs);
     for (commit, i) in &past.cut {
         for (n, line) in (i.line..).zip(i.was.lines()) {
             let commit = crate::merge::short(commit);
@@ -175,7 +181,7 @@ pub fn page(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<(Mark, String)
             );
             out.push((Mark::Unchecked, after));
         }
-    } else {
+    } else if passes {
         out.push((Mark::Unchecked, "not checked".into()));
     }
     for f in ledger.lane_findings(work)?.iter().filter(|f| f.wording()) {
@@ -188,8 +194,8 @@ pub fn page(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<(Mark, String)
         }
     }
     match (fixed, out.is_empty()) {
-        (0, true) => out.push((Mark::Ok, "nothing to fix".into())),
-        (0, false) => {}
+        (0, true) if passes => out.push((Mark::Ok, "nothing to fix".into())),
+        (0, _) => {}
         (n, _) => out.insert(0, (Mark::Ok, format!("{n} fixed"))),
     }
     Ok(out)

@@ -26,7 +26,7 @@ fn a_first_claim_stamps_the_embedded_pipeline_only() {
     for (id, older) in [(2, "v19"), (3, "v21"), (4, "lean1"), (5, "lean5")] {
         refused(
             lane(&ledger, id, Some(older)),
-            r#"one of ["lean8", "lean7", "lean6"] (default lean8)"#,
+            r#"one of ["lean8", "lean9", "lean7", "lean6"] (default lean8)"#,
         );
     }
     lane(&ledger, 6, Some("lean6")).unwrap();

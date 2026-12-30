@@ -390,7 +390,10 @@ pub fn verify(
     let mut alone = None;
     let mut tests_from = Value::Null;
     let beside = Cell::new(None);
-    let (tidied, mut stopped) = tidy_step(ledger, db, work, actor, false)?;
+    let (tidied, mut stopped) = match tidy::runs(pipeline) {
+        true => tidy_step(ledger, db, work, actor, false)?,
+        false => (None, Value::Null),
+    };
     let mut steps = Vec::from_iter(tidied);
     if let Some(script) = smoke.as_ref().filter(|_| stopped.is_null()) {
         let head = lane_head(&item)?;
@@ -1068,6 +1071,9 @@ fn wording_open(ledger: &Ledger, work: i64) -> Result<Vec<Value>, CliError> {
 fn tidy_lines(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliError> {
     let rows = tidy::page(ledger, item.id, head)?.into_iter();
     let rows: Vec<_> = rows.map(|(_, text)| text).collect();
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
     Ok(format!("- Comments and docs: {}\n", rows.join("; ")))
 }
 
