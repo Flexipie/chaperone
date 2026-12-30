@@ -6,7 +6,7 @@ a bot from the table below, never a command.
 
 | Bot | What a run does |
 | --- | --- |
-| `checks` | Turns one written rule of the repo into a type, a lint rule or a CI check, in one small PR ([the task](../pipelines/bots/checks.md)) |
+| `checks` | Turns one written rule or test of the repo into a type, a lint rule or a CI check, or removes one test that cannot fail or repeats another, in at most one small PR. Meant to run weekly ([the task](../pipelines/bots/checks.md)) |
 
 ## Switch one on
 

@@ -158,7 +158,7 @@ fn a_run_is_an_ordinary_lane_with_the_task_chaperone_ships() {
     assert_eq!(s.ok(&["queue", "next"])["lanes"]["working"], 1);
     let text = chaperone_core::review::source_text(&s.ledger(), 1).unwrap();
     let task = text["body"].as_str().unwrap();
-    assert!(task.contains("One rule, one PR"), "{task}");
+    assert!(task.contains("one small PR brings one find"), "{task}");
     let item = s.ledger().work_get(1, &s.ledger().now().unwrap());
     let goal = chaperone_core::review::goal(&s.ledger(), &item.unwrap().unwrap()).unwrap();
     assert!(

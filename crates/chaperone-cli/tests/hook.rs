@@ -232,7 +232,7 @@ fn a_bots_lane_starts_with_the_task_chaperone_ships() {
     lane.cli(&["work", "claim", "2"]);
     let out = lane.json("session-start", json!({"source": "startup"}));
     let context = out["hookSpecificOutput"]["additionalContext"].to_string();
-    for want in ["work 2", "It has no issue", "One rule, one PR"] {
+    for want in ["work 2", "It has no issue", "one small PR brings one find"] {
         assert!(context.contains(want), "{want}: {context}");
     }
 }
