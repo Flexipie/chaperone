@@ -208,7 +208,7 @@ A bot's newest one stands.
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `usage.reported` | `hook stop`, `usage report`, `check run review`, `verify`, `explain`, `review pr` | `message_id`, `source`, `origin`, `cli`, `session_id`, `model`, `uncached_input`, `cache_read`, `cache_write`, `output`, `reasoning`, `input_includes_cache`, `output_includes_reasoning`, `input_total`, `output_total`, `raw` (the CLI's own counts), and the source's fields below |
+| `usage.reported` | `hook stop`, `check run review`, `verify`, `explain`, `review pr` | `message_id`, `source`, `origin`, `cli`, `session_id`, `model`, `uncached_input`, `cache_read`, `cache_write`, `output`, `reasoning`, `input_includes_cache`, `output_includes_reasoning`, `input_total`, `output_total`, `raw` (the CLI's own counts), and the source's fields below |
 
 A count the CLI did not give is null, never 0. Totals are sums over these events.
 

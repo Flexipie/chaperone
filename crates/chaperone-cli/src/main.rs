@@ -305,7 +305,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let (ledger, actor) = (open(&path)?, actor.resolve());
             review_pr::run(&ledger, &path, &pr, json, &actor)
         }
-        Cmd::Usage(cmd) => checks::usage(&open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&open(&path)?, cmd),
         Cmd::Ask(args) => inbox::ask(&open(&path)?, &path, args),
         Cmd::Inbox {

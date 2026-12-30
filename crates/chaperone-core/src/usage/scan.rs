@@ -6,9 +6,8 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 /// One provider message's usage. `fields` is the event's payload apart
@@ -20,79 +19,46 @@ pub(crate) struct Usage {
     pub fields: Map<String, Value>,
 }
 
-/// One transcript the scan matched. `pending` messages are still being
-/// written (no stop yet), so a later scan records them. `unknown` is a
-/// transcript that carries no usage this scan can read.
-#[derive(Clone, Debug, Serialize)]
-pub struct Session {
-    pub cli: &'static str,
-    pub session_id: String,
-    pub agent_id: Option<String>,
-    pub messages: usize,
-    pub pending: usize,
-    pub unknown: bool,
-}
-
 #[derive(Default)]
 pub(crate) struct Scan {
     pub usage: Vec<Usage>,
-    pub sessions: Vec<Session>,
+    /// Messages still being written (no stop yet): a later scan records them.
+    pub pending: usize,
 }
 
-/// Claude Code sessions whose first `cwd` is `worktree` or a folder under
-/// it (lane-stats' rule), each with its subagents. `config` is the Claude
-/// config dir; a missing `projects` under it has no sessions.
-pub(crate) fn claude(config: &Path, worktree: &str, scan: &mut Scan) -> io::Result<()> {
-    let Some(projects) = dir(&config.join("projects"))? else {
-        return Ok(());
-    };
-    let projects = projects.map(|p| p.map(|p| p.path()));
-    claude_projects(projects.collect::<io::Result<_>>()?, worktree, scan)
-}
-
-/// [`claude`]'s sessions in these folders of `<config>/projects`.
-pub(crate) fn claude_projects(
-    projects: Vec<PathBuf>,
-    worktree: &str,
-    scan: &mut Scan,
-) -> io::Result<()> {
-    for project in projects {
-        if !project.is_dir() {
-            continue;
-        }
-        let Some(files) = dir(&project)? else {
+/// Claude Code sessions in `project`, a folder of `<config>/projects`, whose
+/// first `cwd` is `worktree` or a folder under it (lane-stats' rule), each
+/// with its subagents. A missing folder has no sessions.
+pub(crate) fn claude_project(project: &Path, worktree: &str, scan: &mut Scan) -> io::Result<()> {
+    for file in dir(project)?.into_iter().flatten() {
+        let path = file?.path();
+        let Some(session) = jsonl_stem(&path, "") else {
             continue;
         };
-        for file in files {
-            let path = file?.path();
-            let Some(session) = jsonl_stem(&path, "") else {
+        let cwd = |d: &Value| str_at(d, "cwd").map(|c| under(c, worktree));
+        if !first(&path, b"\"cwd\"", cwd)?.unwrap_or(false) {
+            continue;
+        }
+        let base = json!({"cli": "claude", "session_id": session});
+        claude_file(&path, "parent", base, scan)?;
+        let subagents = project.join(&session).join("subagents");
+        for sub in dir(&subagents)?.into_iter().flatten() {
+            let sub = sub?.path();
+            let Some(agent) = jsonl_stem(&sub, "agent-") else {
                 continue;
             };
-            let cwd = |d: &Value| str_at(d, "cwd").map(|c| under(c, worktree));
-            if !first(&path, b"\"cwd\"", cwd)?.unwrap_or(false) {
-                continue;
-            }
-            let base = json!({"cli": "claude", "session_id": session});
-            claude_file(&path, "parent", base, scan)?;
-            let subagents = project.join(&session).join("subagents");
-            for sub in dir(&subagents)?.into_iter().flatten() {
-                let sub = sub?.path();
-                let Some(agent) = jsonl_stem(&sub, "agent-") else {
-                    continue;
-                };
-                let meta = std::fs::read(sub.with_extension("meta.json"))
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                    .unwrap_or(Value::Null);
-                let base = json!({
-                    "cli": "claude",
-                    "session_id": session,
-                    "agent_id": agent,
-                    "agent_type": meta.get("agentType"),
-                    "description": meta.get("description"),
-                });
-                claude_file(&sub, "subagent", base, scan)?;
-            }
+            let meta = std::fs::read(sub.with_extension("meta.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .unwrap_or(Value::Null);
+            let base = json!({
+                "cli": "claude",
+                "session_id": session,
+                "agent_id": agent,
+                "agent_type": meta.get("agentType"),
+                "description": meta.get("description"),
+            });
+            claude_file(&sub, "subagent", base, scan)?;
         }
     }
     Ok(())
@@ -188,11 +154,10 @@ fn claude_file(path: &Path, source: &'static str, base: Value, scan: &mut Scan) 
     let idle = std::fs::metadata(path)
         .and_then(|m| m.modified())
         .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > IDLE));
-    let mut session = session("claude", &base);
     for (i, id) in order.iter().enumerate() {
         let msg = &msgs[id];
         if !msg.stopped && !idle && i + 1 == order.len() {
-            session.pending += 1;
+            scan.pending += 1;
             continue;
         }
         let u = msg.usage.as_ref();
@@ -205,112 +170,8 @@ fn claude_file(path: &Path, source: &'static str, base: Value, scan: &mut Scan) 
         ]);
         fields["model"] = json!(msg.model);
         fields["raw"] = json!(u.map(counts));
-        push(
-            scan,
-            &base,
-            &mut session,
-            id,
-            msg.at.clone(),
-            source,
-            fields,
-        );
+        push(scan, &base, id, msg.at.clone(), source, fields);
     }
-    scan.sessions.push(session);
-    Ok(())
-}
-
-/// Codex rollouts whose `session_meta.cwd` is `worktree` or under it.
-/// `home` is the Codex home; a missing `sessions` under it has none. Each
-/// `token_usage_record` is one response; `input_tokens` includes the cached
-/// count (local records: `total_tokens` is input plus output, and input is
-/// never below cached), so R11's inclusive mapping applies.
-pub(crate) fn codex(home: &Path, worktree: &str, scan: &mut Scan) -> io::Result<()> {
-    let mut stack = vec![home.join("sessions")];
-    while let Some(d) = stack.pop() {
-        for entry in dir(&d)?.into_iter().flatten() {
-            let path = entry?.path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            let named = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"));
-            if named {
-                codex_file(&path, worktree, scan)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn codex_file(path: &Path, worktree: &str, scan: &mut Scan) -> io::Result<()> {
-    let meta = first(path, b"\"session_meta\"", |d| {
-        (str_at(d, "type")? == "session_meta").then(|| {
-            let p = d.get("payload")?;
-            under(str_at(p, "cwd")?, worktree).then(|| p.clone())
-        })
-    })?
-    .flatten();
-    let Some(p) = meta else {
-        return Ok(());
-    };
-    let Some(id) = str_at(&p, "id") else {
-        return Ok(());
-    };
-    // A subagent's rollout names its parent thread; it is grouped under it,
-    // as Claude's subagents are under their session.
-    let spawned = p.get("source").and_then(|s| s.get("subagent"));
-    let (source, base) = match spawned {
-        Some(sub) => (
-            "subagent",
-            json!({
-                "cli": "codex",
-                "session_id": str_at(&p, "parent_thread_id").unwrap_or(id),
-                "agent_id": id,
-                "agent_type": sub.pointer("/thread_spawn/agent_role"),
-                "description": p.get("agent_nickname"),
-            }),
-        ),
-        None => ("parent", json!({"cli": "codex", "session_id": id})),
-    };
-    let mut model = Value::Null;
-    let mut order: Vec<String> = Vec::new();
-    let mut records: HashMap<String, (Value, Value, Option<String>)> = HashMap::new();
-    lines(path, |line| {
-        let Some(d) = parse(line, b"\"type\"") else {
-            return true;
-        };
-        let p = d.get("payload").unwrap_or(&Value::Null);
-        match d.get("type").and_then(Value::as_str) {
-            Some("turn_context") => model = p.get("model").cloned().unwrap_or(Value::Null),
-            Some("token_usage_record") => {
-                if let (Some(rid), Some(u)) = (str_at(p, "response_id"), p.get("usage")) {
-                    let at = match records.get(rid) {
-                        Some(r) => r.2.clone(),
-                        None => {
-                            order.push(rid.to_string());
-                            str_at(&d, "timestamp").map(String::from)
-                        }
-                    };
-                    records.insert(rid.to_string(), (u.clone(), model.clone(), at));
-                }
-            }
-            _ => {}
-        }
-        true
-    })?;
-    let mut session = session("codex", &base);
-    session.unknown = order.is_empty();
-    for rid in &order {
-        let (u, model, at) = &records[rid];
-        let mut fields = codex_tokens(u);
-        fields["model"] = json!(model);
-        fields["raw"] = counts(u);
-        push(scan, &base, &mut session, rid, at.clone(), source, fields);
-    }
-    scan.sessions.push(session);
     Ok(())
 }
 
@@ -353,21 +214,9 @@ pub(crate) fn codex_tokens(u: &Value) -> Value {
     })
 }
 
-fn session(cli: &'static str, base: &Value) -> Session {
-    Session {
-        cli,
-        session_id: str_at(base, "session_id").unwrap_or_default().into(),
-        agent_id: str_at(base, "agent_id").map(String::from),
-        messages: 0,
-        pending: 0,
-        unknown: false,
-    }
-}
-
 fn push(
     scan: &mut Scan,
     base: &Value,
-    session: &mut Session,
     id: &str,
     at: Option<String>,
     source: &'static str,
@@ -377,7 +226,6 @@ fn push(
     f.insert("origin".into(), json!("transcript"));
     f.insert("message_id".into(), json!(id));
     f.extend(fields.as_object().cloned().unwrap_or_default());
-    session.messages += 1;
     scan.usage.push(Usage {
         message_id: id.into(),
         at,

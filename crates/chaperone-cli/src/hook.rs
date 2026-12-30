@@ -22,7 +22,7 @@ use chaperone_core::orchestrators::{CHAT_CONTEXT, Orchestrator};
 use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::procs::stop_in;
 use chaperone_core::review::source_text;
-use chaperone_core::usage::{Roots, last_model};
+use chaperone_core::usage::last_model;
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
 use serde_json::{Value, json};
 
@@ -213,11 +213,7 @@ fn report_usage(db: &Path, work: i64, project: PathBuf) -> Result<&'static str, 
     let db = db.to_path_buf();
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let roots = Roots {
-            claude_project: Some(project),
-            ..Roots::default()
-        };
-        let report = |l: Ledger| l.usage_report(&ActorArgs::default().resolve(), work, &roots);
+        let report = |l: Ledger| l.usage_report(&ActorArgs::default().resolve(), work, &project);
         let slow = |e: &LedgerError| {
             matches!(e, LedgerError::Sqlite(e)
                 if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
