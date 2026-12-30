@@ -2373,9 +2373,42 @@ fn bot_now(bot: &Value) -> String {
         now.push("paused".into());
     }
     match now.is_empty() {
-        true => "not running".into(),
+        true if bot["unread"].is_string() => "not known".into(),
+        true if bot["next_run_at"].is_null() => "off".into(),
+        true => match until(str(bot, "next_run_at")) {
+            Some(left) => format!("next in {left}"),
+            None => "due".into(),
+        },
         false => now.join(", "),
     }
+}
+
+fn bot_next(bot: &Value) -> String {
+    if let Some(why) = bot["unread"].as_str() {
+        return format!("not known: {why}");
+    }
+    let Some(at) = bot["next_run_at"].as_str() else {
+        return "none: it is off here (docs/bots.md says how to switch it on)".into();
+    };
+    let limit = count(bot["token_limit"].as_i64().unwrap_or_default());
+    let every = match bot["every_days"].as_i64() {
+        Some(1) => "day".into(),
+        days => format!("{} days", days.unwrap_or_default()),
+    };
+    let when = until(at).map_or("due now".into(), |left| format!("in {left}"));
+    let waits = match (bot["paused"] == true, bot["waits"].as_str()) {
+        (true, _) => ", but it is paused".into(),
+        (_, Some(why)) => format!(", but {why}"),
+        _ => String::new(),
+    };
+    format!("{when}{waits}. Every {every}, at most {limit} new tokens a run")
+}
+
+fn bot_tokens(run: &Value) -> Option<String> {
+    let used = count(run["tokens"].as_i64()?);
+    let limit = run["token_limit"].as_i64().map(count);
+    let of = limit.map_or("no limit".into(), |limit| format!("its limit of {limit}"));
+    Some(format!("{used} new tokens of {of}"))
 }
 
 fn ran(run: &Value) -> String {
@@ -2393,8 +2426,12 @@ fn bot_item(app: &App, bot: &Value, width: usize) -> Vec<Line<'static>> {
     out.field("Now", &bot_now(bot));
     out.field("Repo", bot["repo"].as_str().unwrap_or("none at auto"));
     out.field("Machine", &bot_read(app, bot, now()));
-    out.head("Last runs");
+    out.field("Next run", &bot_next(bot));
     let runs = bot["runs"].as_array().map_or(&[][..], Vec::as_slice);
+    if let Some(used) = runs.first().and_then(bot_tokens) {
+        out.field("Tokens", &format!("the last run used {used}"));
+    }
+    out.head("Last runs");
     if runs.is_empty() {
         out.point(" ".into(), "It never ran", Style::new());
     }

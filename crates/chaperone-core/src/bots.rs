@@ -7,9 +7,13 @@ use serde_json::json;
 use crate::checks::{Recorded, recorded};
 use crate::ledger::{Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal};
 use crate::queue::{MERGED, TRIES};
-use crate::work::{CreateInput, IS_HANDOFF, repo_slug_ok};
+use crate::usage::FRESH;
+use crate::work::{CreateInput, IS_HANDOFF, WorkItem, repo_slug_ok};
 
 pub const SOURCE: &str = "bot";
+
+/// How the reason of a run that was stopped for it starts; what went wrong follows.
+pub const UNCOUNTED: &str = "its tokens could not be counted: ";
 
 #[derive(Debug)]
 pub struct Bot {
@@ -104,30 +108,118 @@ pub struct BotRun {
     pub said: Option<String>,
     /// Why it does not start any more.
     pub error: Option<String>,
+    /// The new tokens of its lane, None when none are recorded.
+    pub tokens: Option<i64>,
+    /// None: it was queued without one.
+    pub token_limit: Option<i64>,
+    /// The reason of its cancel, when that is [`UNCOUNTED`].
+    pub uncounted: Option<String>,
+}
+
+/// What an open run with a limit has used of it.
+pub struct BotUse {
+    pub tokens: i64,
+    pub limit: i64,
+    /// Its session's own are in it, not only those of Chaperone's reviews.
+    pub own: bool,
+}
+
+/// A run as it was queued, still there or not.
+struct Asked {
+    key: String,
+    repo: String,
+    at: String,
+    token_limit: Option<i64>,
 }
 
 impl Ledger {
-    /// The repos where a run can start (level auto), as their owner writes them.
-    pub fn bot_repos(&self) -> Result<Vec<String>, LedgerError> {
-        let mut stmt = self.conn().prepare("SELECT repo FROM queue_repos")?;
-        let repos = stmt.query_map([], |r| r.get(0))?;
+    /// The repos where a run can start (level auto), as their owner writes them, and their checkouts.
+    pub fn bot_repos(&self) -> Result<Vec<(String, String)>, LedgerError> {
+        let mut stmt = self.conn().prepare("SELECT repo, path FROM queue_repos")?;
+        let repos = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(repos.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn bot_asks(&self) -> Result<Vec<Asked>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT json_extract(payload_json, '$.key') AS key, json_extract(payload_json, '$.repo'),
+               at, json_extract(payload_json, '$.token_limit')
+             FROM events WHERE lane_id IS NULL AND kind = 'queue.added' AND key GLOB 'bot/*'
+             ORDER BY id",
+        )?;
+        let asks = stmt.query_map([], |r| {
+            Ok(Asked {
+                key: r.get(0)?,
+                repo: r.get(1)?,
+                at: r.get(2)?,
+                token_limit: r.get(3)?,
+            })
+        })?;
+        Ok(asks.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// When `bot` is to run next in `repo`: `days` after its last run was queued, now when it never was.
+    pub fn bot_next(&self, bot: &Bot, repo: &str, days: u16) -> Result<String, LedgerError> {
+        let of = |a: &Asked| of_key(&a.key) == Some(bot.id) && a.repo.eq_ignore_ascii_case(repo);
+        let Some(last) = self.bot_asks()?.into_iter().rfind(of) else {
+            return self.now();
+        };
+        let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1, ?2)";
+        let by = format!("+{days} days");
+        Ok(self.conn().query_row(sql, [last.at, by], |r| r.get(0))?)
+    }
+
+    /// Whether someone typed into the session of the cancelled lane `work` since its cancel: its turn is
+    /// theirs then, no longer the run's.
+    pub fn prompted_since_cancel(&self, work: i64) -> Result<bool, LedgerError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1
+             AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'prompted'
+             AND id > (SELECT max(id) FROM events WHERE lane_id = ?1 AND kind = 'lane.cancelled'))";
+        Ok(self.conn().query_row(sql, [work], |r| r.get(0))?)
+    }
+
+    /// None: the open lane `item`, a run of a bot, has no limit.
+    pub fn bot_used(&self, item: &WorkItem) -> Result<Option<BotUse>, LedgerError> {
+        let key = item.source_id.as_deref();
+        let asked = self.bot_asks()?.into_iter().rfind(|a| Some(&*a.key) == key);
+        let Some(limit) = asked.and_then(|a| a.token_limit) else {
+            return Ok(None);
+        };
+        let used = self.usage_open()?.remove(&item.id);
+        let own = "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1
+             AND kind = 'usage.reported' AND payload_json->>'source' != 'harness'
+             AND payload_json->>'output' IS NOT NULL)";
+        Ok(Some(BotUse {
+            tokens: used.and_then(|u| u.tokens[0]).unwrap_or(0),
+            limit,
+            own: self.conn().query_row(own, [item.id], |r| r.get(0))?,
+        }))
     }
 
     /// Every run of a bot, newest first.
     pub fn bot_runs(&self) -> Result<Vec<BotRun>, LedgerError> {
+        let asks = self.bot_asks()?;
+        let limit = |key: &str| asks.iter().rfind(|a| a.key == key)?.token_limit;
         let mut stmt = self.conn().prepare(&format!(
             "SELECT source_id, coalesce(repo_slug, ''), created_at AS at, status, pr_ref, {MERGED},
                (SELECT json_extract(payload_json, '$.handoff.summary') FROM events
-                 WHERE lane_id = lanes.id AND {IS_HANDOFF} ORDER BY id DESC LIMIT 1), NULL
+                 WHERE lane_id = lanes.id AND {IS_HANDOFF} ORDER BY id DESC LIMIT 1), NULL,
+               (SELECT sum(coalesce({FRESH}, 0) + coalesce(payload_json->>'cache_write', 0)
+                   + coalesce(payload_json->>'output', 0)) FROM events
+                 WHERE lane_id = lanes.id AND kind = 'usage.reported'),
+               (SELECT payload_json->>'reason' FROM events
+                 WHERE lane_id = lanes.id AND kind = 'lane.cancelled' ORDER BY id DESC LIMIT 1)
              FROM lanes WHERE source = 'bot' AND source_id NOT IN (SELECT key FROM queue_items)
              UNION ALL SELECT key, repo, added_at, 'queued', NULL, 0, NULL,
-               iif(failed >= {TRIES}, error, NULL) FROM queue_items
+               iif(failed >= {TRIES}, error, NULL), NULL, NULL FROM queue_items
              ORDER BY at DESC"
         ))?;
         let runs = stmt.query_map([], |r| {
+            let key: String = r.get(0)?;
+            let reason: Option<String> = r.get(9)?;
             Ok(BotRun {
-                key: r.get(0)?,
+                token_limit: limit(&key),
+                key,
                 repo: r.get(1)?,
                 at: r.get(2)?,
                 status: r.get(3)?,
@@ -135,6 +227,8 @@ impl Ledger {
                 merged: r.get(5)?,
                 said: r.get(6)?,
                 error: r.get(7)?,
+                tokens: r.get(8)?,
+                uncounted: reason.filter(|why| why.starts_with(UNCOUNTED)),
             })
         })?;
         let mut runs = runs.collect::<rusqlite::Result<Vec<_>>>()?;

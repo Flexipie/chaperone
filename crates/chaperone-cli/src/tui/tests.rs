@@ -3504,6 +3504,66 @@ fn the_bots_fit_80_columns_and_a_tiny_screen_and_one_that_never_ran() {
 }
 
 #[test]
+fn a_run_whose_limit_cannot_be_read_says_so_and_is_not_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let ledger = Ledger::open_and_migrate(&db).unwrap();
+    let who = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let gone = dir.path().join("gone");
+    let level = chaperone_core::queue::Level::Auto;
+    let set = ledger.level_set(&who, "o/r", level, gone.to_str().unwrap(), None, false);
+    set.unwrap().unwrap();
+    let run = Job::Bot {
+        machine: None,
+        act: "run",
+        id: "checks".into(),
+        repo: "o/r".into(),
+    };
+    let why = run.run(&db, &owner(), false).unwrap_err();
+    assert!(why.contains("no run was queued"), "{why}");
+    assert!(ledger.bot_runs().unwrap().is_empty());
+}
+
+#[test]
+fn a_bot_shows_its_next_run_and_what_it_used_of_its_limit() {
+    let shown = |of: &dyn Fn(&mut Value)| {
+        let mut row = bot("laptop", "checks", true);
+        of(&mut row);
+        screen(&mut with_bots(vec![row]), 160, 40).join("\n")
+    };
+    let on = |row: &mut Value, at: &str| {
+        row["every_days"] = json!(7);
+        row["token_limit"] = json!(3_000_000);
+        row["next_run_at"] = json!(at);
+        row["runs"][0]["tokens"] = json!(1_200_000);
+        row["runs"][0]["token_limit"] = json!(2_000_000);
+    };
+    let off = shown(&|_| ());
+    assert!(off.contains("none: it is off here"), "{off}");
+    let next = shown(&|row| on(row, "2999-01-01T00:00:00.000Z"));
+    for said in [
+        "next in ",
+        "Every 7 days, at most 3.0M new tokens",
+        "1.2M new tokens of its limit of 2.0M",
+    ] {
+        assert!(next.contains(said), "{said}: {next}");
+    }
+    let due = shown(&|row| {
+        on(row, "2026-01-01T00:00:00.000Z");
+        row["waits"] = json!("its PR o/r#9 is still open");
+    });
+    assert!(
+        due.contains("due now, but its PR o/r#9 is still open"),
+        "{due}"
+    );
+    let unread = shown(&|row| row["unread"] = json!("no base"));
+    assert!(unread.contains("not known: no base"), "{unread}");
+}
+
+#[test]
 fn an_item_for_the_owner_shows_its_six_parts() {
     let parts = json!({"asks": "keep it?", "where": "o/r#1, a draft", "why": "Ann lost a draft",
         "checked": "the log", "yes": "runs no command", "advice": "keep", "by_hand": []});

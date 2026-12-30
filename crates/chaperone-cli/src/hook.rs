@@ -2,7 +2,8 @@
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
 //! --yes`, may block a stop or a prompt, and ends a full-login session's turn
-//! ([`stopped`]); anything else prints nothing. A lane that ended keeps the denials. In a repo's
+//! ([`stopped`]) and that of a bot's run that is cancelled or past its token
+//! limit ([`past_limit`]); anything else prints nothing. A lane that ended keeps the denials. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
 use std::ffi::OsStr;
@@ -15,10 +16,11 @@ use std::time::{Duration, Instant};
 use chaperone_core::bots;
 use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
 use chaperone_core::holds::Hold;
-use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::ledger::{Actor, Ledger, LedgerError};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::{CHAT_CONTEXT, Orchestrator};
 use chaperone_core::pipeline::sha_prefix_eq;
+use chaperone_core::procs::stop_in;
 use chaperone_core::review::source_text;
 use chaperone_core::usage::{Roots, last_model};
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
@@ -38,6 +40,7 @@ use crate::worktree::outside_review;
 /// How long `stop` waits on its usage write after its answer is printed,
 /// inside the hook's timeout.
 const USAGE_DEADLINE: Duration = Duration::from_secs(5);
+const SLOW: &str = "the count took too long";
 
 /// The error kinds a lane is resumed after (#415): Claude Code sends
 /// `server_error` for a 5xx, a 529 overloaded and a network failure.
@@ -62,7 +65,7 @@ pub fn run(event: HookEvent, db: &Path) -> ! {
         old_hooks::keep(db);
     }
     if let Some((work, project)) = usage {
-        report_usage(db, work, project);
+        let _ = report_usage(db, work, project);
     }
     std::process::exit(0)
 }
@@ -100,7 +103,10 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
         HookEvent::StopFailure => input["error"] == "rate_limit",
         _ => false,
     };
-    if !asks {
+    let ended = |o: &Value| {
+        o["continue"] == false || matches!(event, HookEvent::Prompt) && o["decision"] == "block"
+    };
+    if !asks || out.is_some_and(ended) {
         return None;
     }
     let actor = ActorArgs::default().resolve();
@@ -199,24 +205,33 @@ fn read_only() -> bool {
 /// pass the hook's timeout), once the answer is out. A writable open, so
 /// never under `DAISY_CLI_READONLY=1`. A busy ledger is left after
 /// [`USAGE_DEADLINE`]: each event is its own transaction, so only whole
-/// ones are written, and the next turn adds the rest.
-fn report_usage(db: &Path, work: i64, project: PathBuf) {
+/// ones are written, and the next turn adds the rest. Ok is why there can be none all the same.
+fn report_usage(db: &Path, work: i64, project: PathBuf) -> Result<&'static str, String> {
     if read_only() {
-        return;
+        return Ok("DAISY_CLI_READONLY is set");
     }
     let db = db.to_path_buf();
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        if let Ok(ledger) = Ledger::open(&db) {
-            let roots = Roots {
-                claude_project: Some(project),
-                ..Roots::default()
-            };
-            let _ = ledger.usage_report(&ActorArgs::default().resolve(), work, &roots);
-        }
-        let _ = done.send(());
+        let roots = Roots {
+            claude_project: Some(project),
+            ..Roots::default()
+        };
+        let report = |l: Ledger| l.usage_report(&ActorArgs::default().resolve(), work, &roots);
+        let slow = |e: &LedgerError| {
+            matches!(e, LedgerError::Sqlite(e)
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+        };
+        let _ = done.send(match Ledger::open(&db).and_then(report) {
+            Ok(Ok(_)) => Ok("no transcript of its worktree has any"),
+            Ok(Err(refused)) => Err(refused.to_string()),
+            // A write gives up on the lock as this wait ends, so either can be first.
+            Err(e) if slow(&e) => Ok(SLOW),
+            Err(e) => Err(e.to_string()),
+        });
     });
-    let _ = wait.recv_timeout(USAGE_DEADLINE);
+    let ended = wait.recv_timeout(USAGE_DEADLINE);
+    ended.unwrap_or(Ok(SLOW))
 }
 
 /// The hook's answer; for `stop` on a lane it reads, `usage` is set to the
@@ -227,7 +242,7 @@ fn answer(
     input: &Value,
     usage: &mut Option<(i64, PathBuf)>,
 ) -> Option<Value> {
-    if input.is_null() || matches!(event, HookEvent::ToolBatch) {
+    if input.is_null() {
         return None;
     }
     if let Ok(repo) = std::env::var("CHAPERONE_ORCHESTRATOR") {
@@ -240,18 +255,56 @@ fn answer(
     }
     .ok()?;
     let actor = ActorArgs::default().resolve();
-    let item = lane_now(&ledger, &actor, spawned)?;
+    let mut item = lane_now(&ledger, &actor, spawned)?;
     let work = item.id;
+    let of_bot = item.source == bots::SOURCE;
+    if matches!(event, HookEvent::ToolBatch) && !of_bot {
+        return None;
+    }
     if lane_pipeline(&item).ok()?.schema < 2 {
         return None;
+    }
+    // A lane can do all its work in one turn, so the limit is checked within it too (#842).
+    let limits = of_bot && matches!(event, HookEvent::ToolBatch | HookEvent::Stop) && !read_only();
+    let counted = (limits && !is_terminal(&item.status)).then(|| {
+        let project = input["transcript_path"].as_str().map(Path::new);
+        let project = project.and_then(Path::parent);
+        let project = project.ok_or("the hook was given no transcript")?;
+        report_usage(db, work, project.into())
+    });
+    if counted.is_some() {
+        // It can have become ready meanwhile.
+        item = ledger.work_get(work, &ledger.now().ok()?).ok()?.ok()?;
     }
     if is_terminal(&item.status) && !matches!(event, HookEvent::PreBash) {
         return match (event, item.status.as_str()) {
             (HookEvent::Stop, "done") if input["stop_hook_active"] != true => {
                 move_on(&ledger, work)
             }
+            // What the stop ended says so, and the session would go on with it.
+            (HookEvent::ToolBatch, "cancelled") if of_bot => {
+                let why = "Chaperone stopped this session: its run of a bot is cancelled.";
+                let answers = ledger.prompted_since_cancel(work).ok()?;
+                (!answers).then(|| json!({"continue": false, "stopReason": why}))
+            }
+            (HookEvent::Prompt, "cancelled") if of_bot => {
+                let prompt = input["prompt"].as_str()?.trim_start();
+                if TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t)) {
+                    let reason = "this run of a bot is cancelled";
+                    return Some(json!({"decision": "block", "reason": reason}));
+                }
+                record_prompt(&ledger, &actor, work, prompt);
+                None
+            }
             _ => None,
         };
+    }
+    if let Some(counted) = counted {
+        // Within a turn the next batch counts again.
+        let counted = matches!(event, HookEvent::Stop).then_some(counted);
+        if let Some(stop) = past_limit(db, &ledger, &actor, &item, counted) {
+            return Some(stop);
+        }
     }
     let head = || observed_head(item.worktree_path.as_deref(), item.branch.as_deref());
     match event {
@@ -485,26 +538,66 @@ fn answer(
             if slash_command(prompt) || TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t)) {
                 return None;
             }
-            let record = AttentionInput {
-                work,
-                kind: "prompted".into(),
-                // A prompt another session typed without this prefix counts as the owner's (#536).
-                by: match prompt.starts_with("Orchestrator") {
-                    true => "orchestrator".into(),
-                    false => "owner".into(),
-                },
-                note: prompt
-                    .lines()
-                    .next()
-                    .map(|l| unbroken(l).chars().take(NOTE_CHARS).collect()),
-                body: Some(body(prompt)),
-                idempotency_key: Some(format!("prompt-{work}-{}", ledger.now().ok()?)),
-                ..AttentionInput::default()
-            };
-            let _ = ledger.attention_record(&actor, &record);
+            record_prompt(&ledger, &actor, work, prompt);
             None
         }
     }
+}
+
+fn record_prompt(ledger: &Ledger, actor: &Actor, work: i64, prompt: &str) {
+    let Ok(now) = ledger.now() else { return };
+    let record = AttentionInput {
+        work,
+        kind: "prompted".into(),
+        // A prompt another session typed without this prefix counts as the owner's (#536).
+        by: match prompt.starts_with("Orchestrator") {
+            true => "orchestrator".into(),
+            false => "owner".into(),
+        },
+        note: prompt
+            .lines()
+            .next()
+            .map(|l| unbroken(l).chars().take(NOTE_CHARS).collect()),
+        body: Some(body(prompt)),
+        idempotency_key: Some(format!("prompt-{work}-{}", now)),
+        ..AttentionInput::default()
+    };
+    let _ = ledger.attention_record(actor, &record);
+}
+
+/// Ends a bot's run that is past its token limit (#842), or that has one and was not `counted` at the
+/// end of a turn. A ready one only waits for its merge, and one whose verify passed for its CI, until
+/// that fails. One that changed since `item` was read is left alone.
+fn past_limit(
+    db: &Path,
+    ledger: &Ledger,
+    actor: &Actor,
+    item: &WorkItem,
+    counted: Option<Result<&str, String>>,
+) -> Option<Value> {
+    let used = ledger.bot_used(item).ok()??;
+    let waits = ledger.ci_wait(item).ok()?;
+    if item.status == "review" || waits.is_some_and(|w| w.untold.is_none()) {
+        return None;
+    }
+    let uncounted = |why: &str| format!("{}{why}", bots::UNCOUNTED);
+    let why = match counted {
+        _ if used.tokens > used.limit => format!(
+            "past its token limit: it used {} new tokens of {}",
+            used.tokens, used.limit
+        ),
+        Some(Err(why)) => uncounted(&unbroken(&why)),
+        Some(Ok(why)) if !used.own => uncounted(why),
+        _ => return None,
+    };
+    let ledger = Ledger::open(db).ok()?;
+    let read = Some(&*item.updated_at);
+    let cancelled = ledger.work_cancel(actor, item.id, Some(why.clone()), read, None, false);
+    cancelled.ok()?.ok()?;
+    let _ = stop_in(&ledger, item.id, item.worktree_path.as_deref());
+    let why =
+        format!("Chaperone stopped this run of a bot, {why}. The bot runs again at its next time.");
+    Some(json!({"continue": false, "stopReason": why}))
 }
 
 /// Such an end needs no turn, unless the lane starts its outside review in it (#646).
@@ -905,4 +998,51 @@ pub fn sent_by_tool(prompt: &str) -> bool {
 fn slash_command(prompt: &str) -> bool {
     let word = prompt.split_whitespace().next().unwrap_or_default();
     word.starts_with('/') && !word[1..].contains('/')
+}
+
+#[cfg(test)]
+mod tests {
+    use chaperone_core::work::{ClaimInput, CreateInput};
+
+    use super::*;
+
+    #[test]
+    fn a_bots_run_that_changed_since_it_was_read_is_not_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.db");
+        let ledger = Ledger::open_and_migrate(&db).unwrap();
+        let lane = Actor {
+            agent: Some("lane".into()),
+            session: Some("lane".into()),
+        };
+        let bot = bots::named("checks").unwrap();
+        let queued = ledger.queue_bot(&lane, bot, "o/r", Some(10));
+        let queued = json!(queued.unwrap().unwrap());
+        let run = CreateInput {
+            title: "t".into(),
+            source_id: queued["payload"]["key"].as_str().map(String::from),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        let id = ledger.work_create(&lane, &run, None, false);
+        let id = id.unwrap().unwrap().id;
+        let claim = ClaimInput::default();
+        let read = ledger.work_claim(&lane, id, &claim, None, false);
+        let read = read.unwrap().unwrap();
+        let ends = |item: &WorkItem| {
+            let counted = Some(Err("it broke".into()));
+            past_limit(&db, &ledger, &lane, item, counted)
+        };
+        let now = || ledger.work_get(id, &ledger.now().unwrap()).unwrap();
+
+        std::thread::sleep(Duration::from_millis(5));
+        let wait = ledger.wait_for_ci(&lane, id, None, None, Some("CI is red"));
+        wait.unwrap().unwrap();
+        assert_eq!(ends(&read), None);
+        let changed = now().unwrap();
+        assert_eq!(changed.status, read.status);
+        assert!(ends(&changed).is_some(), "as it is now");
+        assert_eq!(now().unwrap().status, "cancelled");
+    }
 }

@@ -22,6 +22,7 @@ use chaperone_core::work::{issue_key_ok, pr_ref_ok};
 use serde_json::{Value, json};
 
 use crate::blockers;
+use crate::bots;
 use crate::checks::{daisy, daisy_here, harness_git, refuse};
 use crate::cli::QueueCmd;
 use crate::high_risk;
@@ -708,9 +709,13 @@ fn start_all(
     let settled = settle(ledger, actor)?;
     let (mut started, mut failed) = (Vec::new(), Vec::new());
     let (mut tried, mut unchecked) = (HashSet::new(), BTreeSet::new());
-    let prompted = match ledger.queue()?.paused {
-        true => HashSet::new(),
-        false => starts::retry(ledger)?,
+    let (prompted, bots) = match ledger.queue()?.paused {
+        true => (HashSet::new(), Value::Null),
+        false => (
+            starts::retry(ledger)?,
+            bots::start(ledger, machines, actor)
+                .unwrap_or_else(|e| json!({ "error": ErrorBody::from_cli(&e).message })),
+        ),
     };
     let stopped = loop {
         let others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
@@ -774,7 +779,7 @@ fn start_all(
     one(json!({
         "started": started, "failed": failed, "stopped": stopped, "merges": merges,
         "went_on": went_on, "settled": settled, "quiet": quiet, "orchestrators": orchestrators,
-        "unchecked": unchecked,
+        "unchecked": unchecked, "bots": bots,
     }))
 }
 

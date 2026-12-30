@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use chaperone_core::ledger::Ledger;
+use chaperone_core::ledger::{Actor, Ledger};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -44,6 +44,11 @@ impl Lane {
             .unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
+    }
+
+    fn sql(&self, sql: &str) {
+        let db = rusqlite::Connection::open(&self.db).unwrap();
+        db.execute_batch(sql).unwrap();
     }
 
     fn taken(&self) {
@@ -1176,4 +1181,273 @@ fn a_prompt_after_a_model_switch_is_not_stopped_for_the_old_model() {
         let why = lane.stops("prompt", prompt.clone(), &[]);
         assert_eq!(!why.is_empty(), stops, "{lines}{why}");
     }
+}
+
+/// #842: a lane can do all its work in one turn, so a batch of tool calls stops it too.
+#[test]
+fn a_bots_run_past_its_token_limit_is_stopped() {
+    for event in ["tool-batch", "stop"] {
+        past_its_limit(event);
+    }
+}
+
+/// Lane 2, a run of a bot with a limit of 10 tokens, in the folder `wt`.
+fn run_of_a_bot() -> Lane {
+    let lane = Lane::new();
+    let wt = lane.dir.path().join("wt");
+    let run = lane.cli(&["bots", "run", "checks", "--repo", "o/r"]);
+    let key = run["key"].as_str().unwrap();
+    let limit = "UPDATE events SET payload_json = json_set(payload_json, '$.token_limit', 10)
+        WHERE kind = 'queue.added'";
+    lane.sql(limit);
+    let create = ["work", "create", "--title", "t", "--source-id", key];
+    lane.cli(&create);
+    lane.cli(&["work", "claim", "2", "--worktree", wt.to_str().unwrap()]);
+    lane.cli(&["work", "cancel", "1"]);
+    std::fs::create_dir_all(lane.dir.path().join("projects/p")).unwrap();
+    lane
+}
+
+/// A transcript of the run with 20 new tokens, as the hook's input.
+fn past(lane: &Lane) -> Value {
+    let transcript = lane.dir.path().join("projects/p/s1.jsonl");
+    let usage = json!({"input_tokens": 10, "output_tokens": 10});
+    let said = json!({"id": "m", "model": "claude-x", "usage": usage, "stop_reason": "end_turn"});
+    let text = format!(
+        "{}\n{}\n",
+        json!({"type": "user", "cwd": lane.dir.path().join("wt")}),
+        json!({"type": "assistant", "message": said})
+    );
+    std::fs::write(&transcript, text).unwrap();
+    json!({"transcript_path": transcript})
+}
+
+#[test]
+fn a_bots_run_that_became_ready_during_the_count_is_not_stopped() {
+    for event in ["tool-batch", "stop"] {
+        let lane = run_of_a_bot();
+        lane.sql(
+            "CREATE TRIGGER ready AFTER INSERT ON events WHEN NEW.kind = 'usage.reported'
+             BEGIN UPDATE lanes SET status = 'review' WHERE id = 2; END",
+        );
+        assert_eq!(lane.hook(Some("2"), event, past(&lane)), "", "{event}");
+        assert_eq!(lane.cli(&["work", "get", "2"])["status"], "review");
+        let used = &lane.cli(&["bots", "list"])["items"][0]["runs"][0]["tokens"];
+        assert_eq!(used, 20, "it was counted, and past its limit");
+    }
+}
+
+#[test]
+fn a_bots_run_whose_tokens_cannot_be_counted_is_stopped_at_the_end_of_its_turn() {
+    let broken = |lane: &Lane| {
+        let input = past(lane);
+        lane.sql("UPDATE lanes SET worktree_path = 'wt' WHERE id = 2");
+        input
+    };
+    let none = |lane: &Lane| json!({"transcript_path": lane.dir.path().join("projects/p/s.jsonl")});
+    let no_usage = |lane: &Lane| {
+        let input = past(lane);
+        let transcript = input["transcript_path"].as_str().unwrap();
+        let text = std::fs::read_to_string(transcript).unwrap();
+        std::fs::write(transcript, text.replace(r#""usage":"#, r#""none":"#)).unwrap();
+        input
+    };
+    let cases = [
+        (
+            &broken as &dyn Fn(&Lane) -> Value,
+            "usage needs an absolute folder",
+        ),
+        (&none, "no transcript of its worktree has any"),
+        (&no_usage, "no transcript of its worktree has any"),
+    ];
+    for (input, why) in cases {
+        let lane = run_of_a_bot();
+        let input = input(&lane);
+        lane.sql(
+            r#"INSERT INTO events (at, lane_id, kind, idempotency_key, payload_json)
+               SELECT max(at), 2, 'usage.reported', 'usage:2:review',
+               '{"source": "harness", "uncached_input": 1, "output": 1}' FROM events"#,
+        );
+        let hook = |event: &str| lane.hook(Some("2"), event, input.clone());
+        let status = |to: &str| lane.sql(&format!("UPDATE lanes SET status = '{to}' WHERE id = 2"));
+        assert_eq!(hook("tool-batch"), "", "the next batch counts again");
+        status("review");
+        assert_eq!(hook("stop"), "", "a ready run waits for its merge");
+        status("active");
+        let session = Actor {
+            agent: Some("lane".into()),
+            session: Some("lane".into()),
+        };
+        let ci = |head: Option<&str>, why: Option<&str>| {
+            let ledger = Ledger::open(&lane.db).unwrap();
+            let wait = ledger.wait_for_ci(&session, 2, head, None, why);
+            wait.unwrap().unwrap();
+        };
+        ci(Some("abc1234"), None);
+        assert_eq!(hook("stop"), "", "it waits for its CI");
+        ci(None, Some("CI is red"));
+        let out: Value = serde_json::from_str(&hook("stop")).unwrap();
+        assert_eq!(out["continue"], false);
+        let said = out["stopReason"].as_str().unwrap();
+        assert!(
+            said.contains("could not be counted") && said.contains(why),
+            "{said}"
+        );
+        assert_eq!(lane.cli(&["work", "get", "2"])["status"], "cancelled");
+        let run = lane.cli(&["bots", "list"])["items"][0]["runs"][0].take();
+        assert!(run["result"].as_str().unwrap().contains(why), "{run}");
+    }
+}
+
+#[test]
+fn one_message_with_counts_keeps_a_bots_run_going() {
+    let lane = run_of_a_bot();
+    lane.sql(
+        "UPDATE events SET payload_json = json_set(payload_json, '$.token_limit', 20)
+         WHERE kind = 'queue.added'",
+    );
+    let input = past(&lane);
+    let transcript = input["transcript_path"].as_str().unwrap();
+    let text = std::fs::read_to_string(transcript).unwrap();
+    let without = text.replace(r#""usage":"#, r#""none":"#);
+    let without = without.replace(r#""id":"m""#, r#""id":"n""#);
+    std::fs::write(transcript, text + &without).unwrap();
+    assert_eq!(lane.hook(Some("2"), "stop", input), "");
+    assert_eq!(lane.cli(&["work", "get", "2"])["status"], "claimed");
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let both = "SELECT count(*) FROM events WHERE lane_id = 2 AND kind = 'usage.reported'";
+    let both: i64 = db.query_row(both, [], |r| r.get(0)).unwrap();
+    assert_eq!(both, 2, "the one without is recorded too");
+}
+
+/// Holds the ledger's write lock past the hook's wait.
+#[test]
+fn a_slow_count_stops_only_a_bots_run_that_was_never_counted() {
+    let slow = |lane: &Lane, input: Value| {
+        let db = rusqlite::Connection::open(&lane.db).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let let_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(7));
+            db.execute_batch("COMMIT").unwrap();
+        });
+        let out = lane.hook(Some("2"), "stop", input);
+        let_go.join().unwrap();
+        (out, lane.cli(&["work", "get", "2"])["status"].take())
+    };
+    let counted = || {
+        let lane = run_of_a_bot();
+        lane.sql(
+            "UPDATE events SET payload_json = json_set(payload_json, '$.token_limit', 20)
+             WHERE kind = 'queue.added'",
+        );
+        let input = past(&lane);
+        assert_eq!(lane.hook(Some("2"), "stop", input.clone()), "");
+        let transcript = input["transcript_path"].as_str().unwrap();
+        let text = std::fs::read_to_string(transcript).unwrap();
+        let more = text.replace(r#""id":"m""#, r#""id":"n""#);
+        std::fs::write(transcript, text + &more).unwrap();
+        let (out, status) = slow(&lane, input);
+        assert_eq!(
+            (&*out, status),
+            ("", json!("claimed")),
+            "the next turn counts again"
+        );
+    };
+    let never = || {
+        let lane = run_of_a_bot();
+        let (out, status) = slow(&lane, past(&lane));
+        assert!(out.contains("the count took too long"), "{out}");
+        assert_eq!(status, "cancelled");
+    };
+    std::thread::scope(|s| {
+        s.spawn(counted);
+        s.spawn(never);
+    });
+}
+
+fn past_its_limit(event: &str) {
+    let lane = run_of_a_bot();
+    let project = lane.dir.path().join("projects/p");
+    let cwd = lane.dir.path().join("wt");
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let turn = |n: u32| {
+        let usage = json!({"input_tokens": 5, "cache_read_input_tokens": 700, "output_tokens": 5});
+        let mut text = format!("{}\n", json!({"type": "user", "cwd": cwd}));
+        for id in 0..n {
+            let said = json!({"id": format!("m{id}"), "model": "claude-x", "usage": usage,
+                "stop_reason": "end_turn"});
+            text += &format!("{}\n", json!({"type": "assistant", "message": said}));
+        }
+        std::fs::write(project.join("s1.jsonl"), text).unwrap();
+        lane.hook(
+            Some("2"),
+            event,
+            json!({"transcript_path": project.join("s1.jsonl")}),
+        )
+    };
+    let status = || lane.cli(&["work", "get", "2"])["status"].take();
+    assert_eq!(
+        turn(1),
+        "",
+        "at its limit, and what the cache gave is not new"
+    );
+    db.execute("UPDATE lanes SET status = 'review' WHERE id = 2", [])
+        .unwrap();
+    assert_eq!(turn(2), "", "a ready run waits for its merge");
+    assert_eq!(status(), "review");
+    db.execute("UPDATE lanes SET status = 'active' WHERE id = 2", [])
+        .unwrap();
+    let session = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    let ci = |head: Option<&str>, why: Option<&str>| {
+        let ledger = Ledger::open(&lane.db).unwrap();
+        let wait = ledger.wait_for_ci(&session, 2, head, None, why);
+        wait.unwrap().unwrap();
+    };
+    ci(Some("abc1234"), None);
+    assert_eq!(turn(2), "", "its verify passed, and it waits for its CI");
+    assert_eq!(status(), "active");
+    ci(None, Some("CI is red"));
+    let of_subagent = json!({"transcript_path": project.join("s1.jsonl"), "agent_id": "a1"});
+    let out = lane.hook(Some("2"), "tool-batch", of_subagent);
+    assert!(out.contains("20 new tokens of 10"), "{out}");
+    assert_eq!(
+        status(),
+        "cancelled",
+        "one in the background has no session to end it"
+    );
+    let next = lane.hook(Some("2"), "tool-batch", json!({}));
+    assert!(next.contains("is cancelled"), "{next}");
+    db.execute(
+        "UPDATE lanes SET status = 'active', agent = 'lane', session = 'lane' WHERE id = 2",
+        [],
+    )
+    .unwrap();
+    lane.usage(Some(FULL));
+    let out: Value = serde_json::from_str(&turn(2)).unwrap();
+    assert!(lane.holds().is_empty(), "its account cannot send it on");
+    let prompt = |text: &str| lane.hook(Some("2"), "prompt", json!({"prompt": text}));
+    assert!(prompt("<task-notification>x").contains("is cancelled"));
+    assert!(lane.holds().is_empty(), "a blocked prompt sends nothing");
+    lane.usage(Some("Current week (all models): 1% used"));
+    let batch = |input: Value| lane.hook(Some("2"), "tool-batch", input);
+    assert!(
+        batch(json!({})).contains("is cancelled"),
+        "the run's own turn"
+    );
+    assert_eq!(prompt("what did you find?"), "", "the owner may still ask");
+    assert_eq!(batch(json!({})), "", "and get an answer");
+    assert_eq!(out["continue"], false);
+    assert!(
+        out["stopReason"]
+            .to_string()
+            .contains("20 new tokens of 10"),
+        "{out}"
+    );
+    assert_eq!(status(), "cancelled");
+    let run = lane.cli(&["bots", "list"])["items"][0]["runs"][0].take();
+    assert_eq!(run["result"], "stopped past its token limit");
+    assert_eq!((&run["ok"], &run["tokens"]), (&json!(false), &json!(20)));
 }

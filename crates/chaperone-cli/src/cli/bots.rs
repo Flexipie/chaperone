@@ -6,8 +6,9 @@ use super::ActorArgs;
 #[derive(Subcommand, Debug)]
 pub enum BotsCmd {
     /// Each bot in each repo where it can start (level auto) or ran: whether it is paused, what it
-    /// runs now, and its last 10 runs, newest first, each with the PR it `opened` and what that
-    /// `became` (null: not known). The other machines' as `inbox` shows them; what was not read is
+    /// runs now, when it runs next (`next_run_at`; null: it is off there, or `unread` says why that is
+    /// not known) and why it `waits` then, and its last 10 runs, newest first, each with its new
+    /// `tokens` of its `token_limit`, the PR it `opened` and what that `became` (null: not known). The other machines' as `inbox` shows them; what was not read is
     /// named in meta.source_freshness. Read-only
     List {
         /// Wait for a new reading of the other machines, 20 s at most
