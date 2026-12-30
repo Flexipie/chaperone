@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::checks::{Recorded, recorded};
 use crate::ledger::{Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal};
-use crate::queue::{MERGED, NO_PROMPT, TRIES};
+use crate::queue::{DIALOG, MERGED, NO_PROMPT, TRIES};
 use crate::usage::FRESH;
 use crate::work::{CreateInput, IS_HANDOFF, WorkItem, repo_slug_ok};
 
@@ -110,7 +110,7 @@ pub(crate) struct Unstarted {
 pub(crate) fn unstarted(conn: &Connection) -> Result<Vec<Unstarted>, LedgerError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT l.id, l.source_id, json_extract(e.payload_json, '$.why'),
-           count(*) >= {TRIES} OR NOT EXISTS (SELECT 1 FROM events WHERE kind = 'queue.started'
+           sum(json_extract(e.payload_json, '$.why') NOT LIKE '{DIALOG}%') >= {TRIES} OR NOT EXISTS (SELECT 1 FROM events WHERE kind = 'queue.started'
              AND at >= l.claimed_at AND json_extract(payload_json, '$.work_id') = l.id), max(e.id)
          FROM lanes l JOIN events e ON e.kind = 'queue.failed'
            AND json_extract(e.payload_json, '$.work_id') = l.id AND e.at >= l.claimed_at

@@ -10,7 +10,7 @@ use chaperone_core::checks::NOTE_CHARS;
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::{agents, prompt_agent};
-use chaperone_core::queue::{TRIES, Unprompted};
+use chaperone_core::queue::{DIALOG, TRIES, Unprompted};
 use serde_json::{Value, json};
 
 use crate::output::CliError;
@@ -32,7 +32,7 @@ fn status<'a>(agents: &'a Value, lane: &Unprompted) -> Option<&'a str> {
 pub fn retry(ledger: &Ledger) -> Result<HashSet<i64>, CliError> {
     let mut tried = HashSet::new();
     let lanes = ledger.queue_unprompted()?;
-    let again: Vec<_> = lanes.iter().filter(|l| l.failed > 0).collect();
+    let again: Vec<_> = lanes.iter().filter(|l| l.failed > 0 || l.asks).collect();
     if again.is_empty() {
         return Ok(tried);
     }
@@ -41,12 +41,13 @@ pub fn retry(ledger: &Ledger) -> Result<HashSet<i64>, CliError> {
     };
     for lane in again.into_iter().filter(|l| l.failed < TRIES) {
         let retried = match status(&agents, lane) {
-            Some("working" | "blocked") => false,
+            Some("working") => false,
+            Some("blocked") => !lane.asks,
             Some("idle" | "done") => {
                 !setting_up(lane)
                     && prompt_agent(OsStr::new("herdr"), &lane.agent, &lane.prompt()).is_ok()
             }
-            // `watch` looks for it once more.
+            // `watch` looks at it once more.
             _ => true,
         };
         if retried {
@@ -62,7 +63,7 @@ pub fn watch(ledger: &Ledger, actor: &Actor, tried: &HashSet<i64>) -> Result<Vec
     loop {
         let mut lanes = ledger.queue_unprompted()?;
         lanes.retain(|l| {
-            let due = l.failed == 0 || l.failed < TRIES && tried.contains(&l.work_id);
+            let due = l.failed == 0 && !l.asks || l.failed < TRIES && tried.contains(&l.work_id);
             due && !left.contains(&l.work_id)
         });
         if lanes.is_empty() {
@@ -74,11 +75,8 @@ pub fn watch(ledger: &Ledger, actor: &Actor, tried: &HashSet<i64>) -> Result<Vec
         for lane in &lanes {
             let status = status(&agents, lane);
             let what = match status {
-                Some("blocked") if lane.failed == 0 => {
-                    Some("its agent shows a prompt of its own".to_string())
-                }
-                // Once that is answered, `retry` prompts it.
-                Some("working" | "blocked") => None,
+                Some("blocked") => Some(DIALOG.to_string()),
+                Some("working") => None,
                 _ if setting_up(lane) => None,
                 _ => {
                     let since = *quiet.entry(lane.work_id).or_insert_with(Instant::now);

@@ -645,9 +645,16 @@ fn a_run_whose_agent_shows_a_dialog_may_still_start_and_keeps_its_place() {
 fn a_run_whose_agent_comes_up_late_with_a_dialog_is_not_over() {
     let s = unstarted("");
     s.agents(BLOCKED);
-    s.tick();
-    s.tick();
-    assert_eq!(s.row()["runs"][0]["ok"], true);
+    let failed = || s.ok(&["queue", "run"])["failed"].as_array().unwrap().len();
+    assert_eq!((failed(), failed()), (1, 0), "the dialog is told once");
+    let why = "it has not started yet: its agent shows a prompt of its own";
+    assert_eq!(said(&s.row()["runs"][0]), json!([true, "claimed", why]));
+    s.agents("");
+    assert_eq!((failed(), failed()), (1, 0), "it was closed instead");
+    assert_eq!(
+        said(&s.row()["runs"][0]),
+        json!([false, "claimed", DID_NOT])
+    );
 }
 
 #[test]

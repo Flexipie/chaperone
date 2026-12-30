@@ -364,8 +364,14 @@ pub struct Unprompted {
     /// The herdr workspace, as `spawn` names it.
     pub session: String,
     pub worktree: String,
+    /// The tries that failed; a dialog is none, as its answer can still start the lane.
     pub failed: u32,
+    /// Its newest failure is a [`DIALOG`].
+    pub asks: bool,
 }
+
+/// How the reason starts when the agent waits for an answer.
+pub const DIALOG: &str = "its agent shows a prompt of its own";
 
 impl Unprompted {
     pub fn prompt(&self) -> String {
@@ -806,6 +812,7 @@ impl Ledger {
     }
 
     pub fn queue_unprompted(&self) -> Result<Vec<Unprompted>, LedgerError> {
+        const WHY: &str = "json_extract(payload_json, '$.why')";
         let of = |kind: &str| {
             format!(
                 "FROM events WHERE kind = '{kind}' AND at >= l.claimed_at
@@ -816,7 +823,8 @@ impl Ledger {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT l.id, l.source_id, coalesce({LANE_REPO}, ''), coalesce(l.agent, ''),
                     coalesce(l.session, ''), coalesce(l.worktree_path, ''),
-                    (SELECT count(*) {failed})
+                    (SELECT count(*) {failed} AND {WHY} NOT LIKE '{DIALOG}%'),
+                    coalesce((SELECT {WHY} LIKE '{DIALOG}%' {failed} ORDER BY id DESC LIMIT 1), 0)
                FROM lanes l WHERE {NO_PROMPT} AND l.source_id IS NOT NULL
                 AND EXISTS (SELECT 1 {started}) ORDER BY l.id"
         ))?;
@@ -829,6 +837,7 @@ impl Ledger {
                 session: r.get(4)?,
                 worktree: r.get(5)?,
                 failed: r.get(6)?,
+                asks: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
