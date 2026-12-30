@@ -602,6 +602,7 @@ impl Ui<'_> {
                 let terminal = lane_id(row).is_some_and(|l| app.has_terminal(l));
                 let fix = match str(row, "state") {
                     "not cleaned up" => "clear what it names: the next clean-up tries again",
+                    _ if row["group"] == "step" => str(row, "close_with"),
                     _ if terminal => "g opens its terminal, to go on there",
                     _ => "",
                 };
@@ -2543,6 +2544,9 @@ fn state_name(row: &Value) -> &'static str {
         "red CI" => "Red CI",
         "open risk" => "Open risk",
         "quiet" => "Quiet",
+        "overdue" => "Overdue",
+        "due soon" => "Due soon",
+        "to do" => "To do",
         "not starting" => "Not started",
         "restarting" => "Restarting",
         "paused" => "Paused",
@@ -2559,6 +2563,7 @@ fn group(row: &Value) -> &'static str {
         ("question", "open") if row["to"] == "orchestrator" => "With the orchestrator",
         ("question", "open") => "Questions",
         ("question", _) => "Answered, not yet read",
+        ("step", _) => "To do after a merge",
         ("choice", "overruled") => "Chosen for you, overruled",
         ("choice", _) => "Chosen for you",
         ("ready", MERGING) => "In the merge queue",

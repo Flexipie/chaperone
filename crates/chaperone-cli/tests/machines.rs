@@ -7,6 +7,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use chaperone_core::checks::MergedInput;
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation};
 use chaperone_core::queue::Level;
 use serde_json::{Value, json};
@@ -1298,11 +1299,12 @@ fn no_command_of_the_owners_runs_for_a_nameless_call_over_ssh() {
     s.script("gh", &format!("echo x >> {d}/gh.log; exit 1"));
     let id = s.ask("server", "Keep it?").to_string();
     s.on("server", &["queue", "add", "o/server#5"]);
-    let commands: [(&str, &[&str]); 16] = [
+    let commands: [(&str, &[&str]); 17] = [
         ("bots run", &["bots", "run", "checks", "--repo=o/server"]),
         ("answer", &["answer", &id, "Yes"]),
         ("overrule", &["overrule", "1", "No"]),
         ("merge", &["merge", "--work=1"]),
+        ("step", &["step", "done", "o/server#9", "s"]),
         ("orchestrate", &["orchestrate", "--repo=o/server"]),
         ("draft", &["draft", "--repo=o/server", "--start", "Do it"]),
         ("work merged", &["work", "merged", "1", "--pr=o/server#9"]),
@@ -1327,6 +1329,7 @@ fn no_command_of_the_owners_runs_for_a_nameless_call_over_ssh() {
             "answer",
             "overrule",
             "merge",
+            "step",
             "work merged",
             "work go-on",
             "queue direct",
@@ -2399,4 +2402,79 @@ fn a_merge_there_over_threads_says_so_in_what_was_approved() {
         act,
         format!("the merge of o/server#1 (work 1) at {HEAD}, over people's threads")
     );
+}
+
+/// Lane 1 of `machine` with o/server#9 merged, its card with `steps` after the merge.
+fn merged_with(s: &Setup, machine: &str, steps: Value) {
+    let brief = json!({"goal": "g", "merge_case": "m", "problem": "p", "solution": "s",
+        "steps": steps});
+    let words = json!({"summary": "s", "brief": brief, "pull_request": "o/server#9"});
+    let file = s.path("words.json");
+    std::fs::write(&file, words.to_string()).unwrap();
+    for store in ["handoff", "words"] {
+        s.on(machine, &["work", store, "1", file.to_str().unwrap()]);
+    }
+    let ledger = Ledger::open(&s.path(machine).join("ledger.db")).unwrap();
+    let who = Actor {
+        agent: Some("sweep".into()),
+        session: Some("sweep".into()),
+    };
+    let merged = MergedInput {
+        work: 1,
+        pr: "o/server#9".into(),
+        merge_sha: "abcdef1".into(),
+        head: "1234567".into(),
+        merged_at: "2098-01-01T00:00:00.000Z".into(),
+        patch_id: None,
+    };
+    ledger.work_merged(&who, &merged).unwrap().unwrap();
+}
+
+#[test]
+fn a_step_after_a_merge_there_is_closed_from_here_in_the_owners_words() {
+    let s = Setup::new(BOTH);
+    let step = |what: &str| json!({"what": what, "when": "after", "deadline": "2020-01-02"});
+    merged_with(
+        &s,
+        "server",
+        json!([step("rotate ann's key"), step("--help ann")]),
+    );
+    let shown = s.inbox();
+    let row = "overdue  server:o/server#1  by 2020-01-02, after the merge of o/server#9: \
+        rotate ann's key (chaperone never runs it)";
+    assert!(shown.contains(row), "{shown}");
+    let close = r"chaperone step done server:o/server#9 'rotate ann'\''s key'";
+    assert!(shown.contains(close), "{shown}");
+
+    let done = ["step", "done", "server:o/server#9", "rotate ann's key"];
+    let no_words = s.run("laptop", "orchestrator", &done);
+    assert!(!no_words.status.success(), "{no_words:?}");
+    s.chat(&[(true, "key is rotated", "2097-01-01T00:00:00.000Z")]);
+    let (_, why) = s.pass_on(&done, "key is rotated").unwrap_err();
+    assert!(why.contains("before there was this to approve"), "{why}");
+    s.chat(&[(true, "key is rotated", TYPED)]);
+    let stored = s.pass_on(&done, "key is rotated").unwrap();
+    let said = &stored["payload"]["said"];
+    assert_eq!(said["words"], "key is rotated", "{stored}");
+    assert_eq!(said["machine"], "laptop");
+    assert_eq!(
+        s.pass_on(&done, "key is rotated").unwrap()["replayed"],
+        true
+    );
+
+    assert!(
+        shown.contains("server:o/server#9 -- '--help ann'"),
+        "{shown}"
+    );
+    let own = [
+        "step",
+        "not_needed",
+        "server:o/server#9",
+        "--",
+        "--help ann",
+    ];
+    let out = s.run("laptop", "owner", &own);
+    assert!(out.status.success(), "{out:?}");
+    let shown = s.inbox();
+    assert!(!shown.contains("after the merge"), "{shown}");
 }

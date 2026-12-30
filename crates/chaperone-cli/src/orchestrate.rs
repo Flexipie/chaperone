@@ -1612,7 +1612,7 @@ pub fn overrule(
         machines,
         machine,
         "overrule",
-        (id, instead),
+        &[&id.to_string(), instead],
         &[],
         None,
         actor,

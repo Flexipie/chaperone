@@ -673,7 +673,7 @@ fn invalid(why: String) -> CliError {
 }
 
 /// One word for the shell ssh hands the command to.
-fn quote(word: &str) -> String {
+pub(crate) fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 

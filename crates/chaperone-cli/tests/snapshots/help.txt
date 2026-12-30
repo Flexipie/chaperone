@@ -15,6 +15,7 @@ Commands:
   ask          Ask the owner or the orchestrator a question on a lane
   inbox        What needs you, across repos and machines
   answer       Answer a question and prompt its lane
+  step         Say that a step after a merge is done or not needed
   decision     What the owner decided, for one repo or for all
   brief        The one page of a repo an orchestrator starts from
   orchestrate  Keep one orchestrator session for a repo

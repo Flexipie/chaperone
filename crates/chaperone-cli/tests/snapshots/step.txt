@@ -1,0 +1,34 @@
+Say that a step after a merge is done or not needed
+
+Say that a step by hand after a merge is done or not needed: until then `inbox` shows it. Once: the other answer is a conflict that shows the first. Chaperone never runs a step. The owner's: an agent's session needs --said or --asked, and what they said is kept
+
+Usage: chaperone step [OPTIONS] <OUTCOME> <PR> <STEP>
+
+Arguments:
+  <OUTCOME>
+          [possible values: done, not_needed]
+
+  <PR>
+          The merged PR, as `inbox` shows it: owner/repo#N, or `<machine>:owner/repo#N` for one merged on another machine
+
+  <STEP>
+          The step itself, in the words `inbox` shows
+
+Options:
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+      --said <WORDS>
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+
+      --asked <QUESTION>
+          In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+
+  -h, --help
+          Print help (see a summary with '-h')

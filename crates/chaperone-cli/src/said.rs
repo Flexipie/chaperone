@@ -63,6 +63,7 @@ pub const OWNERS: &[&str] = &[
     "queue limit",
     "queue pause",
     "queue resume",
+    "step",
     "work go-on",
     "work merged",
     "work rate",
@@ -302,8 +303,23 @@ fn act_there(db: &Path, cmd: &Cmd) -> Result<Option<(Act, String)>, CliError> {
                 None => None,
             }
         }
+        Cmd::Step {
+            outcome, pr, step, ..
+        } => named(&pr.0)?.map(|(here, _)| {
+            let act = Act {
+                what: step_act(outcome, &pr.1, step),
+                since: None,
+                ended: Vec::new(),
+                one_way: false,
+            };
+            (act, here.machine)
+        }),
         _ => None,
     })
+}
+
+fn step_act(outcome: &str, pr: &str, step: &str) -> String {
+    format!("`step {outcome} {pr} {}`", flat(step))
 }
 
 fn handed_there(remote: &Remote, cmd: &Cmd, work: i64) -> Result<Act, CliError> {
@@ -377,11 +393,12 @@ fn here(db: &Path, cmd: &Cmd) -> Result<(), CliError> {
         | Cmd::Merge { machine, .. }
         | Cmd::Approve { machine, .. } => machine.as_deref(),
         Cmd::Answer { id, .. } | Cmd::Overrule { id, .. } => id.0.as_deref(),
+        Cmd::Step { pr, .. } => pr.0.as_deref(),
         _ => None,
     };
     if machine.is_some() && !matches!(Machines::named(db, machine), Ok(None)) {
         let instead = match cmd {
-            Cmd::Merge { .. } | Cmd::Approve { .. } => {
+            Cmd::Merge { .. } | Cmd::Approve { .. } | Cmd::Step { .. } => {
                 "ask them in this chat, and pass what they type with `--said \"<their words>\"`"
             }
             _ => "run it in a session on that machine",
@@ -923,6 +940,12 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
             );
             let since = ledger.last_at(merged)?.max(ledger.last_at(rated)?);
             (format!("`work rate {id} {rating}`"), since)
+        }
+        Cmd::Step {
+            outcome, pr, step, ..
+        } => {
+            let merged_at = ledger.step_merged_at(&pr.1, step)?;
+            (step_act(outcome, &pr.1, step), merged_at)
         }
         Cmd::Work(WorkCmd::Merged { id, pr, .. }) => {
             let since = created(ledger, *id)?;
