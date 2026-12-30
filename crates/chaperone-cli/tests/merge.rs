@@ -3340,18 +3340,25 @@ fn each_condition_of_the_standing_approval_refuses_alone() {
         lane.checked(check, json!({"result": "pass", "not_run": tool}));
         lane.the_owners("browser suite");
     }
-    // CI passed on each merge of the base since the run that left a suite out.
-    let lane = Risky::covered();
-    lane.sql(
-        r#"UPDATE events SET payload_json = json_set(payload_json, '$.head_sha', 'before',
-             '$.not_run', json('[{"name": "browser suite", "why": "w", "needs": {"system": "any"}}]'))
-           WHERE kind = 'check.finished' AND payload_json->>'$.check' = 'tests'"#,
-    );
-    lane.checked(
-        "tests",
-        json!({"result": "pass", "ci": {"pr": "o/r#1", "jobs": ["t"]}}),
-    );
-    lane.the_owners("browser suite");
+    // CI passed on each merge of the base since the run that left a suite out, and a run on code
+    // that was dropped since left out none.
+    for (system, dropped) in [("any", "fail"), ("any", "pass"), ("macos", "pass")] {
+        let lane = Risky::covered();
+        lane.sql(&format!(
+            r#"UPDATE events SET payload_json = json_set(payload_json, '$.head_sha', 'before',
+                 '$.not_run', json('[{{"name": "a suite", "why": "w", "needs": {{"system": "{system}"}}}}]'))
+               WHERE kind = 'check.finished' AND payload_json->>'$.check' = 'tests'"#
+        ));
+        lane.checked("tests", json!({"head_sha": "dropped", "result": dropped}));
+        lane.checked(
+            "tests",
+            json!({"result": "pass", "ci": {"pr": "o/r#1", "jobs": ["t"]}}),
+        );
+        lane.the_owners("not run, a suite (tests)");
+        // A run of all of them on the commit itself settles it.
+        lane.checked("tests", json!({"result": "pass"}));
+        assert_eq!(lane.merge_page()["merges"]["by"], "orchestrator");
+    }
 
     let lane = Risky::covered();
     let step = |when: &str| json!([{"what": "look at it", "when": when, "deadline": null}]);

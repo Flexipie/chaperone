@@ -207,36 +207,50 @@ impl Ledger {
         Ok(None)
     }
 
-    /// The first suite of the tests or the smoke with no pass for `head`. A pass of CI says nothing of
-    /// the suites, so it is the last whole run of a machine that counts, however many merges of the
-    /// base came after it.
+    /// Why the suites of the tests and the smoke do not all count as passed on `head`. The newest run
+    /// of a machine on `head` itself says it. With none there, a suite left out of any run of the
+    /// lane counts as not run: which of them `head` stands on is never guessed.
     fn suite_left(&self, work: i64, head: &str) -> Result<Option<String>, LedgerError> {
         if let Some(why) = self.suites_refusal(work, head)? {
             return Ok(Some(why));
         }
+        // Those that need a Mac and `suites_refusal` found passed.
+        let on_mac = self.suites(work, head)?;
         let mut stmt = self.conn().prepare(&format!(
-            "SELECT payload_json->'$.not_run' FROM events
+            "SELECT instr(payload_json->>'$.head_sha', ?3) = 1, payload_json FROM events
               WHERE lane_id = ?1 AND kind = 'check.finished' AND payload_json->>'$.check' = ?2
                 AND payload_json->>'$.producer.kind' = 'harness'
                 AND payload_json->'$.ci' IS NULL AND payload_json->'$.{}' IS NULL
-              ORDER BY instr(payload_json->>'$.head_sha', ?3) = 1 DESC, id DESC LIMIT 1",
+              ORDER BY id DESC",
             suites::ONLY
         ))?;
         for check in ["tests", "smoke"] {
-            let list: Option<Option<String>> = stmt
-                .query_row(params![work, check, head], |r| r.get(0))
-                .optional()?;
-            let list = list.flatten().unwrap_or_else(|| "[]".into());
-            let list: Vec<Value> = serde_json::from_str(&list).map_err(std::io::Error::other)?;
-            // `suites_refusal` read the tests' suites that need a Mac.
-            let left = |s: &&Value| check != "tests" || s["needs"]["system"] != "macos";
-            if let Some(s) = list.iter().find(left) {
-                let text = |key: &str| s[key].as_str().unwrap_or_default();
-                return Ok(Some(format!(
-                    "not run, {} ({check}): {}",
-                    text("name"),
-                    text("why")
-                )));
+            let rows = stmt.query_map(params![work, check, head], |r| {
+                Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let (mut runs, mut on_head) = (Vec::new(), false);
+            for row in rows {
+                let (on, p) = row?;
+                let p: Value = serde_json::from_str(&p).map_err(std::io::Error::other)?;
+                if on {
+                    (runs, on_head) = (vec![p], true);
+                    break;
+                }
+                runs.push(p);
+            }
+            for p in &runs {
+                // A run elsewhere can have failed on code that was dropped since.
+                if on_head && p["result"] == "fail" {
+                    return Ok(Some(format!("the {check} failed on a machine")));
+                }
+                let passed =
+                    |s: &Value| check == "tests" && on_mac.iter().any(|m| s["name"] == m.name);
+                let mut left = p["not_run"].as_array().into_iter().flatten();
+                if let Some(s) = left.find(|s| !passed(s)) {
+                    let text = |key: &str| s[key].as_str().unwrap_or_default();
+                    let (name, why) = (text("name"), text("why"));
+                    return Ok(Some(format!("not run, {name} ({check}): {why}")));
+                }
             }
         }
         Ok(None)
