@@ -299,8 +299,10 @@ fn own(ledger: &Ledger, machines: &Machines) -> Result<Vec<Value>, CliError> {
 }
 
 fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
-    let works =
-        |r: &&&BotRun| !r.merged && r.error.is_none() && matches!(&*r.status, "claimed" | "active");
+    let works = |r: &&&BotRun| {
+        let started = r.error.is_none() && r.late.is_none();
+        !r.merged && started && matches!(&*r.status, "claimed" | "active")
+    };
     let running = runs.iter().find(works);
     let running = running.map(|r| json!({ "since": r.at, "on": r.pr.as_ref().unwrap_or(&r.key) }));
     let runs = runs.iter().take(MAX_RUNS).map(|r| {
@@ -315,7 +317,7 @@ fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
             (_, "cancelled") => r.why_cancelled.as_deref().unwrap_or("cancelled"),
             (_, "done") if r.pr.is_none() => "ended without a PR",
             (_, "done") => "ended",
-            _ => "being built",
+            _ => r.late.as_deref().unwrap_or("being built"),
         };
         json!({ "at": r.at, "key": r.key, "ok": r.error.is_none() && r.status != "cancelled",
             "result": result, "said": r.said, "opened": r.pr,

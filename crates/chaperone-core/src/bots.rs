@@ -101,25 +101,27 @@ pub(crate) fn holds(conn: &Connection, id: &str) -> Result<Option<String>, Ledge
 /// A run that is a lane, but whose start failed and whose agent took no prompt since.
 pub(crate) struct Unstarted {
     pub work_id: i64,
-    pub key: String,
-    pub repo: String,
-    pub why: String,
+    key: String,
+    why: String,
+    /// Nothing prompts its agent any more.
+    pub over: bool,
 }
 
 pub(crate) fn unstarted(conn: &Connection) -> Result<Vec<Unstarted>, LedgerError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, source_id, coalesce(repo_slug, ''),
-           (SELECT json_extract(payload_json, '$.why') FROM events WHERE kind = 'queue.failed'
-             AND json_extract(payload_json, '$.work_id') = lanes.id AND at >= lanes.claimed_at
-             ORDER BY id DESC LIMIT 1) AS why
-         FROM lanes WHERE source = 'bot' AND {NO_PROMPT} AND why IS NOT NULL"
+        "SELECT l.id, l.source_id, json_extract(e.payload_json, '$.why'),
+           count(*) >= {TRIES} OR NOT EXISTS (SELECT 1 FROM events WHERE kind = 'queue.started'
+             AND at >= l.claimed_at AND json_extract(payload_json, '$.work_id') = l.id), max(e.id)
+         FROM lanes l JOIN events e ON e.kind = 'queue.failed'
+           AND json_extract(e.payload_json, '$.work_id') = l.id AND e.at >= l.claimed_at
+         WHERE l.source = 'bot' AND {NO_PROMPT} GROUP BY l.id"
     ))?;
     let runs = stmt.query_map([], |r| {
         Ok(Unstarted {
             work_id: r.get(0)?,
             key: r.get(1)?,
-            repo: r.get(2)?,
-            why: format!("{UNSTARTED}{}", r.get::<_, String>(3)?),
+            why: r.get(2)?,
+            over: r.get(3)?,
         })
     })?;
     Ok(runs.collect::<rusqlite::Result<_>>()?)
@@ -138,6 +140,8 @@ pub struct BotRun {
     pub said: Option<String>,
     /// Why it does not start any more, or did not.
     pub error: Option<String>,
+    /// Why it has not started yet, though it still may.
+    pub late: Option<String>,
     /// The new tokens of its lane, None when none are recorded.
     pub tokens: Option<i64>,
     /// None: it was queued without one.
@@ -231,7 +235,10 @@ impl Ledger {
         let asks = self.bot_asks()?;
         let limit = |key: &str| asks.iter().rfind(|a| a.key == key)?.token_limit;
         let unstarted = unstarted(self.conn())?;
-        let failed = |key: &str| Some(unstarted.iter().find(|u| u.key == key)?.why.clone());
+        let failed = |key: &str, over: bool| {
+            let run = unstarted.iter().find(|u| u.key == key && u.over == over)?;
+            Some(run.why.clone())
+        };
         let mut stmt = self.conn().prepare(&format!(
             "SELECT source_id, coalesce(repo_slug, ''), created_at AS at, status, pr_ref, {MERGED},
                (SELECT json_extract(payload_json, '$.handoff.summary') FROM events
@@ -252,7 +259,10 @@ impl Ledger {
             let ours = |why: &String| [UNCOUNTED, UNSTARTED].iter().any(|o| why.starts_with(o));
             Ok(BotRun {
                 token_limit: limit(&key),
-                error: r.get::<_, Option<_>>(7)?.or_else(|| failed(&key)),
+                error: r
+                    .get::<_, Option<_>>(7)?
+                    .or_else(|| Some(format!("{UNSTARTED}{}", failed(&key, true)?))),
+                late: failed(&key, false).map(|why| format!("it has not started yet: {why}")),
                 key,
                 repo: r.get(1)?,
                 at: r.get(2)?,

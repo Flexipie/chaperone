@@ -579,14 +579,14 @@ echo '{"status":"started","why":"room"}'"#;
 
 const NO_LEASE: &str = "UPDATE lanes SET lease_expires_at = '2026-01-01T00:00:00.000Z'";
 
-/// A bot on in `o/r`, its first run claimed with no agent.
-fn unstarted() -> Setup {
+/// A bot on in `o/r`, its first run claimed, herdr with `agents`.
+fn unstarted(agents: &str) -> Setup {
     let s = Setup::new();
     s.profile(&format!("[bots.checks]\n{ON}"));
     s.script("bin/spawn", NO_AGENT);
     s.script(
         "bin/herdr",
-        r#"[ "$2" = list ] && echo '{"result":{"agents":[]}}'"#,
+        &format!(r#"[ "$2" = list ] && echo '{{"result":{{"agents":[{agents}]}}}}'"#),
     );
     assert_eq!(s.tick().0, 1);
     s
@@ -594,15 +594,20 @@ fn unstarted() -> Setup {
 
 const DID_NOT: &str = "it did not start: no agent lane ran for 1s";
 
+fn said(run: &Value) -> Value {
+    json!([run["ok"], run["status"], run["result"]])
+}
+
 #[test]
 fn a_run_with_no_agent_did_not_start_and_the_next_one_takes_its_place() {
-    let s = unstarted();
+    let s = unstarted("");
     s.ok(&["queue", "limit", "1"]);
+    let late = "it has not started yet: no agent lane ran for 1s";
+    assert_eq!(said(&s.row()["runs"][0]), json!([true, "claimed", late]));
+    assert_eq!(s.tick().0, 0, "it is not due again");
     let row = s.row();
-    let said = |run: &Value| json!([run["ok"], run["status"], run["result"]]);
     assert_eq!(said(&row["runs"][0]), json!([false, "claimed", DID_NOT]));
     assert!(row["running"].is_null(), "{row}");
-    assert_eq!(s.tick().0, 0, "it is not due again");
 
     s.days_pass(8);
     s.sql(NO_LEASE);
@@ -616,8 +621,46 @@ fn a_run_with_no_agent_did_not_start_and_the_next_one_takes_its_place() {
 }
 
 #[test]
+fn a_run_whose_agent_shows_a_dialog_may_still_start_and_keeps_its_place() {
+    let s = unstarted(r#"{"name":"lane","agent_status":"blocked"}"#);
+    s.ok(&["queue", "limit", "1"]);
+    s.tick();
+    s.days_pass(8);
+    assert_eq!(s.tick().0, 0);
+    let row = s.row();
+    let why = "it has not started yet: its agent shows a prompt of its own";
+    assert!(row["waits"].as_str().unwrap().contains(why), "{row}");
+    assert!(row["running"].is_null(), "{row}");
+    s.script("bin/spawn", SPAWN);
+    s.start();
+    assert_eq!(s.ok(&["queue", "run"])["started"], json!([]));
+}
+
+#[test]
+fn a_run_whose_spawn_failed_makes_room_for_the_next_one() {
+    let s = Setup::new();
+    s.profile(&format!("[bots.checks]\n{ON}"));
+    let fails = "echo 'spawn: no wifi' >&2; exit 1";
+    s.script("bin/spawn", fails);
+    s.tick();
+    s.tick();
+    s.days_pass(8);
+    assert_eq!(s.tick().0, 1);
+    let runs = s.row()["runs"].take();
+    assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
+
+    let s = Setup::new();
+    s.profile(&format!("[bots.checks]\n{ON}"));
+    s.script("bin/spawn", &format!("{NO_AGENT}\n{fails}"));
+    s.tick();
+    let why = "it did not start: spawn: no wifi";
+    assert_eq!(said(&s.row()["runs"][0]), json!([false, "claimed", why]));
+}
+
+#[test]
 fn a_run_by_hand_starts_beside_one_with_no_agent_whose_lease_is_live() {
-    let s = unstarted();
+    let s = unstarted("");
+    s.tick();
     s.ok(&["queue", "limit", "1"]);
     s.script("bin/spawn", SPAWN);
     let key = s.start();
@@ -627,7 +670,8 @@ fn a_run_by_hand_starts_beside_one_with_no_agent_whose_lease_is_live() {
 
 #[test]
 fn a_run_whose_agent_was_only_slow_holds_the_next_one() {
-    let s = unstarted();
+    let s = unstarted("");
+    s.tick();
     s.days_pass(8);
     let beat = [
         "work",

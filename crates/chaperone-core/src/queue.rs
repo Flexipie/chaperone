@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bots::{self, Bot};
+use crate::bots::{self, Bot, BotRun};
 use crate::checks::{NOTE_CHARS, Recorded, check_event, line_break, one_line, recorded};
 use crate::full_send::{self, FullSend};
 use crate::ledger::{
@@ -477,10 +477,16 @@ impl Ledger {
         let mut known = self.bot_repos()?.into_iter();
         let known = known.find(|(r, _)| r.eq_ignore_ascii_case(repo));
         let repo = known.as_ref().map_or(repo, |(known, _)| known);
-        for run in bots::unstarted(self.conn())? {
-            if bots::of_key(&run.key) == Some(bot.id) && run.repo.eq_ignore_ascii_case(repo) {
+        let its =
+            |r: &BotRun| bots::of_key(&r.key) == Some(bot.id) && r.repo.eq_ignore_ascii_case(repo);
+        for run in self.bot_runs()?.into_iter().filter(its) {
+            let Some(why) = run.error else { continue };
+            if run.status == "queued" {
+                let _ = self.queue_remove(actor, &run.key, false)?;
+            }
+            for id in self.spawns_items(&run.key, "status = 'claimed'")? {
                 // Refused while its lease is live: the next run that is queued ends it then.
-                let _ = self.work_cancel(actor, run.work_id, Some(run.why), None, None, false)?;
+                let _ = self.work_cancel(actor, id, Some(why.clone()), None, None, false)?;
             }
         }
         let cause = Cause {
@@ -933,7 +939,7 @@ impl Ledger {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let unstarted = bots::unstarted(&tx)?;
-        running.retain(|r| unstarted.iter().all(|u| u.work_id != r.work_id));
+        running.retain(|r| !unstarted.iter().any(|u| u.over && u.work_id == r.work_id));
         let spec = SPEC_FOR_KEY.replace("?1", "queue_items.key");
         let mut items = tx
             .prepare(&format!(

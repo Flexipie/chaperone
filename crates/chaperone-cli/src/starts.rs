@@ -30,37 +30,38 @@ fn status<'a>(agents: &'a Value, lane: &Unprompted) -> Option<&'a str> {
 }
 
 pub fn retry(ledger: &Ledger) -> Result<HashSet<i64>, CliError> {
-    let mut prompted = HashSet::new();
+    let mut tried = HashSet::new();
     let lanes = ledger.queue_unprompted()?;
     let again: Vec<_> = lanes.iter().filter(|l| l.failed > 0).collect();
     if again.is_empty() {
-        return Ok(prompted);
+        return Ok(tried);
     }
     let Ok(agents) = agents(OsStr::new("herdr")) else {
-        return Ok(prompted);
+        return Ok(tried);
     };
     for lane in again.into_iter().filter(|l| l.failed < TRIES) {
-        if matches!(status(&agents, lane), Some("idle" | "done"))
-            && !setting_up(lane)
-            && prompt_agent(OsStr::new("herdr"), &lane.agent, &lane.prompt()).is_ok()
-        {
-            prompted.insert(lane.work_id);
+        let retried = match status(&agents, lane) {
+            // `watch` looks for it once more.
+            None => true,
+            Some("idle" | "done") if !setting_up(lane) => {
+                prompt_agent(OsStr::new("herdr"), &lane.agent, &lane.prompt()).is_ok()
+            }
+            Some(_) => false,
+        };
+        if retried {
+            tried.insert(lane.work_id);
         }
     }
-    Ok(prompted)
+    Ok(tried)
 }
 
-pub fn watch(
-    ledger: &Ledger,
-    actor: &Actor,
-    prompted: &HashSet<i64>,
-) -> Result<Vec<Value>, CliError> {
+pub fn watch(ledger: &Ledger, actor: &Actor, tried: &HashSet<i64>) -> Result<Vec<Value>, CliError> {
     let secs = quiet_secs();
     let (mut quiet, mut left, mut failed) = (HashMap::new(), HashSet::new(), Vec::new());
     loop {
         let mut lanes = ledger.queue_unprompted()?;
         lanes.retain(|l| {
-            let due = l.failed == 0 || l.failed < TRIES && prompted.contains(&l.work_id);
+            let due = l.failed == 0 || l.failed < TRIES && tried.contains(&l.work_id);
             due && !left.contains(&l.work_id)
         });
         if lanes.is_empty() {
