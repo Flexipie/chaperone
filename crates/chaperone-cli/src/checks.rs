@@ -41,7 +41,6 @@ use chaperone_core::slot::{Entry, Held, Rule};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
 use chaperone_core::test_changes::{self, TestChange};
 use chaperone_core::tidy;
-use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
 use clap::ValueEnum;
@@ -49,8 +48,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::cli::{
-    AttentionCmd, CheckCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind, UsageCmd,
-    WaiveKind,
+    AttentionCmd, CheckCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind, WaiveKind,
 };
 use crate::entry::glob;
 use crate::fits::default_base;
@@ -4601,32 +4599,6 @@ fn on_branch(ledger: &Ledger, (event, key): (i64, &str), commit: &str) -> Result
             "commit {commit} is not on lane {lane}'s branch (an ancestor of {head})"
         ))
     })
-}
-
-pub fn usage(ledger: &Ledger, cmd: UsageCmd) -> Result<Outcome, CliError> {
-    match cmd {
-        UsageCmd::Report {
-            work,
-            claude_dir,
-            codex_dir,
-            actor,
-        } => {
-            let roots = Roots {
-                claude: claude_dir.or_else(|| home("CLAUDE_CONFIG_DIR", ".claude")),
-                codex: codex_dir.or_else(|| home("CODEX_HOME", ".codex")),
-                claude_project: None,
-            };
-            one(ledger.usage_report(&actor.resolve(), work, &roots)??)
-        }
-    }
-}
-
-/// A CLI's default home: its variable as given (so a typo is refused, as
-/// with a flag), else `~/<dir>` when that folder exists.
-fn home(var: &str, dir: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os(var)
-        .map(Into::into)
-        .or_else(|| dirs::home_dir().map(|h| h.join(dir)).filter(|p| p.is_dir()))
 }
 
 fn daisy_review(job: i64) -> Result<Value, CliError> {

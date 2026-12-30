@@ -1,4 +1,4 @@
-# `pr`, `merge`, `approve`, `reviews`, `review` and `usage`
+# `pr`, `merge`, `approve`, `reviews` and `review`
 
 `pr open`: write, pushes, calls gh. `outside_review` has the commands to run next, where the base profile's `[review]` has
 `daisy = true` and this machine has daisy.
@@ -15,5 +15,3 @@ higher. An overrule after it ends it. An orchestrator's `merge` on it waits for 
 `review eval`: read, runs review sessions. Hidden.
 
 `review pr`: write (its sessions' usage), runs review sessions, calls gh. Hidden.
-
-`usage report`: write. Hidden.

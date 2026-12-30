@@ -1,15 +1,15 @@
-//! `usage report` against transcripts built in a temp dir:
+//! `Ledger::usage_report` against transcripts built in a temp dir:
 //! one event per final message, a rerun writes nothing, sums keep R11's
 //! null rule, and a subagent's description is redacted at write.
 
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chaperone_core::ledger::{Applied, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::runner::Run;
-use chaperone_core::usage::{Roots, context};
+use chaperone_core::usage::context;
 use chaperone_core::work::{ClaimInput, CreateInput};
 use common::{actor, count, read_only};
 use serde_json::{Map, Value, json};
@@ -32,13 +32,12 @@ fn write_lines(path: &Path, lines: &[Value]) {
     fs::write(path, text).unwrap();
 }
 
-/// A Claude home with one lane session (four messages, the last still
-/// streaming), a subagent, and a session from another worktree; a Codex
-/// home with one lane rollout and one without usage records.
-fn homes(root: &Path) -> Roots {
-    let claude = root.join("claude");
-    let project = claude.join("projects").join("-work-lane");
-    let cwd = json!({"type": "user", "cwd": WT, "message": {"content": "not stored"}});
+/// A project folder with one lane session (four messages, the last still
+/// streaming), a subagent, and a session from another worktree.
+fn home(root: &Path) -> PathBuf {
+    let project = root.join("claude/projects/-work-lane");
+    let cwd =
+        json!({"type": "user", "cwd": format!("{WT}/sub"), "message": {"content": "not stored"}});
     let mut main = vec![
         cwd.clone(),
         // Streamed: the first block's usage is partial, the stop line's is final.
@@ -76,48 +75,8 @@ fn homes(root: &Path) -> Roots {
     .unwrap();
     // Another worktree that shares the prefix: not this lane's.
     main[0] = json!({"type": "user", "cwd": "/work/lane-2"});
-    write_lines(
-        &claude
-            .join("projects")
-            .join("-work-lane-2")
-            .join("s2.jsonl"),
-        &main,
-    );
-
-    let codex = root.join("codex");
-    let day = codex.join("sessions").join("2026").join("11").join("05");
-    write_lines(
-        &day.join("rollout-1.jsonl"),
-        &[
-            json!({"type": "session_meta", "payload": {"id": "c1", "cwd": format!("{WT}/sub")}}),
-            json!({"type": "turn_context", "payload": {"model": "gpt-x"}}),
-            json!({"type": "token_usage_record", "payload": {"response_id": "resp_1", "usage": {
-                "input_tokens": 100, "cached_input_tokens": 60, "cache_write_input_tokens": 0,
-                "output_tokens": 10, "reasoning_output_tokens": 4, "total_tokens": 110}}}),
-        ],
-    );
-    // A Codex subagent: its own rollout, naming the parent thread.
-    write_lines(
-        &day.join("rollout-3.jsonl"),
-        &[
-            json!({"type": "session_meta", "payload": {"id": "c3", "cwd": WT,
-                "parent_thread_id": "c1", "agent_nickname": "Hume",
-                "source": {"subagent": {"thread_spawn": {"agent_role": "explorer"}}}}}),
-            json!({"type": "token_usage_record", "payload": {"response_id": "resp_3", "usage": {
-                "input_tokens": 20, "cached_input_tokens": 0, "output_tokens": 2}}}),
-        ],
-    );
-    // A stray file next to the project folders is not a project.
-    fs::write(claude.join("projects").join(".DS_Store"), b"").unwrap();
-    write_lines(
-        &day.join("rollout-2.jsonl"),
-        &[json!({"type": "session_meta", "payload": {"id": "c2", "cwd": WT}})],
-    );
-    Roots {
-        claude: Some(claude),
-        codex: Some(codex),
-        claude_project: None,
-    }
+    write_lines(&project.join("s2.jsonl"), &main);
+    project
 }
 
 fn lane(ledger: &Ledger, worktree: Option<&str>) -> i64 {
@@ -150,27 +109,21 @@ const USAGE: &str = "SELECT count(*) FROM events WHERE kind = 'usage.reported'";
 #[test]
 fn report_writes_final_messages_once() {
     let (dir, path, ledger) = common::ledger();
-    let roots = homes(dir.path());
+    let project = home(dir.path());
     let id = lane(&ledger, Some(&format!("{WT}/")));
     let lane_events = ledger.work_events(id).unwrap().len();
     let first = ledger
-        .usage_report(&actor("2"), id, &roots)
+        .usage_report(&actor("2"), id, &project)
         .unwrap()
         .unwrap();
-    // msg_a, msg_b, msg_c, the subagent's msg_s1, Codex's resp_1 and its
-    // subagent's resp_3.
-    assert_eq!((first.written, first.existing, first.pending), (6, 0, 1));
-    let unknown: Vec<_> = first.sessions.iter().filter(|s| s.unknown).collect();
-    assert_eq!(unknown.len(), 1);
-    assert_eq!(unknown[0].session_id, "c2");
-
+    assert_eq!((first.written, first.existing, first.pending), (4, 0, 1));
     let again = ledger
-        .usage_report(&actor("2"), id, &roots)
+        .usage_report(&actor("2"), id, &project)
         .unwrap()
         .unwrap();
-    assert_eq!((again.written, again.existing), (0, 6));
+    assert_eq!((again.written, again.existing), (0, 4));
     let db = read_only(&path);
-    assert_eq!(count(&db, USAGE), 6);
+    assert_eq!(count(&db, USAGE), 4);
     // No message text reaches the log.
     assert_eq!(
         count(
@@ -189,11 +142,11 @@ fn report_writes_final_messages_once() {
     ));
     fs::write(&s1, text).unwrap();
     let later = ledger
-        .usage_report(&actor("2"), id, &roots)
+        .usage_report(&actor("2"), id, &project)
         .unwrap()
         .unwrap();
-    assert_eq!((later.written, later.existing, later.pending), (1, 6, 0));
-    assert_eq!(count(&db, USAGE), 7);
+    assert_eq!((later.written, later.existing, later.pending), (1, 4, 0));
+    assert_eq!(count(&db, USAGE), 5);
     // A report is not lane work: work events shows none of it.
     assert_eq!(ledger.work_events(id).unwrap().len(), lane_events);
     common::assert_consistent(&path);
@@ -232,14 +185,10 @@ fn items_worked_in_turn_each_get_their_own_turns() {
             stamped("m_second", 100, &claimed(second)),
         ],
     );
-    let roots = Roots {
-        claude_project: Some(project),
-        ..Roots::default()
-    };
     for (id, written, output) in [(first, 2, 11), (second, 1, 100)] {
-        let report = ledger.usage_report(&actor("2"), id, &roots).unwrap();
+        let report = ledger.usage_report(&actor("2"), id, &project).unwrap();
         assert_eq!(report.unwrap().written, written);
-        let again = ledger.usage_report(&actor("2"), id, &roots).unwrap();
+        let again = ledger.usage_report(&actor("2"), id, &project).unwrap();
         assert_eq!(again.unwrap().written, 0);
         let got = ledger.usage_get(id).unwrap().unwrap();
         assert_eq!(got["totals"]["parent"]["output"], output);
@@ -249,38 +198,28 @@ fn items_worked_in_turn_each_get_their_own_turns() {
 #[test]
 fn get_sums_per_source_and_transcript() {
     let (dir, _path, ledger) = common::ledger();
-    let roots = homes(dir.path());
+    let project = home(dir.path());
     let id = lane(&ledger, Some(WT));
     assert_eq!(ledger.usage_get(id).unwrap().unwrap()["known"], false);
     ledger
-        .usage_report(&actor("2"), id, &roots)
+        .usage_report(&actor("2"), id, &project)
         .unwrap()
         .unwrap();
     let got = ledger.usage_get(id).unwrap().unwrap();
     assert_eq!(got["known"], true);
     let parent = &got["totals"]["parent"];
-    // Claude msg_a, msg_b, msg_c plus Codex resp_1.
-    assert_eq!(parent["messages"], 4);
-    assert_eq!(parent["output"], 50 + 30 + 5 + 10);
-    // msg_c's input_total is null and skipped; Codex's is its input_tokens.
-    assert_eq!(parent["input_total"], 112 + 223 + 100);
+    assert_eq!(parent["messages"], 3);
+    assert_eq!(parent["output"], 50 + 30 + 5);
+    assert_eq!(parent["input_total"], 112 + 223);
     assert_eq!(parent["peak_input_total"], 223);
-    assert_eq!(parent["reasoning"], 4);
     let sub = &got["totals"]["subagent"];
-    // Claude's msg_s1 and the Codex subagent's resp_3.
     assert_eq!(
         (sub["messages"].clone(), sub["input_total"].clone()),
-        (json!(2), json!(56 + 20))
+        (json!(1), json!(56))
     );
 
     let sources = got["sources"].as_array().unwrap();
-    assert_eq!(sources.len(), 4);
-    let spawned = sources.iter().find(|s| s["agent_id"] == "c3").unwrap();
-    assert_eq!(
-        (spawned["session_id"].clone(), spawned["agent_type"].clone()),
-        (json!("c1"), json!("explorer"))
-    );
-    assert_eq!(spawned["description"], "Hume");
+    assert_eq!(sources.len(), 2);
     let agent = sources.iter().find(|s| s["agent_id"] == "x1").unwrap();
     assert_eq!(agent["agent_type"], "reviewer");
     assert_eq!(
@@ -293,22 +232,16 @@ fn get_sums_per_source_and_transcript() {
     let claude = claude.unwrap();
     assert_eq!(claude["cache_write"], 30);
     assert_eq!(claude["models"], "claude-x");
-    let codex = sources
-        .iter()
-        .find(|s| s["cli"] == "codex" && s["source"] == "parent")
-        .unwrap();
-    let got = ["cache_read", "uncached_input", "input_total", "models"].map(|k| codex[k].clone());
-    assert_eq!(got, [json!(60), json!(40), json!(100), json!("gpt-x")]);
 }
 
 #[test]
 fn refusals_write_nothing() {
     let (dir, path, ledger) = common::ledger();
-    let roots = homes(dir.path());
+    let project = home(dir.path());
     let a = actor("2");
     let bare = lane(&ledger, None);
     assert!(matches!(
-        ledger.usage_report(&a, bare, &roots).unwrap(),
+        ledger.usage_report(&a, bare, &project).unwrap(),
         Err(Refusal::InvalidInput(m)) if m.contains("no worktree_path")
     ));
     // `/` (trimmed to nothing) or a relative path (which only an older
@@ -319,25 +252,13 @@ fn refusals_write_nothing() {
         let conn = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(conn.execute(sql, rusqlite::params![odd, wt]).unwrap(), 1);
         assert!(matches!(
-            ledger.usage_report(&a, odd, &roots).unwrap(),
+            ledger.usage_report(&a, odd, &project).unwrap(),
             Err(Refusal::InvalidInput(m)) if m.contains("absolute folder")
         ));
     }
     let id = lane(&ledger, Some(WT));
-    let typo = Roots {
-        claude: Some(dir.path().join("nope")),
-        ..Roots::default()
-    };
     assert!(matches!(
-        ledger.usage_report(&a, id, &typo).unwrap(),
-        Err(Refusal::InvalidInput(m)) if m.contains("is not a folder")
-    ));
-    assert!(matches!(
-        ledger.usage_report(&a, id, &Roots::default()).unwrap(),
-        Err(Refusal::InvalidInput(_))
-    ));
-    assert!(matches!(
-        ledger.usage_report(&a, 99, &roots).unwrap(),
+        ledger.usage_report(&a, 99, &project).unwrap(),
         Err(Refusal::NotFound { .. })
     ));
     // The write itself refuses a usage event it could not dedupe.
@@ -378,7 +299,7 @@ fn usage_with_no_lane_names_its_pr() {
 #[test]
 fn an_idle_transcript_counts_its_last_message() {
     let (dir, _path, ledger) = common::ledger();
-    let roots = homes(dir.path());
+    let project = home(dir.path());
     let id = lane(&ledger, Some(WT));
     // msg_d never stopped (an interrupt), and nothing has written for an hour.
     let s1 = dir.path().join("claude/projects/-work-lane/s1.jsonl");
@@ -389,10 +310,10 @@ fn an_idle_transcript_counts_its_last_message() {
         .and_then(|f| f.set_modified(hour_ago))
         .unwrap();
     let got = ledger
-        .usage_report(&actor("2"), id, &roots)
+        .usage_report(&actor("2"), id, &project)
         .unwrap()
         .unwrap();
-    assert_eq!((got.written, got.pending), (7, 0));
+    assert_eq!((got.written, got.pending), (5, 0));
 }
 
 /// A session the harness ran is one row, source and origin `harness`,
@@ -419,7 +340,8 @@ fn a_harness_session_is_one_row() {
     ]);
     let codex = Run {
         raw: String::new(),
-        model_usage: json!({"input_tokens": 50, "cached_input_tokens": 40, "output_tokens": 6}),
+        model_usage: json!({"input_tokens": 50, "cached_input_tokens": 40, "output_tokens": 6,
+            "reasoning_output_tokens": 4}),
         session_id: Some("thread".into()),
         read: Default::default(),
     };
@@ -465,11 +387,19 @@ fn a_harness_session_is_one_row() {
         "cache_read",
         "cache_write",
         "output_total",
+        "reasoning",
     ];
     let got = tokens.map(|k| payload("codex")[k].clone());
     assert_eq!(
         got,
-        [json!(10), json!(50), json!(40), Value::Null, json!(6)]
+        [
+            json!(10),
+            json!(50),
+            json!(40),
+            Value::Null,
+            json!(6),
+            json!(4)
+        ]
     );
     let got = ledger.usage_get(id).unwrap().unwrap();
     let harness = &got["totals"]["harness"];

@@ -15,7 +15,6 @@ mod slot;
 mod spec;
 mod suite;
 mod timer;
-mod usage;
 mod work;
 
 use std::path::PathBuf;
@@ -42,7 +41,6 @@ pub use slot::SlotCmd;
 pub use spec::SpecCmd;
 pub use suite::SuiteCmd;
 pub use timer::TimerCmd;
-pub use usage::UsageCmd;
 pub use work::WorkCmd;
 
 #[derive(Parser, Debug)]
@@ -176,8 +174,6 @@ pub enum Cmd {
     Reviews(ReviewsCmd),
     #[command(subcommand, hide = true)]
     Review(ReviewCmd),
-    #[command(subcommand, hide = true)]
-    Usage(UsageCmd),
     #[command(subcommand)]
     Attention(AttentionCmd),
     /// Ask the owner or the orchestrator a question on a lane
@@ -777,7 +773,6 @@ impl Cmd {
             Cmd::Spec(SpecCmd::Approve { .. }) => Some("spec approve"),
             Cmd::Spec(SpecCmd::Decide { .. }) => Some("spec decide"),
             Cmd::Spec(SpecCmd::Get { .. } | SpecCmd::List) => None,
-            Cmd::Usage(UsageCmd::Report { .. }) => Some("usage report"),
             Cmd::Attention(AttentionCmd::Record { .. }) => Some("attention record"),
             Cmd::Decision(cmd) => match cmd {
                 DecisionCmd::Add { .. } => Some("decision add"),

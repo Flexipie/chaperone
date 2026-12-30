@@ -207,11 +207,6 @@ fn help_matches_snapshots() {
             &["finding", "overturn"],
             include_str!("snapshots/finding-overturn.txt"),
         ),
-        (&["usage"], include_str!("snapshots/usage.txt")),
-        (
-            &["usage", "report"],
-            include_str!("snapshots/usage-report.txt"),
-        ),
         (&["stats"], include_str!("snapshots/stats.txt")),
         (&["report"], include_str!("snapshots/report.txt")),
         (&["lane"], include_str!("snapshots/lane.txt")),
@@ -290,7 +285,7 @@ fn what_only_the_harness_uses_is_hidden_and_still_parses() {
             .any(|l| l.split_whitespace().next() == Some(name))
     };
     for (group, hidden) in [
-        ("", "summarize explain review usage pipeline hook"),
+        ("", "summarize explain review pipeline hook"),
         ("check", "overturn prune"),
         ("work", "heartbeat ready sweep-merged events"),
         ("queue", "run"),
@@ -336,8 +331,7 @@ fn a_usage_error_names_what_is_valid() {
         ("jobs get 1", "`chaperone` takes work, queue,"),
         ("reviews get 1", "`chaperone reviews` takes record"),
         ("doctor --skills x", "`chaperone doctor` takes"),
-        ("usage get 1", "`chaperone usage` takes report"),
-        ("usage record", "'report'"),
+        ("usage report --work 1", "unrecognized subcommand 'usage'"),
         ("work release 1", "'release'"),
         ("merge --work 1 --rating clean", "`chaperone merge` takes"),
         (

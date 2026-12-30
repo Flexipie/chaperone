@@ -1,18 +1,16 @@
-//! `usage report`: R11's `usage.reported`, one event per
-//! provider message, read from the lane's transcripts (origin
-//! `transcript`; the R4 adapters write the same kind later). Totals are
-//! sums over those events, never a stored counter.
+//! R11's `usage.reported`, one event per provider message, read from the
+//! lane's transcripts (origin `transcript`; the R4 adapters write the same
+//! kind later). Totals are sums over those events, never a stored counter.
 
 mod scan;
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-pub use scan::{Session, context, last_model};
+pub use scan::{context, last_model};
 
 use crate::checks::lane_exists;
 use crate::ledger::{
@@ -22,25 +20,13 @@ use crate::runner::Run;
 
 const ENTITY: &str = "work item";
 
-/// The transcript homes to read: the Claude config dir (`~/.claude`) and
-/// the Codex home (`~/.codex`), or one folder of `<claude>/projects` (a
-/// hook's own transcript's). At least one; each but the folder must exist.
-#[derive(Clone, Debug, Default)]
-pub struct Roots {
-    pub claude: Option<PathBuf>,
-    pub codex: Option<PathBuf>,
-    pub claude_project: Option<PathBuf>,
-}
-
-/// What `usage report` did. `existing` messages were already on the lane;
-/// `pending` ones are still being written and wait for the next report.
-#[derive(Clone, Debug, Serialize)]
+/// What [`Ledger::usage_report`] did. `existing` messages were already on
+/// the lane; `pending` ones are still being written and wait for the next report.
+#[derive(Clone, Debug)]
 pub struct Reported {
-    pub work_id: i64,
     pub written: usize,
     pub existing: usize,
     pub pending: usize,
-    pub sessions: Vec<Session>,
 }
 
 /// What an open lane has used so far.
@@ -57,13 +43,14 @@ fn invalid<T>(msg: String) -> Checked<T> {
 }
 
 impl Ledger {
-    /// Scans the transcripts that started in lane `work`'s worktree and
-    /// appends one `usage.reported` per message the lane does not have,
-    /// each in its own transaction, keyed `usage:<lane>:<message_id>`. A
-    /// rerun appends nothing; one cut short by a crash leaves whole events,
+    /// Scans the transcripts in `project`, a folder of Claude's `projects`,
+    /// that started in lane `work`'s worktree and appends one
+    /// `usage.reported` per message the lane does not have, each in its own
+    /// transaction, keyed `usage:<lane>:<message_id>`. A rerun appends
+    /// nothing; one cut short by a crash leaves whole events,
     /// and the next run adds the rest. A transcript it cannot read refuses
     /// the report before anything is written.
-    pub fn usage_report(&self, actor: &Actor, work: i64, roots: &Roots) -> Checked<Reported> {
+    pub fn usage_report(&self, actor: &Actor, work: i64, project: &Path) -> Checked<Reported> {
         let worktree: Option<Option<String>> = self
             .conn()
             .query_row(
@@ -90,26 +77,8 @@ impl Ledger {
                 "work item {work} has worktree_path {stored:?}; usage needs an absolute folder below /"
             ));
         }
-        if roots.claude.is_none() && roots.codex.is_none() && roots.claude_project.is_none() {
-            return invalid(
-                "no transcript folder to read; pass --claude-dir or --codex-dir".into(),
-            );
-        }
         let mut found = scan::Scan::default();
-        type Read = fn(&Path, &str, &mut scan::Scan) -> std::io::Result<()>;
-        for (root, read) in [
-            (&roots.claude, scan::claude as Read),
-            (&roots.codex, scan::codex),
-        ] {
-            let Some(root) = root else { continue };
-            if !root.is_dir() {
-                return invalid(format!("{} is not a folder", root.display()));
-            }
-            read(root, &worktree, &mut found)?;
-        }
-        if let Some(project) = &roots.claude_project {
-            scan::claude_projects(vec![project.clone()], &worktree, &mut found)?;
-        }
+        scan::claude_project(project, &worktree, &mut found)?;
         let have: HashSet<String> = self
             .conn()
             .prepare(
@@ -140,11 +109,9 @@ impl Ledger {
             newest.or(claims.first()).map(|c| c.1)
         };
         let mut out = Reported {
-            work_id: work,
             written: 0,
             existing: 0,
-            pending: found.sessions.iter().map(|s| s.pending).sum(),
-            sessions: found.sessions,
+            pending: found.pending,
         };
         for usage in found.usage {
             if split && owner(usage.at.as_deref()) != Some(work) {
