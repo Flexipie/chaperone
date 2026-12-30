@@ -4265,6 +4265,36 @@ fn a_wording_finding_holds_the_lane_until_it_has_an_outcome() {
 }
 
 #[test]
+fn a_lane_on_lean9_runs_no_tidy_pass_and_its_review_still_holds_wording() {
+    let nit = json!([{"severity": "nit", "title": "restates", "body": "b", "path": "lib.rs",
+        "line": 2, "kind": "comment"}]);
+    let page = |lane: &Lane| {
+        let mut page = Command::new(BIN);
+        page.arg("--db")
+            .arg(&lane.db)
+            .args(["lane", "1", "--merge"]);
+        String::from_utf8(page.output().unwrap().stdout).unwrap()
+    };
+    for (found, holds) in [(json!([]), false), (nit, true)] {
+        let runs = tidied(json!([ruling("c1", "cut")]), json!([]), found);
+        let lane = cut_lane(runs, "a;\n// b is two\nb;\n");
+        common::restamp(&lane.db, 1, "lean9");
+        let head = said(&lane, &["rev-parse", "HEAD"]);
+        let out = smoked(&lane);
+        assert!(steps(&out).iter().all(|s| s.0 != "tidy"), "{out}");
+        assert_eq!(lane.prompts("# Tidy: ").len(), 0);
+        assert_eq!(lane.events("payload_json->>'check' = 'tidy'"), 0);
+        assert_eq!(said(&lane, &["rev-parse", "HEAD"]), head);
+        let nits = out["stopped"]["nits"].as_array().map_or(0, Vec::len);
+        assert_eq!(nits, usize::from(holds), "{out}");
+        assert_eq!(lane.handoff().0, i32::from(holds));
+        let page = page(&lane);
+        assert_eq!(page.contains("Comments and docs"), holds, "{page}");
+        assert_eq!(page.contains("open: restates"), holds, "{page}");
+    }
+}
+
+#[test]
 fn a_comment_only_commit_carries_the_tests() {
     let lane = tidy_lane(tidied(json!([]), json!([]), json!([])), "a\nb // x\n");
     script(

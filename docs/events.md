@@ -293,7 +293,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `why`, `why_truncated`, `proven`, `not_proven` | `merge_verdict` | The review's words: `why` cut to 600 characters, each list to 20 items of 500 |
 | `from_review`, `after_review` | `merge_verdict` | The review it copies; whether that review judged only an earlier commit |
 | `facts`, `facts_sha256`, `smoke_declared` | `merge_verdict` | Ids of the `diff` and `review` read; digest of what they said; the base profile has `[smoke]` |
-| `items` | `tidy` | This pass's: `{kind, path, line, end, text, why, was, copies, trailers}`, `kind` `cut`, `shorten` or `stale` |
+| `items` | `tidy` | None on `lean9`. This pass's: `{kind, path, line, end, text, why, was, copies, trailers}`, `kind` `cut`, `shorten` or `stale` |
 | `open`, `kept`, `fixed` | `tidy` | Every pass's items now: still to do, kept (with the reason, `kept`), and a count |
 | `cut`, `commit` | `tidy` | Not on `lean6`: this pass's items the harness took out, in no `open`; the commit it made of them on top of `head_sha`, absent with none. A `verify` on either commit replays the event |
 | `seen`, `comments_seen` | `tidy` | Digests of the comments this pass ruled on; the count |

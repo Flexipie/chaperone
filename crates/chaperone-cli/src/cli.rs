@@ -528,7 +528,7 @@ pub enum Cmd {
     /// First `tidy`: it commits its cuts of comments that restate the code,
     /// and hands the first review the doc lines the change made false (on
     /// lean6 it stops until the lane has fixed each, or kept it with a
-    /// reason, and runs again after the review). Then `check run` diff, smoke (where the base profile declares `[smoke]`
+    /// reason, and runs again after the review; lean9 has no such step). Then `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
     /// the lane's commit in that order (the tests already run while an extra
     /// reviewer still reads, when the main review holds nothing), under one hold of the lane's run lock
