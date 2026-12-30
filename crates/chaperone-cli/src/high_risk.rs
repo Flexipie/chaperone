@@ -9,6 +9,7 @@ use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError};
 use chaperone_core::pipeline::{by_id, sha_prefix_eq};
 use chaperone_core::review::{self, HighRisk, Review};
 use chaperone_core::risk::Tier;
+use chaperone_core::standing::UNCHANGED;
 use chaperone_core::work::{LaneRow, UpdateInput, WorkItem, is_terminal};
 use serde_json::{Value, json};
 
@@ -144,6 +145,7 @@ pub fn run(
             lenses: Vec::new(),
             said: None,
             skipped: Vec::new(),
+            one_way: Some(json!(UNCHANGED)),
             diff_bytes: 0,
             diff_cut: false,
             raised: Vec::new(),

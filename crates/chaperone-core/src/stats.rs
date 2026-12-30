@@ -802,7 +802,7 @@ impl Lane {
                     let recorded = self.recorded.entry(pr.to_lowercase());
                     recorded.or_insert_with(|| daily::Recorded {
                         by: e.agent.clone(),
-                        full_send: p.get("full_send").is_some(),
+                        no_yes: p.get("full_send").or(p.get("standing")).is_some(),
                         owner_did,
                         round: self.round,
                         measured: measured.unwrap_or_else(|| head.into()),

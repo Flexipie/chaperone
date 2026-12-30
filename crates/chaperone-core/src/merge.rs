@@ -61,7 +61,7 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// still hold it; a PR already merged at that head is only recorded.
 /// `by` is who the caller says it acts as: an orchestrator does not merge
 /// above the repo's tier ([`crate::risk`]) without the owner's approval of
-/// that commit or full send on the lane, or before CI has passed.
+/// that commit, full send on the lane or the repo's standing approval, or before CI has passed.
 /// `from` names the caller in the done handoff and the prompt; `herdr`
 /// is the CLI the prompt goes through, `held` the caller's own refusal of an
 /// open PR, and `fits` its last one, not asked where a merge queue tests the
@@ -205,6 +205,10 @@ pub fn merge(
             // Full send can have gone off while GitHub was read (#791).
             if let Some(why) = refused().map_err(read)? {
                 return not(why);
+            }
+            let standing = ledger.without_yes((work, pr), handed, &oid);
+            if orchestrates(actor, by) && standing.map_err(read)? {
+                done(ledger.standing_record(actor, (work, pr), &oid))?;
             }
             let merge = match &queue {
                 Some(Queue { joined: true, .. }) => Ok(()),

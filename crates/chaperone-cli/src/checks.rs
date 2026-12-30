@@ -2239,10 +2239,10 @@ pub(crate) fn run_diff(
     // does a record from before one of these measures, and one of a stack's
     // layer before its PR was based on the layer below.
     let measure =
-        |f: &crate::worktree::BaseCode| format!("{}+added+tc1+risk1+req1+dep1+why1", f.hash);
+        |f: &crate::worktree::BaseCode| format!("{}+added+tc1+risk2+req1+dep1+why1", f.hash);
     let mut profile = found
         .as_ref()
-        .map_or_else(|| "added+tc1+risk1+req1+dep1+why1".into(), measure);
+        .map_or_else(|| "added+tc1+risk2+req1+dep1+why1".into(), measure);
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }

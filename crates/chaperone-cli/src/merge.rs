@@ -8,6 +8,7 @@ use chaperone_core::git::ChangedFile;
 use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
+use chaperone_core::standing::Standing;
 use chaperone_core::work::{DEPLOY, Mark, OVERLAP, deploy_order};
 use serde_json::{Value, json};
 
@@ -23,6 +24,21 @@ use crate::worktree::RiskRules;
 
 /// Whatever the base profile's `[risk]` says.
 const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
+/// What the standing approval never covers, whatever `[standing_merge]` says (#739): what no revert
+/// undoes, and the code of the rule itself.
+const ONE_WAY: [&str; 11] = [
+    ".github/workflows/**",
+    ".chaperone/**",
+    "**/migrations/**",
+    "crates/chaperone-cli/src/high_risk.rs",
+    "crates/chaperone-cli/src/merge.rs",
+    "crates/chaperone-cli/src/worktree.rs",
+    "crates/chaperone-core/src/merge.rs",
+    "crates/chaperone-core/src/review.rs",
+    "crates/chaperone-core/src/risk.rs",
+    "crates/chaperone-core/src/standing.rs",
+    "pipelines/prompts/high_risk_review.md",
+];
 const CHANGED_ONLY: [&str; 2] = ["assertion_changed", "snapshot_changed"];
 
 pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
@@ -312,9 +328,15 @@ pub(crate) fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&Risk
     } else {
         (Tier::Low, "every file is in [risk] low".into())
     };
+    let standing = rules.and_then(|r| r.one_way.as_ref()).map(|own| {
+        let door = |f: &&ChangedFile| ONE_WAY.iter().any(|g| glob(g, &f.path)) || is(f, own);
+        let one_way = files.iter().find(door).map(|f| f.path.clone());
+        Standing { one_way }
+    });
     Risk {
         tier,
         why,
         orchestrator: rules.map_or(Tier::Low, |r| r.orchestrator),
+        standing,
     }
 }

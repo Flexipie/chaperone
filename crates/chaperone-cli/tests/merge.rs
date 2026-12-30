@@ -3099,3 +3099,411 @@ fn an_approval_of_another_pr_is_not_carried() {
     lane.hand_off();
     lane.shell_refused(false, &ORCHESTRATOR, &MERGE, NEEDS_YES);
 }
+
+const STANDING: &str = "[risk]\nhigh = [\"lib.rs\"]\n[standing_merge]\none_way = [\"own/**\"]\n";
+const DOORS: [&str; 6] = [
+    "deletes_data",
+    "production_writes",
+    "money",
+    "migrations",
+    "credentials",
+    "seen_by_others",
+];
+
+fn doors(but: &[(&str, &str)]) -> Value {
+    let mut all: Value = DOORS.iter().map(|d| (d.to_string(), json!("no"))).collect();
+    for (door, says) in but {
+        all[door] = json!(says);
+    }
+    all
+}
+
+impl Risky {
+    /// A high-risk lane that passes every check, in a repo with `profile`.
+    fn passed(profile: &str) -> Risky {
+        let lane = Risky::new();
+        lane.base(profile);
+        lane.orchestrated();
+        lane.sql("UPDATE orchestrators SET session = 'orchestrator:1'");
+        lane.measured();
+        lane.checked("tests", json!({"result": "pass"}));
+        lane.checked("smoke", json!({"result": "pass"}));
+        let second = json!([{"reviewer": "codex", "ran": true, "risk": "high"}]);
+        let review = json!({"complete": true, "findings": [], "lenses": [{"lens": "lean", "ran": true}],
+            "extra": second, "round": 1});
+        lane.checked("review", review);
+        lane.checked("merge_verdict", json!({"decision": "yes"}));
+        assert!(
+            lane.run("owner", &["work", "ready", "1", "--clear"]).0,
+            "ready by itself"
+        );
+        lane.says("handoff", json!([]));
+        lane
+    }
+
+    /// [`Risky::passed`] with the high-risk review clean too.
+    fn covered() -> Risky {
+        let lane = Risky::passed(STANDING);
+        lane.high_risk(doors(&[]), json!([]));
+        lane
+    }
+
+    fn checked(&self, check: &str, fields: Value) {
+        let mut p = json!({"check": check, "outcome": "ran", "head_sha": self.head});
+        let fields = fields.as_object().unwrap().clone();
+        p.as_object_mut().unwrap().extend(fields);
+        self.harness(p);
+    }
+
+    fn high_risk(&self, one_way: Value, findings: Value) {
+        let review = json!({"complete": true, "one_way": one_way, "findings": findings,
+            "lenses": [{"lens": "high_risk", "ran": true}]});
+        self.checked("high_risk_review", review);
+    }
+
+    /// The lane's ready handoff, or its stored words, with `steps`.
+    fn says(&self, store: &str, steps: Value) {
+        let brief = json!({"goal": "g", "merge_case": "m", "problem": "it waits for hours",
+            "solution": "it merges by itself", "steps": steps});
+        let body = json!({"summary": "s", "commit": self.head, "pull_request": "o/r#1",
+            "status": "review", "ready": true, "changed_files": ["lib.rs"],
+            "next_action": "needs you: review and merge o/r#1", "brief": brief});
+        let file = self.dir.path().join("words.json");
+        std::fs::write(&file, body.to_string()).unwrap();
+        let (ok, out) = self.run("lane", &["work", store, "1", file.to_str().unwrap()]);
+        assert!(ok, "{out}");
+    }
+
+    fn the_owners(&self, why: &str) {
+        self.shell_refused(false, &ORCHESTRATOR, &MERGE, why);
+        assert_eq!(self.count("payload_json->>'$.check' = 'standing_merge'"), 0);
+    }
+
+    fn rows(&self, command: &str) -> Value {
+        let args: &[&str] = match command {
+            "inbox" => &["inbox", "--json"],
+            _ => &["brief", "--repo", "o/r", "--json"],
+        };
+        let (ok, out) = self.shell(false, &[], args);
+        assert!(ok, "{out}");
+        out
+    }
+}
+
+/// (cases covered-merges, listed)
+#[test]
+fn a_high_risk_pr_that_passed_everything_merges_under_the_standing_approval() {
+    let lane = Risky::covered();
+    let merges = lane.merge_page()["merges"].clone();
+    let why = merges["why"].as_str().unwrap();
+    assert!(
+        merges["by"] == "orchestrator" && why.contains("standing approval covers it"),
+        "{merges}"
+    );
+    let judge = lane.rows("brief")["judge"].to_string();
+    assert!(
+        judge.contains("standing approval covers it: yours to merge"),
+        "{judge}"
+    );
+    let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    assert_eq!(lane.approvals(), 0);
+    let recorded =
+        "kind = 'pr.merged' AND actor_agent = 'orchestrator' AND payload_json->>'$.standing'
+        = (SELECT id FROM events WHERE payload_json->>'$.check' = 'standing_merge')";
+    assert_eq!(lane.count(recorded), 1);
+
+    // The fake's merge is of a fixed day.
+    lane.sql(
+        "UPDATE events SET payload_json = json_set(payload_json, '$.merged_at',
+           strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-13 days')) WHERE kind = 'pr.merged'",
+    );
+    let inbox = lane.rows("inbox");
+    let rows = inbox["items"].as_array().expect("rows");
+    let row = rows.iter().find(|r| r["group"] == "merged");
+    let row = row.expect("listed");
+    assert_eq!(
+        (&row["pr"], &row["changes"], &row["reason"]),
+        (
+            &json!("o/r#1"),
+            &json!("it merges by itself"),
+            &json!("it waits for hours")
+        )
+    );
+    let undo = format!("git revert {}", "e".repeat(40));
+    assert!(row["undo"].as_str().unwrap().contains(&undo), "{row}");
+    let brief = lane.rows("brief")["standing_merges"].clone();
+    let line = brief[0].as_str().unwrap();
+    for part in ["o/r#1", "it merges by itself", "it waits for hours", &undo] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    lane.sql(
+        "UPDATE events SET payload_json = json_set(payload_json, '$.merged_at',
+           strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-15 days')) WHERE kind = 'pr.merged'",
+    );
+    assert_eq!(lane.rows("brief")["standing_merges"], json!([]));
+}
+
+/// (cases off-by-default, none-tier, medium-tier, path-door)
+#[test]
+fn the_profile_decides_what_the_standing_approval_covers() {
+    let high = "[risk]\nhigh = [\"lib.rs\"]\n";
+    for (profile, why, not) in [
+        (high.to_string(), "is high risk", "standing approval"),
+        (
+            format!("{high}orchestrator = \"none\"\n[standing_merge]\none_way = []\n"),
+            "leaves every merge to the owner",
+            "standing approval",
+        ),
+        (
+            "[standing_merge]\none_way = []\n".into(),
+            "is medium risk",
+            "standing approval",
+        ),
+        (
+            format!("{high}[standing_merge]\none_way = [\"*.rs\"]\n"),
+            "does not cover it: it changes \"lib.rs\"",
+            "gate",
+        ),
+    ] {
+        let lane = Risky::passed(&profile);
+        lane.high_risk(doors(&[]), json!([]));
+        lane.the_owners(why);
+        let (_, err) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+        assert!(!err.to_string().contains(not), "{profile}: {err}");
+        assert_eq!(lane.merge_page()["merges"]["by"], "owner", "{profile}");
+    }
+}
+
+/// (cases review-door, no-door-answer, no-high-risk-review)
+#[test]
+fn the_high_risk_review_answers_for_every_one_way_door() {
+    let none = "the high-risk review has not read";
+    let lane = Risky::passed(STANDING);
+    lane.the_owners(none);
+    for (says, why) in [
+        (json!(null), "did not say whether it deletes data"),
+        (json!("unchanged"), ""),
+        (doors(&[("money", "yes")]), "says it moves money"),
+        (
+            doors(&[("migrations", "not_sure")]),
+            "is not sure whether it migrates",
+        ),
+        (
+            json!({"deletes_data": "no"}),
+            "did not say whether it writes to production",
+        ),
+    ] {
+        let lane = Risky::passed(STANDING);
+        lane.high_risk(says.clone(), json!([]));
+        // A later part that is fine does not answer for the first.
+        lane.high_risk(doors(&[]), json!([]));
+        match why {
+            "" => assert_eq!(lane.merge_page()["merges"]["by"], "orchestrator"),
+            why => lane.the_owners(why),
+        }
+    }
+    let mut lane = Risky::covered();
+    lane.next_commit();
+    lane.measured();
+    let page = lane.merge_page()["merges"].clone();
+    assert_eq!(page["by"], "owner", "{page}");
+}
+
+/// (cases finding-open-or-waived, forced-ready, mac-suite, step-before, question)
+#[test]
+fn each_condition_of_the_standing_approval_refuses_alone() {
+    let found = |severity: &str| json!([{"finding_key": "k", "severity": severity, "title": "x", "body": "b", "path": "lib.rs"}]);
+    let lane = Risky::passed(STANDING);
+    lane.high_risk(doors(&[]), found("question"));
+    lane.the_owners("a review's finding is open: x");
+
+    let lane = Risky::covered();
+    let sql = "INSERT INTO findings (lane_id, event_id, check_event_id, finding_key, severity, title, body, path, status, updated_at)
+        SELECT 1, id, id, 'w', 'risk', 'left', 'b', 'lib.rs', 'waived', at FROM events
+         WHERE payload_json->>'$.check' = 'review'";
+    lane.sql(sql);
+    lane.the_owners("a review's finding is waived: left");
+
+    let lane = Risky::covered();
+    lane.checked("smoke", json!({"result": "fail"}));
+    assert!(lane.run("owner", &["work", "ready", "1", "--yes"]).0);
+    lane.the_owners("its gate smoke_or_no_code has not passed");
+
+    let lane = Risky::covered();
+    let mac = json!([{"name": "mac suite", "why": "w", "needs": {"system": "macos", "tools": []}}]);
+    lane.checked("tests", json!({"result": "pass", "not_run": mac}));
+    lane.the_owners("it waits for a Mac");
+
+    let lane = Risky::covered();
+    let step = |when: &str| json!([{"what": "look at it", "when": when, "deadline": null}]);
+    lane.says("handoff", step("before"));
+    lane.the_owners("a step comes before the merge: look at it");
+    lane.says("handoff", step("after"));
+    assert_eq!(lane.merge_page()["merges"]["by"], "orchestrator");
+
+    let lane = Risky::covered();
+    let ask = [
+        "ask",
+        "--work",
+        "1",
+        "Which one?",
+        "--reason",
+        "question.product",
+    ];
+    let (ok, asked) = lane.run(
+        "lane",
+        &[
+            &ask[..],
+            &[
+                "--checked",
+                "c",
+                "--to",
+                "owner",
+                "--recommend",
+                "a",
+                "--blocks",
+                "b",
+            ],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{asked}");
+    lane.the_owners("a question is open: Which one?");
+    let (ok, out) = lane.run(
+        "owner",
+        &["answer", &asked["event_id"].to_string(), "The first"],
+    );
+    assert!(ok, "{out}");
+    lane.the_owners("its lane has not read the answer to Which one?");
+}
+
+/// (case overrule-mid-merge)
+#[test]
+fn an_overrule_while_ci_is_read_stops_a_standing_merge() {
+    let lane = Risky::covered();
+    let (db, gh) = (
+        lane.dir.path().join("ledger.db"),
+        lane.dir.path().join("bin/gh"),
+    );
+    let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let overrule = format!(
+        "case \"$*\" in *isMergeQueueEnabled*) {BIN:?} --db {db:?} attention record --work 1 --type asked \
+         --by orchestrator --note instead --reason question.done_ambiguous --idempotency-key overruled:9 \
+         --agent owner --session owner >/dev/null;; esac\n"
+    );
+    common::program(&gh, overrule + &was);
+    lane.the_owners("the owner overruled a choice");
+}
+
+/// (case lifts-nothing-else)
+#[test]
+fn the_standing_approval_lets_the_orchestrator_waive_nothing() {
+    let lane = Risky::passed(STANDING);
+    let risk = json!([{"finding_key": "k", "severity": "risk", "title": "x", "body": "b", "path": "lib.rs"}]);
+    lane.high_risk(doors(&[]), risk);
+    let check = "SELECT id FROM events WHERE payload_json->>'$.check' = 'high_risk_review'";
+    let db = rusqlite::Connection::open(lane.dir.path().join("ledger.db")).unwrap();
+    let id: i64 = db.query_row(check, [], |r| r.get(0)).unwrap();
+    let id = id.to_string();
+    let waive = [
+        "finding", "waive", &id, "k", "--kind", "accepted", "--reason", "r", "--by",
+    ];
+    let waive = [&waive[..], &["orchestrator"]].concat();
+    lane.shell_refused(false, &ORCHESTRATOR, &waive, "lane 1 is high risk");
+}
+
+/// (case crash-before-record)
+#[test]
+fn a_standing_merge_another_command_records_is_listed_and_the_owners_is_not() {
+    for (who, listed) in [("sweep", 1), ("owner", 0)] {
+        let lane = Risky::covered();
+        // GitHub merges, and the merge ends before it is recorded.
+        let gh = lane.dir.path().join("bin/gh");
+        let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+        let (view, merged) = (
+            lane.dir.path().join("view.json"),
+            lane.dir.path().join("merged.json"),
+        );
+        let dies =
+            format!("case $2 in merge) cp {merged:?} {view:?}; kill -9 $PPID; exit 1;; esac\n");
+        common::program(&gh, dies + &was);
+        let out = Command::new(BIN)
+            .args(["--db", lane.dir.path().join("ledger.db").to_str().unwrap()])
+            .args(MERGE)
+            .envs(ORCHESTRATOR)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    lane.dir.path().join("bin").display(),
+                    common::path()
+                ),
+            )
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(lane.count("kind = 'pr.merged'"), 0, "{out:?}");
+        common::program(&gh, &was);
+        let mut pr: Value = serde_json::from_slice(&std::fs::read(&view).unwrap()).unwrap();
+        (pr["headRefName"], pr["isCrossRepository"]) = (json!("feat"), json!(false));
+        std::fs::write(&view, pr.to_string()).unwrap();
+        let (ok, out) = lane.run(who, &["work", "merged", "1", "--pr", "o/r#1"]);
+        assert!(ok, "{out}");
+        let standing = "kind = 'pr.merged' AND payload_json->>'$.standing' IS NOT NULL";
+        assert_eq!(lane.count(standing), listed, "{who}");
+    }
+}
+
+/// (case none-tier)
+#[test]
+fn an_orchestrator_merges_on_the_owners_words_where_every_merge_is_theirs() {
+    let lane = Risky::passed("[risk]\nhigh = [\"lib.rs\"]\norchestrator = \"none\"\n");
+    let dir = lane.dir.path();
+    let typed = json!({"type": "user", "uuid": "m0", "timestamp": "2099-01-01T00:01:00.000Z",
+        "promptSource": "typed", "origin": {"kind": "human"}, "message": {"content": "merge it"}});
+    std::fs::create_dir_all(dir.join("projects/p")).unwrap();
+    std::fs::write(dir.join("projects/p/chat.jsonl"), typed.to_string()).unwrap();
+    let started = "2099-01-01T00:00:00.000000Z start";
+    std::fs::write(dir.join("herdr-server.log"), started).unwrap();
+    let socket = dir.join("herdr.sock");
+    let chat = [
+        ("CLAUDE_CONFIG_DIR", dir.to_str().unwrap()),
+        ("CLAUDE_CODE_SESSION_ID", "chat"),
+        ("HERDR_SOCKET_PATH", socket.to_str().unwrap()),
+    ];
+    let envs = [&ORCHESTRATOR[..], &chat].concat();
+    lane.shell_refused(false, &envs, &MERGE, "leaves every merge to the owner");
+    let words = [&MERGE[..], &["--said", "merge it"]].concat();
+    let (ok, out) = lane.shell(false, &envs, &words);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    assert_eq!(
+        lane.count("kind = 'pr.merged' AND actor_agent = 'owner'"),
+        1
+    );
+}
+
+/// (case path-door)
+#[test]
+fn the_built_in_one_way_paths_need_no_word_of_the_profile() {
+    let lane = Risky::passed(STANDING);
+    for (path, one_way) in [
+        ("src/migrations.rs", false),
+        ("own/a", true),
+        ("db/migrations/2026/1.sql", true),
+        (".github/workflows/ci.yml", true),
+        (".chaperone/profile.toml", true),
+        ("crates/chaperone-core/src/standing.rs", true),
+    ] {
+        let file = lane.dir.path().join("wt").join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "a\n").unwrap();
+        lane.git(&["add", "."]);
+        lane.git(&["commit", "-qm", "door"]);
+        let (ok, out) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
+        let door = one_way.then_some(path);
+        let standing = &out["payload"]["risk"]["standing"];
+        assert!(ok && *standing == json!({"one_way": door}), "{path}: {out}");
+        lane.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    }
+}

@@ -10,6 +10,8 @@ A `[[tests.suites]]` of the base profile that needs macos, on a lane whose machi
 
 A step by hand after a merge (`steps` of the card the PR merged with) is a row of the group `step` until `chaperone step` says it is done or not needed: `pr`, `merged_at`, `step`, `deadline` (null: none), `close_with` (that command) and `state`, `overdue`, `due soon` (3 days or less) or `to do`. The nearest deadline is first. Chaperone never runs a step
 
+A high-risk PR the orchestrator merged under the repo's standing approval is a row of the group `merged` for 14 days: `pr`, `merged_at`, `changes`, `reason` (why it was made) and `undo` (how to revert it, which chaperone never does)
+
 Usage: chaperone inbox [OPTIONS]
 
 Options:

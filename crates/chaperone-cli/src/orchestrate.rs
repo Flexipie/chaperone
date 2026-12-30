@@ -31,8 +31,8 @@ use crate::decision;
 use crate::high_risk;
 use crate::holds;
 use crate::inbox::{
-    OPEN_RISK, answer_as, choice_row, lane_row, line, open_risk, open_risk_or_waits, question_row,
-    span, there, unbroken,
+    OPEN_RISK, answer_as, choice_row, lane_row, line, merged_row, open_risk, open_risk_or_waits,
+    question_row, span, there, unbroken,
 };
 use crate::issues;
 use crate::lanes::herdr_agents;
@@ -93,6 +93,7 @@ struct Brief {
     elsewhere: Vec<String>,
     limits: Vec<String>,
     owner_decided: Vec<String>,
+    standing_merges: Vec<String>,
     choices: Vec<String>,
     decisions: Vec<String>,
 }
@@ -237,6 +238,7 @@ fn read(
             };
             // A carried one is of a commit the owner did not see.
             let seen = may && matches!(approval, Some((_, None)));
+            let standing = may && sent.is_none() && approval.is_none();
             let approved_at = approval.map(|(at, _)| at).unwrap_or_default();
             let overruled = ledger.overrule_holds(w.id, pr, handed)?;
             let merges = match (theirs, may) {
@@ -244,6 +246,7 @@ fn read(
                     "the owner overruled a choice on it: not to merge until it has read that and hands off again"
                 }
                 _ if sent.is_some() => "the owner turned full send on: yours to merge",
+                _ if standing => "the repo's standing approval covers it: yours to merge",
                 (_, true) => "the owner approved it: yours to merge",
                 (true, _) => "only the owner merges it",
                 _ => "yours to merge",
@@ -257,6 +260,7 @@ fn read(
             let mark = match (sent, may) {
                 _ if overruled => ":overruled".into(),
                 (Some(on), _) => format!(":full-send-{}", on.event),
+                _ if standing => ":standing".into(),
                 (_, true) => ":approved".into(),
                 _ => String::new(),
             };
@@ -413,6 +417,7 @@ fn read(
         elsewhere: elsewhere(repo, others),
         limits,
         owner_decided: Vec::new(),
+        standing_merges: Vec::new(),
         choices: Vec::new(),
         decisions,
     })
@@ -536,6 +541,9 @@ pub fn brief(
     let mut brief = read(ledger, &resolve_repo(repo)?, &others, agents.as_deref())?;
     brief.same_files = same_files(ledger, db, &brief.repo)?;
     brief.owner_decided = decision::lines(ledger, machines, &brief.repo)?;
+    let merged = ledger.standing_merges(Some(&brief.repo))?;
+    let merged = merged.iter().map(|m| Ok(line(&merged_row(m)?, "")));
+    brief.standing_merges = merged.collect::<Result<_, CliError>>()?;
     let choices = ledger.choices(Some(&brief.repo), usize::MAX >> 1)?;
     let choices = choices.iter().map(|c| Ok(line(&choice_row(c)?, "")));
     brief.choices = choices.collect::<Result<_, CliError>>()?;
@@ -561,6 +569,7 @@ pub fn brief(
             "Decided by the owner, context and no approval",
             brief.owner_decided,
         ),
+        ("Merged under the standing approval", brief.standing_merges),
         ("Chosen for the owner", brief.choices),
         ("Newest decisions", brief.decisions),
     ] {

@@ -15,6 +15,7 @@ use crate::ledger::{
 use crate::merge::short;
 use crate::orchestrators::OVERRULE_OF;
 use crate::pipeline::{Pipeline, sha_prefix_eq};
+use crate::standing::Standing;
 use crate::work::IS_HANDOFF;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -46,6 +47,9 @@ pub struct Risk {
     pub why: String,
     /// The highest tier an orchestrator acts on: `[risk] orchestrator`.
     pub orchestrator: Tier,
+    /// None where the base profile gives no standing approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
 }
 
 /// Who merges a lane: `owner` or `orchestrator`.
@@ -123,6 +127,7 @@ pub(crate) fn risk_in(conn: &Connection, work: i64, head: &str) -> Result<Risk, 
         tier: Tier::Medium,
         why: format!("no tier measured: run `chaperone check run diff --work {work}`"),
         orchestrator: Tier::Low,
+        standing: None,
     }))
 }
 
@@ -157,7 +162,7 @@ impl Ledger {
         Ok((risk.tier > risk.orchestrator).then(|| refusal(work, &risk, what)))
     }
 
-    /// The owner's approval of that commit, or full send, lifts it.
+    /// The owner's approval of that commit, full send or the repo's standing approval lifts it.
     pub(crate) fn merge_refusal(
         &self,
         actor: &Actor,
@@ -172,14 +177,32 @@ impl Ledger {
         if self.risk(work, handed)?.orchestrator == Tier::None {
             return Ok(Some(format!("{why}, with `chaperone merge --work {work}`")));
         }
-        let may = self.merge_approved(work, pr, oid)? || self.full_send(work)?.is_some();
-        Ok((!may).then(|| {
-            format!(
-                "{why}, or approves {} for you: `chaperone approve --work {work} --head {oid}`, \
-                 which you run with `--said \"<their words>\"` once they said yes in this chat",
-                short(oid)
-            )
-        }))
+        if self.merge_approved(work, pr, oid)? || self.full_send(work)?.is_some() {
+            return Ok(None);
+        }
+        let gap = match self.standing(work, pr, handed)? {
+            Some(Ok(())) => return Ok(None),
+            Some(Err(gap)) => format!(". The standing approval does not cover it: {gap}"),
+            None => String::new(),
+        };
+        Ok(Some(format!(
+            "{why}, or approves {} for you: `chaperone approve --work {work} --head {oid}`, \
+             which you run with `--said \"<their words>\"` once they said yes in this chat{gap}",
+            short(oid)
+        )))
+    }
+
+    /// Whether it is above the tier with no yes of the owner's: an orchestrator that
+    /// [`Ledger::merge_refusal`] let through merges it under the standing approval.
+    pub(crate) fn without_yes(
+        &self,
+        (work, pr): (i64, &str),
+        handed: &str,
+        oid: &str,
+    ) -> Result<bool, LedgerError> {
+        let risk = self.risk(work, handed)?;
+        let above = risk.tier > risk.orchestrator;
+        Ok(above && self.full_send(work)?.is_none() && !self.merge_approved(work, pr, oid)?)
     }
 
     pub fn merge_approved(&self, work: i64, pr: &str, head: &str) -> Result<bool, LedgerError> {
@@ -330,7 +353,20 @@ impl Ledger {
                     why: format!("{} risk, and the owner approved {said}", risk.tier.name()),
                 }
             }
-            None => risk.merges(),
+            None => {
+                let mut merges = risk.merges();
+                match self.standing(work, pr.unwrap_or_default(), head)? {
+                    Some(Ok(())) => {
+                        merges.by = "orchestrator".into();
+                        merges.why += "; the repo's standing approval covers it";
+                    }
+                    Some(Err(gap)) => {
+                        merges.why += &format!("; the standing approval does not cover it: {gap}");
+                    }
+                    None => {}
+                }
+                merges
+            }
         };
         if let Some(on) = self.full_send(work)? {
             if risk.orchestrator != Tier::None {

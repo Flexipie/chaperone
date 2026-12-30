@@ -298,9 +298,9 @@ mod tests {
 
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
     const LEAN6_HASH: &str = "ea6f2985030ea83a8903228dba7583f1bfc7876d082df7d17e0621a60582d004";
-    const LEAN7_HASH: &str = "8c37b2849e451402048887c006b695c1b9d2d6a7b07e8b461ef4d780f10e42c7";
-    const LEAN8_HASH: &str = "95282928145ecfa0946beafc83b02e98b8d58e8f213524e251f6cb8b027890ad";
-    const LEAN9_HASH: &str = "b2d912a88db51c942a6a91efc001513a3b79cde5f7eab44275b6547a37ed8616";
+    const LEAN7_HASH: &str = "37024eff8ba570da3c762165eedbd6f973032e7df46534764426567bb37d0d74";
+    const LEAN8_HASH: &str = "bcdf60c9a06bb0cfde5b35432a947486a7ac7aca4595d3082e470af3e8661ba2";
+    const LEAN9_HASH: &str = "aa0e03d15c82428006a48cbb90bf9ab1031c4c9cfaa684797f35b4c2719a937b";
 
     const MINI: &str = r#"
 schema = 1
