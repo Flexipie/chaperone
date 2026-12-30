@@ -2708,9 +2708,8 @@ fn checked(
 /// session id, first, as they cost whether or not the review is recorded;
 /// then the review's one `check.finished` under `input`'s key. It is
 /// `complete` when every lens ran, and the `recheck` when it is one; a [`LEAN`] session's decision is its `verdict`, cut
-/// as a `merge_verdict`'s. A finding's body and a ruling's why are cut to daisy's 600
-/// characters, a title and an error to a note's 500; the whole answer is
-/// evidence.
+/// as a `merge_verdict`'s. A finding's body is cut to 4,000 characters, a ruling's why to 600,
+/// a title and an error to a note's 500; the whole answer is evidence.
 pub fn finish(
     ledger: &Ledger,
     actor: &Actor,
@@ -3060,8 +3059,6 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
         assert!(text.ends_with("+é\n```\n") && text.len() < PROMPT_DIFF_BYTES + 700);
     }
 
-    /// A finding's body is kept to 4,000 characters, and `body_truncated`
-    /// says whether any was cut.
     #[test]
     fn a_long_finding_body_is_flagged() {
         for (n, cut) in [(4000, false), (4001, true)] {
