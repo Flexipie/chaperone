@@ -4,11 +4,14 @@ mod common;
 
 use std::path::Path;
 
+use chaperone_core::card::Card;
 use chaperone_core::checks::MergedInput;
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation, Refusal};
-use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput};
+use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput, When};
 use common::actor;
 use serde_json::{Value, json};
+
+const HEAD: &str = "1234567890123456789012345678901234567890";
 
 fn lane(ledger: &Ledger) -> i64 {
     let a = actor("1");
@@ -67,7 +70,7 @@ fn merge(ledger: &Ledger, id: i64, pr: &str) {
         work: id,
         pr: pr.into(),
         merge_sha: "abcdef1".into(),
-        head: "1234567".into(),
+        head: HEAD.into(),
         merged_at: "2026-11-05T10:00:00.000Z".into(),
         patch_id: None,
     };
@@ -220,4 +223,35 @@ fn a_card_is_of_one_merge_and_a_cancelled_attempts_is_of_none() {
     cancel_and_reopen(&ledger, id);
     merge(&ledger, id, "o/r#9");
     assert_eq!(open(&ledger), first);
+}
+
+#[test]
+fn a_merge_has_the_steps_of_the_card_on_its_commit() {
+    let ready = |commit: &str, steps: Value| {
+        json!({"summary": "s", "status": "review", "ready": true, "commit": commit,
+            "brief": {"steps": steps}})
+    };
+    let seen = json!([after("rotate the key")]);
+    for commit in [HEAD, &HEAD[..7]] {
+        for steps in [seen.clone(), json!([])] {
+            let (_dir, path, ledger) = common::ledger();
+            let id = lane(&ledger);
+            hand_off(&path, id, ready(commit, steps));
+            words(&ledger, id, json!([after("of the next commit")]));
+            let card = Card::of(&ledger, id, Some(HEAD)).unwrap().steps;
+            let card = card.into_iter().filter(|s| s.when == When::After);
+            let card: Vec<_> = card.map(|s| is("o/r#7", &s.what)).collect();
+            merge(&ledger, id, "o/r#7");
+            assert_eq!(open(&ledger), card, "{commit}");
+        }
+    }
+
+    let (_dir, path, ledger) = common::ledger();
+    let id = lane(&ledger);
+    hand_off(&path, id, ready(HEAD, seen));
+    hand_off(&path, id, ready("abcdef1", json!([after("not merged")])));
+    cancel_and_reopen(&ledger, id);
+    words(&ledger, id, json!([after("of the next commit")]));
+    merge(&ledger, id, "o/r#7");
+    assert_eq!(open(&ledger), [is("o/r#7", "rotate the key")]);
 }

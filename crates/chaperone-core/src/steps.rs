@@ -40,12 +40,19 @@ fn answer_key(pr: &str, step: &str) -> String {
     format!("step:{}:{digest:x}", pr.to_lowercase())
 }
 
-/// Of the newest card before each merge: a handoff after it may have none, or another PR's. A card
-/// is one merge's, and a cancelled attempt's is none's unless its own PR merges after all.
+/// Of the card each merge had: the ready handoff on the merged commit, as [`crate::card::Card::of`]
+/// has it. Without one, the newest card before the merge, which is one merge's, and a cancelled
+/// attempt's is none's unless its own PR merges after all.
 fn read(conn: &Connection) -> Result<Vec<StepAfter>, LedgerError> {
     let mut stmt = conn.prepare(
         "SELECT l.id, l.source_id, l.repo_slug, l.title, m.payload_json->>'$.pr',
            m.payload_json->>'$.merged_at',
+           coalesce((SELECT coalesce(c.payload_json->'$.handoff.brief.steps', '[]') FROM events c
+             WHERE c.lane_id = m.lane_id AND c.payload_json->'$.handoff.brief' IS NOT NULL
+               AND c.payload_json->>'$.handoff.ready' = 1
+               AND c.payload_json->>'$.handoff.status' IS NOT 'done'
+               AND instr(m.payload_json->>'$.head_sha', c.payload_json->>'$.handoff.commit') = 1
+             ORDER BY c.id DESC LIMIT 1),
            (SELECT coalesce(c.payload_json->'$.words.brief.steps',
                      c.payload_json->'$.handoff.brief.steps') FROM events c
              WHERE c.lane_id = m.lane_id AND c.id < m.id
@@ -62,7 +69,7 @@ fn read(conn: &Connection) -> Result<Vec<StepAfter>, LedgerError> {
                  OR c.payload_json->'$.handoff.brief' IS NOT NULL
                    AND c.payload_json->>'$.handoff.ready' = 1
                    AND c.payload_json->>'$.handoff.status' IS NOT 'done')
-             ORDER BY c.id DESC LIMIT 1) AS steps
+             ORDER BY c.id DESC LIMIT 1)) AS steps
          FROM events m JOIN lanes l ON l.id = m.lane_id
          WHERE m.kind = 'pr.merged' AND steps IS NOT NULL ORDER BY m.id",
     )?;
