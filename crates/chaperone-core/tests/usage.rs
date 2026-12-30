@@ -116,7 +116,6 @@ fn report_writes_final_messages_once() {
         .usage_report(&actor("2"), id, &project)
         .unwrap()
         .unwrap();
-    // msg_a, msg_b, msg_c and the subagent's msg_s1.
     assert_eq!((first.written, first.existing, first.pending), (4, 0, 1));
     let again = ledger
         .usage_report(&actor("2"), id, &project)
@@ -209,10 +208,8 @@ fn get_sums_per_source_and_transcript() {
     let got = ledger.usage_get(id).unwrap().unwrap();
     assert_eq!(got["known"], true);
     let parent = &got["totals"]["parent"];
-    // msg_a, msg_b and msg_c.
     assert_eq!(parent["messages"], 3);
     assert_eq!(parent["output"], 50 + 30 + 5);
-    // msg_c's input_total is null and skipped.
     assert_eq!(parent["input_total"], 112 + 223);
     assert_eq!(parent["peak_input_total"], 223);
     let sub = &got["totals"]["subagent"];
