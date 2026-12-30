@@ -1914,6 +1914,19 @@ fn a_kind_this_version_does_not_know_is_other_and_never_stuck() {
 }
 
 #[test]
+fn a_step_after_a_merge_has_its_own_group_and_says_how_to_close_it() {
+    let close = "chaperone step done o/r#7 'rotate'";
+    let row = json!({"group": "step", "state": "overdue", "work_id": 1, "key": "o/r#1",
+        "why": "after the merge of o/r#7: rotate", "close_with": close});
+    let mut app = app(vec![row], vec![]);
+    app.tab = Tab::Inbox;
+    let shown = screen(&mut app, 160, 30).join("\n");
+    for text in ["To do after a merge", "Overdue", "o/r#7: rotate", close] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+}
+
+#[test]
 fn a_repo_and_a_queue_stop_say_in_words_how_it_is_and_what_to_press() {
     let repo = |level: &str, state: &str, session: &str| {
         says(&json!({"group": "repo", "level": level, "state": state, "orchestrator": session}))

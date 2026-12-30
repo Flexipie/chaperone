@@ -37,6 +37,7 @@ pub mod said;
 pub mod slot;
 pub mod spec;
 pub mod stats;
+pub mod steps;
 pub mod suites;
 pub mod test_changes;
 pub mod tidy;

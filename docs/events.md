@@ -1,8 +1,7 @@
 # Event schema
 
 Version **0**. The integration contract ([cli-contract.md](cli-contract.md)) shares this number.
-[CONTRIBUTING.md](../CONTRIBUTING.md) "Versions" says what bumps it. The drift test holds the kind
-tables to the `EventKind` enum.
+[CONTRIBUTING.md](../CONTRIBUTING.md) "Versions" says what bumps it.
 
 ## Envelope
 
@@ -46,7 +45,7 @@ An event of a command an agent ran on the owner's yes (`--said`, `--asked`) has 
 | `typed_at` | When they typed or answered it |
 | `agent`, `session` | Who it was given through |
 | `message`, `chat` | `--said`: the transcript's message id and the agent CLI's session id |
-| `machine` | `answer`, `decision`, `merge` or `approve` from another machine: which checked the words; `chat`, `agent`, `session` and `typed_at` are its |
+| `machine` | `answer`, `step`, `decision`, `merge` or `approve` from another machine: which checked the words; `chat`, `agent`, `session` and `typed_at` are its |
 | `question` | `--asked`: the question's event id, in place of `message` and `chat` |
 
 ## M1 kinds
@@ -130,7 +129,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `attention.recorded` | `attention record`, `ask`, `answer`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or for `asked` and `stopped` who it goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line; the question, or the answer), and the type's fields below |
+| `attention.recorded` | `attention record`, `ask`, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or for `asked` and `stopped` who it goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line; the question, or the answer), and the type's fields below |
 
 | Type | What happened | Its fields |
 | --- | --- | --- |
@@ -142,6 +141,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `sent_back` | The lane was sent back | `round` |
 | `stopped` | A turn ended on an API error, or every Claude account is used up | |
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |
+| `step` | The owner's word on a step after a merge; the first stands | `pr`, `what`, `answer` (`done` or `not_needed`) |
 | `settled`, `resumed` | A finished lane is done with what it was told, or works again | `after` (the event it was told by, or the `settled`), `commit` (the branch's head) |
 
 ### No longer used
@@ -210,7 +210,7 @@ A bot's newest one stands.
 | --- | --- | --- |
 | `usage.reported` | `hook stop`, `check run review`, `verify`, `explain`, `review pr` | `message_id`, `source`, `origin`, `cli`, `session_id`, `model`, `uncached_input`, `cache_read`, `cache_write`, `output`, `reasoning`, `input_includes_cache`, `output_includes_reasoning`, `input_total`, `output_total`, `raw` (the CLI's own counts), and the source's fields below |
 
-A count the CLI did not give is null, never 0. Totals are sums over these events.
+A count the CLI did not give is null, never 0.
 
 | Source | One event per | Its fields |
 | --- | --- | --- |
@@ -355,7 +355,7 @@ A handoff is a `lane.handed_off`, or a `phase.entered` that carries `handoff`.
 
 ## Reserved
 
-Named so nothing else takes the name. The write refuses these kinds.
+The write refuses these kinds.
 
 | Kind | From |
 | --- | --- |

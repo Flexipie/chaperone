@@ -338,6 +338,16 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let from = from.as_deref();
             inbox::answer(&ledger, &machines, id, &text, by, why, from, &actor)
         }
+        Cmd::Step {
+            outcome,
+            pr,
+            step,
+            said_stdin: _,
+            actor,
+        } => {
+            let machines = Machines::load(&path)?;
+            inbox::step(&open(&path)?, &machines, &outcome, pr, &step, &actor)
+        }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);
             Ok(Outcome::Written)

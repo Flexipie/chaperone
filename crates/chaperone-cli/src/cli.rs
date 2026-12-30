@@ -22,6 +22,8 @@ use std::path::PathBuf;
 use chaperone_core::checks::{ATTENTION_BY, QUESTION_REASONS};
 use chaperone_core::cursor::DEFAULT_LIMIT;
 use chaperone_core::ledger::Actor;
+use chaperone_core::steps::STEP_OUTCOMES;
+use chaperone_core::work::pr_ref_ok;
 use clap::builder::PossibleValuesParser;
 use clap::{Arg, Args, Command, CommandFactory, Parser, Subcommand, ValueEnum};
 
@@ -215,6 +217,11 @@ pub enum Cmd {
     /// `card`, on a row of the group `ready` and in `merge_page` of `lane --format json`:
     /// `{problem, solution, effects, steps}`, as `work words --help` has them, a part nobody wrote as
     /// `not known: <why>`. A row of an older chaperone has `no_card` instead, which says so
+    ///
+    /// A step by hand after a merge (`steps` of the card the PR merged with) is a row of the group
+    /// `step` until `chaperone step` says it is done or not needed: `pr`, `merged_at`, `step`,
+    /// `deadline` (null: none), `close_with` (that command) and `state`, `overdue`, `due soon`
+    /// (3 days or less) or `to do`. The nearest deadline is first. Chaperone never runs a step
     Inbox {
         /// The rows as the usual envelope, not lines
         #[arg(long)]
@@ -264,6 +271,25 @@ pub enum Cmd {
         /// reason. `brief` and `inbox` list it, and `overrule` changes it
         #[arg(long, value_name = "REASON")]
         why: Option<String>,
+        #[arg(long, hide = true)]
+        said_stdin: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Say that a step after a merge is done or not needed
+    ///
+    /// Say that a step by hand after a merge is done or not needed: until then `inbox` shows it.
+    /// Once: the other answer is a conflict that shows the first. Chaperone never runs a step.
+    /// The owner's: an agent's session needs --said or --asked, and what they said is kept
+    Step {
+        #[arg(value_parser = PossibleValuesParser::new(STEP_OUTCOMES))]
+        outcome: String,
+        /// The merged PR, as `inbox` shows it: owner/repo#N, or
+        /// `<machine>:owner/repo#N` for one merged on another machine
+        #[arg(value_parser = step_pr)]
+        pr: (Option<String>, String),
+        /// The step itself, in the words `inbox` shows
+        step: String,
         #[arg(long, hide = true)]
         said_stdin: bool,
         #[command(flatten)]
@@ -786,6 +812,7 @@ impl Cmd {
             },
             Cmd::Ask(_) => Some("ask"),
             Cmd::Answer { .. } => Some("answer"),
+            Cmd::Step { .. } => Some("step"),
             Cmd::Orchestrate { .. } => Some("orchestrate"),
             Cmd::WakeOrchestrator { .. } => Some("wake-orchestrator"),
             Cmd::Decide { .. } => Some("decide"),
@@ -825,6 +852,17 @@ impl Cmd {
             Cmd::Timer(TimerCmd::Remove) => Some("timer remove"),
         }
     }
+}
+
+fn step_pr(text: &str) -> Result<(Option<String>, String), String> {
+    let (machine, pr) = match text.split_once(':') {
+        Some((machine, pr)) => (Some(machine.to_string()), pr),
+        None => (None, text),
+    };
+    if !pr_ref_ok(pr) {
+        return Err("it is owner/repo#N or <machine>:owner/repo#N".into());
+    }
+    Ok((machine, pr.into()))
 }
 
 fn question_id(text: &str) -> Result<(Option<String>, i64), String> {

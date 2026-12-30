@@ -655,6 +655,7 @@ fn what_is_kept_for_the_owner_is_refused_without_words() {
         &["queue", "pause", "--orchestrator", "o/r"],
         &["work", "ready", "1", "--yes"],
         &["work", "rate", "1", "clean"],
+        &["step", "done", "o/r#11", "rotate the key"],
         &["decision", "add", "w", "--why", "y", "--all-repos"],
         &["decision", "replace", "1", "w", "--why", "y"],
         &["decision", "withdraw", "1"],

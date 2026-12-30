@@ -16,14 +16,16 @@ use chaperone_core::overlap;
 use chaperone_core::questions::Question;
 use chaperone_core::review::{self, HighRisk};
 use chaperone_core::room;
+use chaperone_core::steps::one_spaced;
 use chaperone_core::work::{LaneRow, WorkItem, is_terminal, pr_ref_ok};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::cleanup;
 use crate::cli::{ActorArgs, AskArgs};
 use crate::holds;
 use crate::lanes::{MERGE_QUEUE, MERGING, SHARED_SECS, herdr_agents, merge_queue, pulls};
-use crate::machines::{Asked, INBOX, Machines};
+use crate::machines::{Asked, INBOX, Machines, quote};
 use crate::old_hooks;
 use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
@@ -35,7 +37,11 @@ use crate::suites;
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
-const GROUPS: &[&str] = &["question", "ready", "blocked", "queue", "choice", "repo"];
+const GROUPS: &[&str] = &[
+    "question", "ready", "step", "blocked", "queue", "choice", "repo",
+];
+/// A step whose deadline is this near is marked.
+const SOON_DAYS: i64 = 3;
 const CHOICES: usize = 20;
 
 pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliError> {
@@ -85,7 +91,8 @@ pub fn answer(
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
     let flags = [("--by", by), ("--why", why)];
-    match there(machines, machine, "answer", (id, text), &flags, from, actor)? {
+    let given = [&id.to_string(), text];
+    match there(machines, machine, "answer", &given, &flags, from, actor)? {
         Some(answered) => Ok(answered),
         None => answer_as(ledger, id, text, by, why, from, &actor.or_owner()?),
     }
@@ -95,7 +102,7 @@ pub fn there(
     machines: &Machines,
     machine: Option<String>,
     command: &str,
-    (id, text): (i64, &str),
+    given: &[&str],
     flags: &[(&str, Option<&str>)],
     from: Option<&str>,
     actor: &ActorArgs,
@@ -112,10 +119,26 @@ pub fn there(
     for (flag, value) in who.iter().chain(flags) {
         args.extend(value.map(|v| format!("{flag}={v}")));
     }
-    args.extend(["--".into(), id.to_string(), text.into()]);
+    args.push("--".into());
+    args.extend(given.iter().map(|g| g.to_string()));
     let done = remote.answer(&args, from, said::passed_on())?;
     let _ = machines.refresh(INBOX);
     Ok(Some(Outcome::One(done)))
+}
+
+pub fn step(
+    ledger: &Ledger,
+    machines: &Machines,
+    outcome: &str,
+    (machine, pr): (Option<String>, String),
+    step: &str,
+    actor: &ActorArgs,
+) -> Result<Outcome, CliError> {
+    let given = [outcome, &pr, step];
+    match there(machines, machine, "step", &given, &[], None, actor)? {
+        Some(answered) => Ok(answered),
+        None => one(ledger.step_answer(&actor.or_owner()?, &pr, step, outcome)??),
+    }
 }
 
 pub fn answer_as(
@@ -350,6 +373,18 @@ pub fn rows(
         row["state"] = json!("not starting");
         rows.push(row);
     }
+    for step in ledger.steps_after_merge()? {
+        let mut row = value(&step)?;
+        let by = step.deadline.map(|day| format!("by {day}, "));
+        row["group"] = json!("step");
+        row["why"] = json!(format!(
+            "{}after the merge of {}: {} (chaperone never runs it)",
+            by.unwrap_or_default(),
+            step.pr,
+            one_spaced(&step.step)
+        ));
+        rows.push(row);
+    }
     for choice in ledger.choices(None, CHOICES)? {
         rows.push(choice_row(&choice)?);
     }
@@ -435,8 +470,30 @@ pub fn gather(rows: &mut Vec<Value>, machines: &Machines, others: Asked) -> Opti
     for row in rows.iter_mut().filter(|r| r["group"] == "repo") {
         row["why"] = json!(orchestrate::repo_line(row));
     }
+    for row in rows.iter_mut().filter(|r| r["group"] == "step") {
+        row["state"] = json!(due(row["deadline"].as_str()));
+        let show = |k: &str| row[k].as_str().unwrap_or_default();
+        let at = machine_of(row, &machines.machine);
+        let step = quote(&one_spaced(show("step")));
+        let close = format!("chaperone step done {at}{} {step}", show("pr"));
+        row["close_with"] = json!(close);
+    }
     sort(rows);
     read
+}
+
+/// In the time zone of who reads it, on the day they do: a row may be another machine's, and old.
+fn due(deadline: Option<&str>) -> &'static str {
+    let days = |day: &str| {
+        let sql = "SELECT CAST(julianday(?1) - julianday(date('now', 'localtime')) AS INTEGER)";
+        let clock = Connection::open_in_memory().ok()?;
+        clock.query_row(sql, [day], |r| r.get::<_, i64>(0)).ok()
+    };
+    match deadline.and_then(days) {
+        Some(..0) => "overdue",
+        Some(0..=SOON_DAYS) => "due soon",
+        _ => "to do",
+    }
 }
 
 fn sort(rows: &mut [Value]) {
@@ -452,6 +509,8 @@ fn sort(rows: &mut [Value]) {
             !r["answer"].is_null(),
             r["to"] == "orchestrator",
             state,
+            r["deadline"].is_null(),
+            r["deadline"].as_str().map(String::from),
         )
     });
 }
@@ -624,7 +683,9 @@ pub(crate) fn decide(row: &Value) -> Option<Decide> {
 /// another part.
 fn lines_of(row: &Value, here: &str) -> Vec<String> {
     let Some(d) = decide(row).filter(|_| row["answer"].is_null()) else {
-        return vec![line(row, here)];
+        let close = row["close_with"].as_str();
+        let close = close.map(|c| format!("  once done, or not_needed: {c}"));
+        return [line(row, here)].into_iter().chain(close).collect();
     };
     let show = |k: &str| row[k].as_str().filter(|text| !text.is_empty());
     let at = machine_of(row, here);
