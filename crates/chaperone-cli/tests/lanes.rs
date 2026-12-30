@@ -204,6 +204,15 @@ fn agents() -> Value {
         {"name": null, "workspace_id": "w2", "agent_status": "idle"}]}})
 }
 
+#[test]
+fn a_lanes_agent_is_found_by_the_name_of_its_claim() {
+    let s = setup();
+    let herdr = json!({"result": {"agents": [
+        {"name": "a", "workspace_id": "moved", "agent_status": "working"}]}});
+    let (rows, _) = s.lanes(false, (&json!({"data": {}}), 0), (&herdr, 0));
+    assert_eq!(rows["o/r#1"]["agent"], "working");
+}
+
 /// One gh and one herdr call for the whole table; agents by name (o/r#1)
 /// or workspace (o/r#2); a merged PR (o/r#3), conflicts (o/r#4), threads
 /// by a person and a bot under the board's no-handoff reason (o/r#5), a

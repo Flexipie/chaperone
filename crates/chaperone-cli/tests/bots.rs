@@ -570,6 +570,85 @@ fn a_due_bot_waits_for_its_last_run_and_its_pr() {
     assert_eq!(s.tick().0, 1);
 }
 
+/// As the real one when herdr refuses to start the agent: the lane is claimed, and nothing runs.
+const NO_AGENT: &str = r#"for key; do :; done
+id=$("$BIN" --db "$DB" work create --title theirs --source-id "$key" --idempotency-key "lane:$key" \
+  --agent lane --session w | sed -n 's/^ *"id": \([0-9]*\).*/\1/p')
+"$BIN" --db "$DB" work claim "$id" --agent lane --session w >&2 || exit 1
+echo '{"status":"started","why":"room"}'"#;
+
+const NO_LEASE: &str = "UPDATE lanes SET lease_expires_at = '2026-01-01T00:00:00.000Z'";
+
+/// A bot on in `o/r`, its first run claimed with no agent.
+fn unstarted() -> Setup {
+    let s = Setup::new();
+    s.profile(&format!("[bots.checks]\n{ON}"));
+    s.script("bin/spawn", NO_AGENT);
+    s.script(
+        "bin/herdr",
+        r#"[ "$2" = list ] && echo '{"result":{"agents":[]}}'"#,
+    );
+    assert_eq!(s.tick().0, 1);
+    s
+}
+
+const DID_NOT: &str = "it did not start: no agent lane ran for 1s";
+
+#[test]
+fn a_run_with_no_agent_did_not_start_and_the_next_one_takes_its_place() {
+    let s = unstarted();
+    s.ok(&["queue", "limit", "1"]);
+    let row = s.row();
+    let said = |run: &Value| json!([run["ok"], run["status"], run["result"]]);
+    assert_eq!(said(&row["runs"][0]), json!([false, "claimed", DID_NOT]));
+    assert!(row["running"].is_null(), "{row}");
+    assert_eq!(s.tick().0, 0, "it is not due again");
+
+    s.days_pass(8);
+    s.sql(NO_LEASE);
+    s.script("bin/spawn", SPAWN);
+    let ran = s.ok(&["queue", "run"]);
+    let why = ran["started"][0]["why"].as_str().unwrap();
+    assert!(why.contains("with 0 of 1 lanes working"), "{ran}");
+    let runs = s.row()["runs"].take();
+    assert_eq!(said(&runs[0]), json!([true, "claimed", "being built"]));
+    assert_eq!(said(&runs[1]), json!([false, "cancelled", DID_NOT]));
+}
+
+#[test]
+fn a_run_by_hand_starts_beside_one_with_no_agent_whose_lease_is_live() {
+    let s = unstarted();
+    s.ok(&["queue", "limit", "1"]);
+    s.script("bin/spawn", SPAWN);
+    let key = s.start();
+    assert_eq!(s.ok(&["queue", "run"])["started"][0]["key"], json!(key));
+    assert_eq!(s.row()["runs"][1]["status"], "claimed");
+}
+
+#[test]
+fn a_run_whose_agent_was_only_slow_holds_the_next_one() {
+    let s = unstarted();
+    s.days_pass(8);
+    let beat = [
+        "work",
+        "heartbeat",
+        "1",
+        "--agent",
+        "lane",
+        "--session",
+        "w",
+    ];
+    s.ok(&beat);
+    let run = s.row()["runs"][0].take();
+    assert_eq!(
+        (&run["ok"], &run["result"]),
+        (&json!(true), &json!("being built"))
+    );
+    assert_eq!(s.tick().0, 0);
+    let why = s.row()["waits"].to_string();
+    assert!(why.contains("is not over: being built"), "{why}");
+}
+
 #[test]
 fn of_two_machines_one_runs_the_bot() {
     let s = Setup::new();

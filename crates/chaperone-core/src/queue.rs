@@ -373,7 +373,7 @@ impl Unprompted {
     }
 }
 
-const NO_PROMPT: &str = "l.status = 'claimed' AND l.last_heartbeat_at IS l.claimed_at";
+pub(crate) const NO_PROMPT: &str = "status = 'claimed' AND last_heartbeat_at IS claimed_at";
 
 pub(crate) const MERGED: &str =
     "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
@@ -477,6 +477,12 @@ impl Ledger {
         let mut known = self.bot_repos()?.into_iter();
         let known = known.find(|(r, _)| r.eq_ignore_ascii_case(repo));
         let repo = known.as_ref().map_or(repo, |(known, _)| known);
+        for run in bots::unstarted(self.conn())? {
+            if bots::of_key(&run.key) == Some(bot.id) && run.repo.eq_ignore_ascii_case(repo) {
+                // Refused while its lease is live: the next run that is queued ends it then.
+                let _ = self.work_cancel(actor, run.work_id, Some(run.why), None, None, false)?;
+            }
+        }
         let cause = Cause {
             why: format!("a run of the bot {}, which Chaperone ships", bot.id),
             ..Cause::default()
@@ -926,6 +932,8 @@ impl Ledger {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let unstarted = bots::unstarted(&tx)?;
+        running.retain(|r| unstarted.iter().all(|u| u.work_id != r.work_id));
         let spec = SPEC_FOR_KEY.replace("?1", "queue_items.key");
         let mut items = tx
             .prepare(&format!(

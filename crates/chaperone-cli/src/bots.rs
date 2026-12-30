@@ -243,8 +243,10 @@ fn not_over(run: &Value) -> Option<String> {
         (Some(_), Some("merged" | "closed without a change")) => None,
         (Some(pr), Some(_)) => Some(format!("its PR {pr} is still open")),
         (Some(pr), None) => Some(format!("whether its PR {pr} is still open is not known")),
+        // It was cancelled, or did not start.
+        (None, _) if run["ok"] == false => None,
         // An older chaperone gives no status.
-        (None, _) if matches!(run["status"].as_str(), None | Some("done" | "cancelled")) => None,
+        (None, _) if matches!(run["status"].as_str(), None | Some("done")) => None,
         (None, _) => {
             let (key, result) = (text(run, "key"), text(run, "result"));
             Some(format!("its run {key} is not over: {result}"))
@@ -297,7 +299,8 @@ fn own(ledger: &Ledger, machines: &Machines) -> Result<Vec<Value>, CliError> {
 }
 
 fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
-    let works = |r: &&&BotRun| !r.merged && matches!(&*r.status, "claimed" | "active");
+    let works =
+        |r: &&&BotRun| !r.merged && r.error.is_none() && matches!(&*r.status, "claimed" | "active");
     let running = runs.iter().find(works);
     let running = running.map(|r| json!({ "since": r.at, "on": r.pr.as_ref().unwrap_or(&r.key) }));
     let runs = runs.iter().take(MAX_RUNS).map(|r| {
@@ -309,7 +312,7 @@ fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
             (_, "review") => "its PR is ready",
             (_, "blocked") => "blocked",
             (_, "cancelled") if past => "stopped past its token limit",
-            (_, "cancelled") => r.uncounted.as_deref().unwrap_or("cancelled"),
+            (_, "cancelled") => r.why_cancelled.as_deref().unwrap_or("cancelled"),
             (_, "done") if r.pr.is_none() => "ended without a PR",
             (_, "done") => "ended",
             _ => "being built",
