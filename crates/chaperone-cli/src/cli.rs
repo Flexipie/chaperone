@@ -639,8 +639,8 @@ pub enum Cmd {
     ///
     /// The table `[standing_merge]` of the base profile is the repo's standing approval: an orchestrator
     /// merges a high-risk PR without the owner's yes. Its `one_way` has path globs that stay the
-    /// owner's, beside migrations, workflows, `.chaperone/` and the rule's own code. It needs every
-    /// gate passed, a yes, the suites of other systems passed, the high-risk review clean on this
+    /// owner's, beside migrations, workflows, `.chaperone/` and the rule's own code; each is high risk. It needs every
+    /// gate passed, a yes, every suite passed on a machine that has what it needs, the high-risk review clean on this
     /// commit and `no` from it on each kind of step no revert undoes, no blocker or risk waived, no
     /// question or overrule open, and no step before the merge on the card. The refusal names the
     /// first that fails. It lifts no waiver, and does nothing where `[risk] orchestrator` is `none`

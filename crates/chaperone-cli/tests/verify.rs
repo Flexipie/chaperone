@@ -2028,6 +2028,11 @@ fn a_rechecks_stray_answer_is_none() {
     assert_eq!(lane.verify()["stopped"], Value::Null);
     let prompt = lane.prompts("# Recheck the fix").pop().unwrap();
     assert_eq!(titled(&lane, "r")["status"], "fixed");
+    let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
+    assert!(
+        !log.contains("one_way"),
+        "only the high-risk review is asked"
+    );
     assert_eq!(lane.handoff().0, 0);
     let whole = prompt.contains("## The diff\n\n") && !prompt.contains("+MAIN");
     assert!(
@@ -7335,6 +7340,12 @@ fn the_high_risk_review_records_what_no_revert_undoes_of_each_part_it_reads() {
     lane.next_head();
     assert_eq!(lane.high("x")["status"], "fixed");
     assert_eq!(newest(), json!({"money": "no"}));
+    let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
+    let mut rechecks = log.lines().filter(|l| l.contains(RECHECK));
+    assert!(
+        rechecks.all(|l| l.contains("seen_by_others")),
+        "its schema asks"
+    );
 
     merge_main(&lane, "main.rs");
     lane.next_head();

@@ -1154,6 +1154,7 @@ pub fn recheck(
     findings: &[Finding],
     raises: bool,
     own_lines: bool,
+    one_way_asked: bool,
     bars: &str,
     store: &Evidence,
 ) -> io::Result<(Review, Lens<Vec<Ruling>>)> {
@@ -1221,7 +1222,7 @@ pub fn recheck(
     if let Some(required) = schema["required"].as_array_mut() {
         required.push(json!("rulings"));
     }
-    if raises && own_lines {
+    if raises && one_way_asked {
         schema = standing::asked(schema);
     }
     let one_way = std::sync::OnceLock::new();
@@ -2383,6 +2384,7 @@ pub fn record(
                 &answers,
                 raises,
                 plan.settles_risks,
+                false,
                 &bars,
                 store,
             )?;
@@ -2635,6 +2637,7 @@ pub fn record_high_risk(
         facts,
         &state.open,
         raises,
+        true,
         true,
         &bars,
         store,

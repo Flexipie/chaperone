@@ -377,6 +377,7 @@ fn a_crash_before_the_rulings_is_finished_by_a_rerun() {
         &open,
         true,
         true,
+        false,
         "",
         &env.store,
     )

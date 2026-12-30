@@ -582,6 +582,19 @@ fn tests_ran(
     Ok((ran, suites))
 }
 
+/// The first suite of the tests or the smoke with no pass that counts for `head`, on any machine.
+pub(crate) fn suite_left(
+    ledger: &Ledger,
+    work: i64,
+    head: &str,
+) -> Result<Option<String>, LedgerError> {
+    let checks = Checks::read(ledger, work)?;
+    let head = checks.whole(head).unwrap_or_else(|| head.into());
+    let (_, suites) = tests_ran(ledger, &checks, work, &head)?;
+    let left = suites.into_iter().find(|s| s.mark != Good);
+    Ok(left.map(|s| s.text))
+}
+
 fn suite_rows(
     ledger: &Ledger,
     work: i64,

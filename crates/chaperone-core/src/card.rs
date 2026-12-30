@@ -45,8 +45,9 @@ impl Card {
         by_hand.extend(review::owner_fixed(ledger, work)?);
         let mut steps = brief.steps;
         for what in by_hand {
-            if !steps.iter().any(|s| s.what == what) {
-                let (when, deadline) = (When::Before, None);
+            let when = When::Before;
+            if !steps.iter().any(|s| s.what == what && s.when == when) {
+                let deadline = None;
                 steps.push(Step {
                     what,
                     when,

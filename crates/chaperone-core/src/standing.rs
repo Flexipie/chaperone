@@ -14,7 +14,7 @@ use crate::pipeline::{Phase, Route, by_id};
 use crate::queue::LANE_REPO;
 use crate::review::HighRisk;
 use crate::risk::Tier;
-use crate::work::{OWNER_UI, When};
+use crate::work::{OWNER_UI, When, suite_left};
 
 /// The check recorded right before such a merge: its `pr`, and the card's solution (`changes`) and
 /// problem (`why`).
@@ -141,7 +141,7 @@ impl Ledger {
         if doc.holds("verdict_yes_on_head", &facts) != Some(true) {
             return Ok(Some("the verdict on this commit is not yes".into()));
         }
-        if let Some(why) = self.suites_refusal(work, head)? {
+        if let Some(why) = suite_left(self, work, head)? {
             return Ok(Some(why));
         }
         let review = HighRisk::on(self, work, head)?;

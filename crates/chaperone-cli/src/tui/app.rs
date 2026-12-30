@@ -562,7 +562,7 @@ pub fn needs_owner(row: &Value) -> bool {
         "question" => row["state"] == "open" && row["to"] != "orchestrator",
         "ready" => row["state"] != MERGING && row["state"] != suites::WAITS,
         "queue" => row["state"] != "not read",
-        group => group != "repo" && group != "choice",
+        group => !["repo", "choice", "merged"].contains(&group),
     }
 }
 

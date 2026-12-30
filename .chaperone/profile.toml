@@ -148,9 +148,12 @@ orchestrator = "medium"
 # The owner's standing yes (30 Dec 2026, #739): the orchestrator merges a high-risk PR that passed every
 # check, but for what no revert undoes. Without this table there is none. `one_way` adds this repo's paths
 # to the built-in ones (migrations, workflows, .chaperone and the code of the rule): what writes the
-# ledger, and the gates and prompts the approval rests on.
+# ledger, and the gates, suites and prompts the approval rests on. Each of them is high risk too.
 [standing_merge]
 one_way = [
+  "crates/chaperone-core/src/engine.rs",
   "crates/chaperone-core/src/ledger/**",
+  "crates/chaperone-core/src/pipeline/**",
+  "crates/chaperone-core/src/suites.rs",
   "pipelines/**",
 ]

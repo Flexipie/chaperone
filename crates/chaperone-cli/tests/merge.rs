@@ -3333,7 +3333,13 @@ fn each_condition_of_the_standing_approval_refuses_alone() {
     let lane = Risky::covered();
     let mac = json!([{"name": "mac suite", "why": "w", "needs": {"system": "macos", "tools": []}}]);
     lane.checked("tests", json!({"result": "pass", "not_run": mac}));
-    lane.the_owners("it waits for a Mac");
+    lane.the_owners("mac suite");
+    for check in ["tests", "smoke"] {
+        let lane = Risky::covered();
+        let tool = json!([{"name": "browser suite", "why": "w", "needs": {"system": "any", "tools": ["x"]}}]);
+        lane.checked(check, json!({"result": "pass", "not_run": tool}));
+        lane.the_owners("browser suite");
+    }
 
     let lane = Risky::covered();
     let step = |when: &str| json!([{"what": "look at it", "when": when, "deadline": null}]);
@@ -3341,6 +3347,12 @@ fn each_condition_of_the_standing_approval_refuses_alone() {
     lane.the_owners("a step comes before the merge: look at it");
     lane.says("handoff", step("after"));
     assert_eq!(lane.merge_page()["merges"]["by"], "orchestrator");
+    // A lane cannot put off what the harness left to the owner by listing it as a step after.
+    lane.checked(
+        "cases",
+        json!({"result": "pass", "cases": [], "to_owner": ["look at it"]}),
+    );
+    lane.the_owners("a step comes before the merge: look at it");
 
     let lane = Risky::covered();
     let ask = [
@@ -3486,7 +3498,7 @@ fn an_orchestrator_merges_on_the_owners_words_where_every_merge_is_theirs() {
 /// (case path-door)
 #[test]
 fn the_built_in_one_way_paths_need_no_word_of_the_profile() {
-    let lane = Risky::passed(STANDING);
+    let lane = Risky::passed("[standing_merge]\none_way = [\"own/**\"]\n");
     for (path, one_way) in [
         ("src/migrations.rs", false),
         ("own/a", true),
@@ -3504,6 +3516,8 @@ fn the_built_in_one_way_paths_need_no_word_of_the_profile() {
         let door = one_way.then_some(path);
         let standing = &out["payload"]["risk"]["standing"];
         assert!(ok && *standing == json!({"one_way": door}), "{path}: {out}");
+        let high = &out["payload"]["risk"]["tier"] == "high";
+        assert_eq!(high, one_way, "{path}: {out}");
         lane.git(&["reset", "-q", "--hard", "HEAD~1"]);
     }
 }

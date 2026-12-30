@@ -313,10 +313,18 @@ pub(crate) fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&Risk
         let kind = c["kind"].as_str().unwrap_or_default();
         format!("{kind} in {}", c["path"])
     };
+    let standing = rules.and_then(|r| r.one_way.as_ref()).map(|own| {
+        let door = |f: &&ChangedFile| ONE_WAY.iter().any(|g| glob(g, &f.path)) || is(f, own);
+        let one_way = files.iter().find(door).map(|f| f.path.clone());
+        Standing { one_way }
+    });
+    let one_way = standing.as_ref().and_then(|s| s.one_way.as_ref());
     let (tier, why) = if let Some(f) = files.iter().find(always) {
         (Tier::High, format!("{:?} is always high", f.path))
     } else if let Some(f) = files.iter().find(|f| is(f, high)) {
         (Tier::High, format!("{:?} is in [risk] high", f.path))
+    } else if let Some(path) = one_way {
+        (Tier::High, format!("{path:?} is a one-way path"))
     } else if let Some(c) = weakened.next() {
         (Tier::High, test(c))
     } else if let Some(c) = changes.first() {
@@ -328,11 +336,6 @@ pub(crate) fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&Risk
     } else {
         (Tier::Low, "every file is in [risk] low".into())
     };
-    let standing = rules.and_then(|r| r.one_way.as_ref()).map(|own| {
-        let door = |f: &&ChangedFile| ONE_WAY.iter().any(|g| glob(g, &f.path)) || is(f, own);
-        let one_way = files.iter().find(door).map(|f| f.path.clone());
-        Standing { one_way }
-    });
     Risk {
         tier,
         why,
