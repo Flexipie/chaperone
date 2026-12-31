@@ -2868,36 +2868,59 @@ fn a_recheck_that_finds_a_line_out_of_date_there_leaves_the_lane_free() {
     assert_eq!(found["out_of_date"], "it adds 2");
 }
 
-/// The stand-in's finding, which the check of it says is only this, and the high-risk review's,
+/// The stand-in's finding, a blocker with no line, which the check of it says is only this, and the high-risk review's,
 /// which comes after the PR is open.
 #[test]
 fn every_review_of_a_high_risk_change_may_find_such_a_line() {
-    let lane = tail_lane_on(HIGH);
-    off_limits(&lane);
-    let mut other = stale("risk", 1);
-    other.as_object_mut().unwrap().remove("out_of_date");
-    let key = found_key("claude", "docs/spec.md", "line 1 is old");
-    let mut runs = checking(seconded(clean(), json!([other])), &[]);
-    let ruled = json!({"rulings": [{"key": key, "verdict": "verified", "why": "docs/spec.md:1",
-        "same_as": null, "out_of_date": "it adds 1"}]});
-    runs[0] = says(CHECKS, ruled);
-    let answer = says(HIGH_RISK, json!({"findings": [stale("risk", 2)]}));
-    runs.as_array_mut().unwrap().insert(0, answer);
-    script(&lane, &runs);
-    lane.words();
-    lane.next_head();
-    let at = lane.dir.path().join("bin");
-    let body = std::fs::read_to_string(at.join("body")).unwrap();
-    let first = format!("{STALE}- `docs/spec.md:1`: line 1 is old. Now: it adds 1\n");
-    assert!(body.contains(&first), "{body}");
+    for main in [json!([]), json!([kinded(stale("risk", 1), "rule")])] {
+        let same = main
+            .get(0)
+            .map(|_| found_key("lean", "docs/spec.md", "line 1 is old"));
+        let lane = tail_lane_on(HIGH);
+        off_limits(&lane);
+        let mut other = stale("blocker", 1);
+        other.as_object_mut().unwrap().remove("out_of_date");
+        other["line"] = Value::Null;
+        let key = found_key("claude", "docs/spec.md", "line 1 is old");
+        let mut runs = checking(seconded(lean("yes", main, json!([])), json!([other])), &[]);
+        let ruled = json!({"rulings": [{"key": key, "verdict": "verified", "why": "docs/spec.md:1",
+        "same_as": same, "out_of_date": "it adds 1", "line": 1}]});
+        runs[0] = says(CHECKS, ruled);
+        let answer = says(HIGH_RISK, json!({"findings": [stale("risk", 2)]}));
+        runs.as_array_mut().unwrap().insert(0, answer);
+        script(&lane, &runs);
+        lane.words();
+        lane.next_head();
+        let at = lane.dir.path().join("bin");
+        let body = std::fs::read_to_string(at.join("body")).unwrap();
+        let first = format!("{STALE}- `docs/spec.md:1`: line 1 is old. Now: it adds 1\n");
+        assert!(body.contains(&first), "{body}");
 
-    assert_eq!(lane.starts(), 1);
-    lane.high_risk_ends(1);
-    assert!(lane.is_ready());
-    assert_eq!(lane.high("line 2 is old")["blocks"], false);
-    let log = std::fs::read_to_string(at.join("gh.log")).unwrap();
-    let both = first + "- `docs/spec.md:2`: line 2 is old. Now: it adds 2\n";
-    assert!(log.contains(&both), "{log}");
+        assert_eq!(lane.starts(), 1);
+        lane.high_risk_ends(1);
+        assert!(lane.is_ready());
+        assert_eq!(lane.high("line 2 is old")["blocks"], false);
+        let log = std::fs::read_to_string(at.join("gh.log")).unwrap();
+        let both = first + "- `docs/spec.md:2`: line 2 is old. Now: it adds 2\n";
+        assert!(log.contains(&both), "{log}");
+    }
+}
+
+#[test]
+fn a_tidy_pass_does_not_hold_a_lane_on_a_line_of_a_file_agents_may_not_edit() {
+    let line = json!([{"path": "docs/spec.md", "line": 2, "quote": "two", "now": "it is three"}]);
+    let lane = claimed_on(tidied(json!([]), line, json!([])), "");
+    on_lean6(&lane);
+    off_limits(&lane);
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let tidy = newest(&lane, "tidy");
+    assert_eq!(tidy["open"], json!([]));
+    let page = merge_page(&lane);
+    let told = "kept: stale docs/spec.md:2: agents may not edit this file. Now: it is three";
+    assert!(page.contains(told), "{page}");
 }
 
 #[test]

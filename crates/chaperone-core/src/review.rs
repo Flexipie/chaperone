@@ -1146,6 +1146,8 @@ pub struct Ruling {
     /// The extra reviewers' check's, as [`off_limits`] has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_of_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
 }
 
 #[derive(Deserialize)]

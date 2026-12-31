@@ -742,9 +742,7 @@ fn store_confirmed<'a>(
             f.severity = "risk".into();
             f.rest.insert("raised_as".into(), json!("question"));
         }
-        f.rest
-            .insert(off_limits::FIELD.into(), json!(r.out_of_date));
-        off_limits::settle([&mut f], facts);
+        off_limits::settle_ruled(&mut f, r, facts);
         let to = stored_as.entry(root).or_insert(r.key.clone());
         let own = review
             .lenses

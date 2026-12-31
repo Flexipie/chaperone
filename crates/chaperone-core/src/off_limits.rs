@@ -7,10 +7,15 @@ use serde_json::{Value, json};
 use crate::checks::NOTE_CHARS;
 use crate::glob::glob;
 use crate::ledger::Finding;
-use crate::review::{Facts, cut};
+use crate::review::{Facts, Ruling, cut};
 
 /// The answer's field, and the stored finding's: what the code does now.
 pub const FIELD: &str = "out_of_date";
+
+/// Whether `path` is such a file, and the change leaves it alone.
+pub(crate) fn names(facts: &Facts, path: &str) -> bool {
+    facts.no_edit.iter().any(|g| glob(g, path)) && facts.files.iter().all(|f| f.path != path)
+}
 
 /// Empty where the repo names no such file, as [`asked`] then leaves the schema.
 pub(crate) fn section(facts: &Facts) -> String {
@@ -29,13 +34,17 @@ pub(crate) fn section(facts: &Facts) -> String {
     )
 }
 
-/// `schema` with [`FIELD`] on each item of its list `items`.
+/// `schema` with [`FIELD`] on each item of its list `items`, and on a ruling the line it is about.
 pub(crate) fn asked(mut schema: Value, items: &str, facts: &Facts) -> Value {
     let item = &mut schema["properties"][items]["items"];
     if !facts.no_edit.is_empty()
         && let Some(required) = item["required"].as_array_mut()
     {
         required.push(json!(FIELD));
+        if items == "rulings" {
+            required.push(json!("line"));
+            item["properties"]["line"] = json!({"type": ["integer", "null"]});
+        }
         item["properties"][FIELD] = json!({"type": ["string", "null"]});
     }
     schema
@@ -49,8 +58,7 @@ pub(crate) fn settle<'a>(found: impl IntoIterator<Item = &'a mut Finding>, facts
         let words = now.as_str().unwrap_or_default().split_whitespace();
         let now = words.collect::<Vec<_>>().join(" ");
         let path = f.path.as_deref().unwrap_or_default();
-        let off_limits = facts.no_edit.iter().any(|g| glob(g, path))
-            && facts.files.iter().all(|changed| changed.path != path);
+        let off_limits = names(facts, path);
         let owners = f.title.to_lowercase().starts_with("owner:");
         let line = f.rest.get("line").is_some_and(Value::is_u64);
         if now.is_empty() || !off_limits || !line || owners || f.severity == "blocker" {
@@ -61,6 +69,24 @@ pub(crate) fn settle<'a>(found: impl IntoIterator<Item = &'a mut Finding>, facts
             f.rest.entry("raised_as").or_insert(json!(own));
         }
         f.rest.insert(FIELD.into(), json!(cut(&now, NOTE_CHARS)));
+    }
+}
+
+/// [`settle`] on the word of the check of an extra reviewer's finding `f`, which was not told of
+/// these files: its severity and line do not decide, the check's do.
+pub(crate) fn settle_ruled(f: &mut Finding, ruling: &Ruling, facts: &Facts) {
+    let mut told = f.clone();
+    if told.severity == "blocker" {
+        told.severity = "risk".into();
+        told.rest.insert("raised_as".into(), json!("blocker"));
+    }
+    if let Some(line) = ruling.line {
+        told.rest.insert("line".into(), json!(line));
+    }
+    told.rest.insert(FIELD.into(), json!(ruling.out_of_date));
+    settle([&mut told], facts);
+    if told.rest.contains_key(FIELD) {
+        *f = told;
     }
 }
 
@@ -118,5 +144,28 @@ mod tests {
         let some = asked(schema(), "findings", &facts(&["a"]));
         let item = &some["properties"]["findings"]["items"];
         assert!(item["required"].as_array().unwrap().contains(&json!(FIELD)));
+    }
+
+    #[test]
+    fn the_check_of_an_extra_finding_decides_not_the_reviewer_that_raised_it() {
+        for (said, line, to) in [
+            (Some("it is now"), Some(3), "improvement"),
+            (Some("it is now"), None, "blocker"),
+            (None, Some(3), "blocker"),
+        ] {
+            let item = json!({"severity": "blocker", "title": "t", "body": "b",
+                "path": "docs/a.md", "line": null});
+            let mut found = findings("agy", json!({"findings": [item]})).unwrap();
+            let ruling = Ruling {
+                key: "k".into(),
+                verdict: "verified".into(),
+                why: "w".into(),
+                same_as: None,
+                out_of_date: said.map(String::from),
+                line,
+            };
+            settle_ruled(&mut found[0], &ruling, &facts(&["docs/**"]));
+            assert_eq!(found[0].severity, to, "{said:?} {line:?}");
+        }
     }
 }
