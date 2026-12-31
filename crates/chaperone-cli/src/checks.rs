@@ -2543,7 +2543,6 @@ fn changed_tests(
         SNAPSHOTS.iter().any(|g| glob(g, path)) || snapshots.iter().any(|g| glob(g, path))
     };
     let from = merge_base(wt, base, head)?;
-    let options = ["--unified=100", "--src-prefix=a/", "--dst-prefix=b/"];
     let source = |path: &&str| {
         let name = path.rsplit('/').next().unwrap_or_default();
         test_changes::SOURCES.iter().any(|g| glob(g, name))
@@ -2551,7 +2550,7 @@ fn changed_tests(
     let sources: Vec<_> = files.iter().map(|f| &*f.path).filter(source).collect();
     let mut changes = match sources.is_empty() {
         true => Vec::new(),
-        false => test_changes::scan(&diff_of(wt, &options, &from, head, &sources)?),
+        false => test_changes::scan(&diff_of(wt, &["--unified=100"], &from, head, &sources)?),
     };
     if files.iter().any(|f| snapshot(&f.path)) {
         let had = diff_of(
@@ -3086,8 +3085,8 @@ pub(crate) fn edited(
     head: &str,
     names: &BTreeSet<String>,
 ) -> Result<Option<String>, CliError> {
-    const WHOLE: [&str; 3] = ["--unified=1000000", "--src-prefix=a/", "--dst-prefix=b/"];
-    let patch = diff_of(wt, &WHOLE, &merge_base(wt, base, head)?, head, &[])?;
+    const WHOLE: &str = "--unified=1000000";
+    let patch = diff_of(wt, &[WHOLE], &merge_base(wt, base, head)?, head, &[])?;
     let args = ["hash-object", "-t", "tree", "--stdin"];
     let (empty, _) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?;
     for name in names {
@@ -3095,8 +3094,7 @@ pub(crate) fn edited(
         if yes.is_none() {
             let last = name.rsplit([':', '>']).next().unwrap_or_default().trim();
             let holding = format!("-S{last}");
-            let options = [&WHOLE[..], &[&holding]].concat();
-            let holds = diff_of(wt, &options, empty.trim(), head, &[])?;
+            let holds = diff_of(wt, &[WHOLE, &holding], empty.trim(), head, &[])?;
             yes = test_changes::edited(&holds, name).map(|_| false);
         }
         if yes != Some(false) {
@@ -3381,6 +3379,8 @@ fn remerge(
         "--no-ext-diff",
         "--no-textconv",
         "--no-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         "--ignore-submodules=none",
     ];
     let args = [&args[..], &range].concat();
@@ -4111,6 +4111,8 @@ fn diff_of(
         "--no-ext-diff",
         "--no-textconv",
         "--no-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
     ];
     let args = [&args[..], options, &[base, head, "--"], paths].concat();
     let deadline = Instant::now() + RUN_TIMEOUT;

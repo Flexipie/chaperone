@@ -1292,13 +1292,17 @@ fn a_clean_merge_of_lines_beside_the_lanes_carries_the_review() {
 fn a_conflict_only_in_generated_files_carries_the_review() {
     let snap = "snap/a.txt";
     let rule = "[generated]\nglobs = [\"snap/**\"]\n";
-    for (rules, file, resolved, by) in [
-        (rule, snap, "1\nBOTH\n3\n4\n", "patch_id"),
-        (rule, snap, "1\nBOTH\n3\nEDIT\n", "after_review"),
-        (rule, "own.rs", "1\nBOTH\n3\n4\n", "after_review"),
-        ("", snap, "1\nBOTH\n3\n4\n", "after_review"),
+    for (rules, file, resolved, by, noprefix) in [
+        (rule, snap, "1\nBOTH\n3\n4\n", "patch_id", "false"),
+        (rule, snap, "1\nBOTH\n3\n4\n", "patch_id", "true"),
+        (rule, snap, "1\nBOTH\n3\nEDIT\n", "after_review", "false"),
+        (rule, "own.rs", "1\nBOTH\n3\n4\n", "after_review", "false"),
+        ("", snap, "1\nBOTH\n3\n4\n", "after_review", "false"),
     ] {
         let lane = claimed_on(clean(), rules);
+        let config = lane.dir.path().join("gitconfig");
+        std::fs::write(&config, format!("[diff]\nnoprefix = {noprefix}\n")).unwrap();
+        let env = [("GIT_CONFIG_GLOBAL", config.to_str().unwrap())];
         let commit = |text: &str| {
             std::fs::create_dir_all(lane.wt.join("snap")).unwrap();
             git(&lane.wt, &["add", file], &[(file, text.as_bytes())]);
@@ -1306,8 +1310,11 @@ fn a_conflict_only_in_generated_files_carries_the_review() {
         };
         let reviewed = || {
             lane.smoke();
-            let (code, out) = review_of(&lane);
-            assert_eq!(code, 0, "{out}");
+            for check in ["diff", "review"] {
+                let args = ["check", "run", check, "--work", "1"];
+                let (code, out) = lane.run_env("lane", &args, &env);
+                assert_eq!(code, 0, "{out}");
+            }
             lane.review()["carried_by"].clone()
         };
         lane.plan("1. do it\n");
@@ -1325,7 +1332,7 @@ fn a_conflict_only_in_generated_files_carries_the_review() {
         let out = String::from_utf8(merge.output().unwrap().stdout).unwrap();
         assert!(out.contains("CONFLICT"), "{out}");
         commit(resolved);
-        assert_eq!(reviewed(), by, "{rules}{file}: {resolved}");
+        assert_eq!(reviewed(), by, "{rules}{file}: {resolved}{noprefix}");
     }
 }
 
@@ -2743,6 +2750,44 @@ fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     let out = lane.verify();
     assert_eq!(step(&out, "review")["replayed"], false, "{out}");
     assert_eq!(lane.review()["carried_by"], "after_review");
+}
+
+#[test]
+fn a_skipped_path_stays_out_of_every_prompt_with_noprefix_in_the_users_config() {
+    let lane = claimed_on(
+        tidied(json!([ruling("c1", "keep")]), json!([]), json!([])),
+        "",
+    );
+    let notes: &[(&str, &[u8])] = &[("REVIEW.md", b"+++\nskip = [\"gen/**\"]\n+++\n")];
+    git(&lane.wt, &["add", "REVIEW.md"], notes);
+    git(&lane.wt, &["commit", "-qm", "notes"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    git(&lane.wt, &main, &[]);
+    lane.plan("1. do it\n");
+    let files: &[(&str, &[u8])] = &[
+        ("lib.rs", b"a\n// shown\n"),
+        ("gen/x.rs", b"// hidden\nx\n"),
+    ];
+    git(&lane.wt, &["add", "."], files);
+    git(&lane.wt, &["commit", "-qm", "feat"], &[]);
+    std::fs::write(lane.wt.join("smoke.sh"), "true\n").unwrap();
+    let config = lane.dir.path().join("gitconfig");
+    std::fs::write(&config, "[diff]\nnoprefix = true\n").unwrap();
+    let env = [("GIT_CONFIG_GLOBAL", config.to_str().unwrap())];
+    let args = ["verify", "--work", "1", "--smoke", "smoke.sh"];
+    let (code, out) = lane.run_env("lane", &args, &env);
+    assert_eq!(code, 0, "{out}");
+    for header in [
+        "# Tidy: comments",
+        "# Tidy: lines",
+        "# Review and merge verdict",
+    ] {
+        let prompt = &lane.prompts(header)[0];
+        assert!(prompt.contains("// shown"), "{prompt}");
+        for skipped in ["gen/x.rs", "// hidden"] {
+            assert!(!prompt.contains(skipped), "{skipped}: {prompt}");
+        }
+    }
 }
 
 #[test]
