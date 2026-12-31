@@ -845,7 +845,10 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
     let (what, since) = match cmd {
         Cmd::Approve { work, .. } | Cmd::Merge { work, .. } => {
             let item = ledger.work_get(*work, &ledger.now()?)??;
-            merge(cmd, *work, item.pr_ref, handed(ledger, *work)?)?
+            let (what, at) = merge(cmd, *work, item.pr_ref, handed(ledger, *work)?)?;
+            let ended = ledger.approval_ended(*work)?;
+            let ended = ended.map(|id| ledger.event_at(id)).transpose()?.flatten();
+            (what, at.max(ended))
         }
         Cmd::Answer { id, text, .. } => {
             let id = id.1;
