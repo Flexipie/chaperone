@@ -18,6 +18,7 @@ use crate::usage::{FRESH, SPLIT};
 use crate::work::{IS_HANDOFF, SLOT_RUN, first_claim};
 
 mod daily;
+mod numbers;
 mod report;
 
 pub use report::TIMES;

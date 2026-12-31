@@ -829,3 +829,206 @@ fn of_two_machines_one_runs_the_bot() {
     let ran = s.on("server", &["queue", "run"]);
     assert_eq!(ran["data"]["bots"]["queued"].as_array().unwrap().len(), 1);
 }
+
+const MACHINES: &str = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'host'\n[repos]\n'o/r' = ['laptop', 'server']\n";
+
+/// A merged lane with a question on it, in the ledger of `machine`.
+fn merged(s: &Setup, machine: &str, repo: &str, key: &str) {
+    let db = rusqlite::Connection::open(s.path(machine).join("ledger.db")).unwrap();
+    let at = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hours')";
+    let lane = format!(
+        "INSERT INTO lanes (title, source, source_id, repo_slug, kind, pr_flow, pipeline_id, status,
+           head_event_id, created_at, updated_at, claimed_at)
+         VALUES ('a title', 'linear', ?1, ?2, 'code', 'pr', 'lean9', 'done', 0, {at}, {at}, {at})"
+    );
+    db.execute(&lane, [key, repo]).unwrap();
+    let lane = db.last_insert_rowid();
+    let now: String = db
+        .query_row(&format!("SELECT {at}"), [], |r| r.get(0))
+        .unwrap();
+    let producer = json!({"kind": "harness", "version": "0.1.0+abc"});
+    for (kind, payload) in [
+        (
+            "lane.claimed",
+            json!({"changed": {"status": {"to": "claimed"}}}),
+        ),
+        (
+            "check.finished",
+            json!({"check": "diff", "outcome": "ran", "profile": "p1", "unreliable": [format!("test of {repo}")], "producer": producer}),
+        ),
+        (
+            "check.finished",
+            json!({"check": "review", "complete": true, "producer": producer}),
+        ),
+        (
+            "check.finished",
+            json!({"check": "review", "complete": true, "carried_from": 1, "producer": producer}),
+        ),
+        (
+            "attention.recorded",
+            json!({"type": "asked", "by": "owner", "reason": "question.scope", "note": "what now?"}),
+        ),
+        (
+            "lane.handed_off",
+            json!({"handoff": {"ready": true}, "changed": {"pr_ref": {"to": format!("{repo}#1")}}}),
+        ),
+        (
+            "pr.merged",
+            json!({"pr": format!("{repo}#1"), "head_sha": "a", "merged_at": now}),
+        ),
+    ] {
+        let sql = "INSERT INTO events (lane_id, kind, actor_session, payload_json, at) VALUES (?1, ?2, 's', ?3, ?4)";
+        db.execute(sql, rusqlite::params![lane, kind, payload.to_string(), now])
+            .unwrap();
+    }
+}
+
+fn numbers(s: &Setup, machine: &str) -> Value {
+    s.on(machine, &["bots", "numbers"])["data"].take()
+}
+
+/// The server's `bots list` as one with a bot on that reads every repo, or as one that has none.
+fn server_has(s: &Setup, bot: Value) {
+    let list = json!({"ok": true, "data": {"items": [bot]}, "meta": {}});
+    let db = s.path("server/ledger.db");
+    s.script(
+        "server/chaperone",
+        &format!(
+            "echo \"$*\" >> \"$DB.asked\"\n[ \"$1 $2\" = 'bots list' ] && echo '{list}' && exit\n\
+             exec '{BIN}' --db {db:?} \"$@\""
+        ),
+    );
+}
+
+const READS_ALL: &str = r#"{"id": "b", "reads_every_repo": true, "every_days": 2}"#;
+
+#[test]
+fn a_machine_with_a_bot_that_reads_every_repo_is_sent_no_text_of_a_repo_kept_from_it() {
+    let s = Setup::new();
+    merged(&s, "laptop", "o/r", "ABC-1");
+    merged(&s, "laptop", "me/diary", "DIARY-7");
+    let note = numbers(&s, "server")["note"].take();
+    assert!(note.as_str().unwrap().contains("none ever sent"));
+    std::fs::write(s.path("laptop/machines.toml"), MACHINES).unwrap();
+    let send = || s.ok(&["bots", "send"])["server"].take();
+    let off = "no bot that reads every repo is on there";
+    assert_eq!(send(), off, "the real one, which ships none");
+    for bot in [
+        json!({"id": "checks", "every_days": 2}),
+        json!({"id": "b", "reads_every_repo": true, "every_days": null}),
+    ] {
+        server_has(&s, bot);
+        assert_eq!(send(), off);
+    }
+    let asked = std::fs::read_to_string(s.path("laptop/ledger.db.asked")).unwrap();
+    assert!(!asked.contains("take"), "{asked}");
+
+    server_has(&s, serde_json::from_str(READS_ALL).unwrap());
+    s.ok(&["queue", "run"]);
+    let file = s.path("server/machines-last/laptop-numbers.json");
+    for _ in 0..200 {
+        if s.path("laptop/machines-last/server-sent.json").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(
+        send(),
+        Value::Null,
+        "the timer's did, and not again for hours"
+    );
+
+    let mut all = numbers(&s, "server");
+    assert_eq!(all["note"], Value::Null);
+    let laptop = all["machines"][1].take();
+    assert_eq!(laptop["machine"], "laptop");
+    assert!(laptop["age_secs"].as_u64().unwrap() < 60);
+    let lanes = laptop["lanes"].as_array().unwrap();
+    let of = |key: &Value| lanes.iter().find(|l| l["key"] == *key).unwrap();
+    let ours = of(&json!("ABC-1"));
+    assert_eq!(ours["repo"], "o/r");
+    let hidden = of(&Value::Null);
+    for lane in [ours, hidden] {
+        let judged = json!([{"from": lane["claimed_at"], "version": "0.1.0+abc", "profile": "p1", "reviews": 1}]);
+        assert_eq!(lane["claimed_to_ready_min"], 0.0);
+        assert_eq!(lane["review_rounds"], 1);
+        assert_eq!(
+            (&lane["ready_to_merged_min"], &lane["judged_by"]),
+            (&json!(0.0), &judged)
+        );
+        assert_eq!(lane["pipeline_id"], "lean9");
+    }
+    assert_eq!(laptop["questions"].as_array().unwrap().len(), 2);
+
+    let kept = std::fs::read_to_string(file).unwrap();
+    assert_eq!(kept.matches("what now?").count(), 1);
+    assert_eq!(kept.matches("a title").count(), 1);
+    for text in ["diary", "DIARY"] {
+        assert!(!kept.contains(text), "{text} reached the server");
+    }
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    let names = json!({"o/r": {"keys": ["ABC"], "people": []}});
+    assert_eq!(kept["numbers"]["names"], names);
+}
+
+#[test]
+fn the_names_sent_are_who_committed_there_and_say_when_they_could_not_be_read() {
+    let s = Setup::new();
+    let d = s.dir.path();
+    let by = "--author=Ada Byron <7+adab@users.noreply.github.com>";
+    common::git(d, &["commit", "-q", "--allow-empty", "-m", "x", by]);
+    let names = |s: &Setup| {
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(s.path("laptop/ledger.db"))
+            .args(["bots", "numbers"])
+            .env("CHAPERONE_LOCAL", "1")
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["data"]["names"]["o/r"]["people"].clone()
+    };
+    let ada = json!(["7+adab@users.noreply.github.com", "Ada Byron", "adab"]);
+    assert_eq!(names(&s), ada);
+    std::fs::remove_dir_all(d.join(".git")).unwrap();
+    assert_eq!(names(&s), Value::Null);
+}
+
+#[test]
+fn the_machine_that_connects_out_asks_for_the_numbers_and_names_one_it_could_not_read() {
+    let s = Setup::new();
+    std::fs::write(s.path("laptop/machines.toml"), MACHINES).unwrap();
+    merged(&s, "server", "o/r", "ABC-1");
+    let all = numbers(&s, "laptop");
+    assert_eq!(all["machines"][1]["machine"], "server");
+    assert_eq!(all["machines"][1]["lanes"][0]["key"], "ABC-1");
+    assert_eq!(all["machines"][1]["names"], Value::Null);
+    assert_eq!(all["not_read"], json!([]));
+
+    let old = r#"{"ok": false, "error": {"code": "usage", "message": "no such command"}}"#;
+    s.script("server/chaperone", &format!("echo '{old}' >&2; exit 2"));
+    let all = numbers(&s, "laptop");
+    assert_eq!(
+        all["machines"][1]["lanes"][0]["key"], "ABC-1",
+        "as last read"
+    );
+    let why = all["not_read"][0]["why"].as_str().unwrap();
+    assert!(why.contains("update chaperone there"), "{why}");
+
+    s.script("bin/ssh", "echo 'no route' >&2; exit 255");
+    std::fs::write(s.path("laptop/machines-last/server-numbers.json"), "{").unwrap();
+    let all = numbers(&s, "laptop");
+    assert_eq!(all["machines"].as_array().unwrap().len(), 1);
+    let why = all["not_read"].to_string();
+    assert!(
+        why.contains("no route") && why.contains("cannot be read"),
+        "{why}"
+    );
+}
+
+#[test]
+fn only_another_machines_timer_sends_numbers() {
+    let s = Setup::new();
+    let why = s.refused(&["bots", "take"]);
+    assert!(why.contains("only another machine's timer"), "{why}");
+}

@@ -17,7 +17,8 @@ use crate::orchestrators::holds;
 use crate::work::OWNER_UI;
 
 /// The first answer to question `q.id`; the ones after it never count.
-const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
+pub(crate) const ANSWER: &str =
+    "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
     AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'answered'
     AND json_extract(payload_json, '$.answers') = q.id)";
 /// What a lane asks about its review is never the owner's (#882). Its product or scope question, and

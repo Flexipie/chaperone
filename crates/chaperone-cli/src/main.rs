@@ -23,6 +23,7 @@ mod lane_settings;
 mod lanes;
 mod machines;
 mod merge;
+mod numbers;
 mod old_hooks;
 mod orchestrate;
 mod output;
