@@ -1058,6 +1058,20 @@ fn a_question_that_decides_a_plan_is_not_closed() {
     );
 }
 
+#[test]
+fn the_yes_to_a_lanes_question_ends_with_the_lane() {
+    let chat = Chat::new();
+    let tabs = adding("tabs", "o/r");
+    let id = chat.asked(&tabs);
+    chat.owner_answers(&id, "yes");
+    chat.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    for who in ["lane", "fresh"] {
+        let (ok, why) = chat.run_with(who, &tabs, &WORK);
+        assert!(!ok && why.to_string().contains("is the owner's"), "{why}");
+    }
+    assert_eq!(chat.count("kind = 'decision.recorded'"), 0);
+}
+
 /// (case two-at-once)
 #[test]
 fn of_two_agents_at_once_one_uses_the_yes() {
