@@ -26,7 +26,7 @@ use crate::worktree::RiskRules;
 const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
 /// What the standing approval never covers, whatever `[standing_merge]` says (#739): what no revert
 /// undoes, and the code of the rule itself.
-const ONE_WAY: [&str; 11] = [
+const ONE_WAY: [&str; 12] = [
     ".github/workflows/**",
     ".chaperone/**",
     "**/migrations/**",
@@ -34,6 +34,7 @@ const ONE_WAY: [&str; 11] = [
     "crates/chaperone-cli/src/merge.rs",
     "crates/chaperone-cli/src/worktree.rs",
     "crates/chaperone-core/src/merge.rs",
+    "crates/chaperone-core/src/pipeline/eval.rs",
     "crates/chaperone-core/src/review.rs",
     "crates/chaperone-core/src/risk.rs",
     "crates/chaperone-core/src/standing.rs",
@@ -210,6 +211,19 @@ pub fn merge(
                     "the lane is no longer ready: `chaperone lane {work}` says why"
                 ));
             }
+        }
+        let gates = ledger.lane_page(work).map_err(|e| e.to_string())?.gates;
+        let handed = gates.and_then(|g| g.head).unwrap_or_default();
+        let standing = ledger.without_yes((work, &pr), &handed, head);
+        if orchestrates(actor, by)
+            && standing.map_err(|e| e.to_string())?
+            && default_base(&pr)?.is_none()
+        {
+            return Err(
+                "the standing approval does not cover it: the PR does not target the repo's \
+                 default branch, which its reviews read it against"
+                    .into(),
+            );
         }
         let open = crate::lanes::open_threads(&pr);
         let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;

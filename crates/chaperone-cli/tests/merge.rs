@@ -1006,7 +1006,7 @@ impl Risky {
 
     fn requires(&self, reviews: Value, deploy: Value) {
         self.harness(
-            json!({"check": "diff", "outcome": "ran", "head_sha": self.head,
+            json!({"check": "diff", "outcome": "ran", "head_sha": self.head, "base": "origin/HEAD",
             "required_reviews": reviews, "deploy_order": deploy}),
         );
     }
@@ -3130,7 +3130,7 @@ impl Risky {
         lane.checked("smoke", json!({"result": "pass"}));
         let second = json!([{"reviewer": "codex", "ran": true, "risk": "high"}]);
         let review = json!({"complete": true, "findings": [], "lenses": [{"lens": "lean", "ran": true}],
-            "extra": second, "round": 1});
+            "extra": second, "round": 1, "stack": null});
         lane.checked("review", review);
         lane.checked("merge_verdict", json!({"decision": "yes"}));
         assert!(
@@ -3138,6 +3138,7 @@ impl Risky {
             "ready by itself"
         );
         lane.says("handoff", json!([]));
+        lane.targets(Some("main"));
         lane
     }
 
@@ -3156,7 +3157,7 @@ impl Risky {
     }
 
     fn high_risk(&self, one_way: Value, findings: Value) {
-        let review = json!({"complete": true, "one_way": one_way, "findings": findings,
+        let review = json!({"complete": true, "one_way": one_way, "findings": findings, "stack": null,
             "lenses": [{"lens": "high_risk", "ran": true}]});
         self.checked("high_risk_review", review);
     }
@@ -3242,6 +3243,41 @@ fn a_high_risk_pr_that_passed_everything_merges_under_the_standing_approval() {
            strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-15 days')) WHERE kind = 'pr.merged'",
     );
     assert_eq!(lane.rows("brief")["standing_merges"], json!([]));
+}
+
+/// A PR stacked on another and then retargeted merges the layer below too, which nobody read.
+#[test]
+fn the_standing_approval_covers_no_pr_a_check_read_on_another_branch() {
+    let lane = Risky::covered();
+    lane.targets(Some("helper"));
+    lane.git(&["update-ref", "refs/remotes/origin/helper", "main"]);
+    lane.git(&["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "its layer of a stack");
+    lane.targets(Some("main"));
+    lane.the_owners("its layer of a stack");
+
+    // Retargeted with no check since.
+    let lane = Risky::covered();
+    let gh = lane.dir.path().join("bin/gh");
+    let body = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    common::program(
+        &gh,
+        body.replace("\"base\":\"main\"", "\"base\":\"helper\""),
+    );
+    lane.the_owners("does not target the repo's default branch");
+
+    for check in ["review", "high_risk_review"] {
+        for stack in [
+            "json_set(payload_json, '$.stack', '`helper`')",
+            "json_remove(payload_json, '$.stack')",
+        ] {
+            let lane = Risky::covered();
+            lane.sql(&format!(
+                "UPDATE events SET payload_json = {stack} WHERE payload_json->>'$.check' = '{check}'"
+            ));
+            lane.the_owners("its layer of a stack");
+        }
+    }
 }
 
 /// (cases off-by-default, none-tier, medium-tier, path-door)
@@ -3525,6 +3561,7 @@ fn the_built_in_one_way_paths_need_no_word_of_the_profile() {
         (".github/workflows/ci.yml", true),
         (".chaperone/profile.toml", true),
         ("crates/chaperone-core/src/standing.rs", true),
+        ("crates/chaperone-core/src/pipeline/eval.rs", true),
     ] {
         let file = lane.dir.path().join("wt").join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();

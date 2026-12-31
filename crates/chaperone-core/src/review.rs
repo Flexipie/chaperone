@@ -2775,6 +2775,7 @@ pub fn finish(
     rows.extend(skipped.map(|(lens, why)| json!({"lens": lens, "ran": false, "skipped": why})));
     input.fields.extend([
         ("base".into(), json!(facts.base)),
+        ("stack".into(), json!(facts.stack)),
         ("lenses".into(), json!(rows)),
         ("verifier".into(), verified),
         ("complete".into(), json!(complete)),

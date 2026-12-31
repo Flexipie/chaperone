@@ -193,8 +193,8 @@ impl Ledger {
     }
 
     /// Whether it is above the tier with no yes of the owner's: an orchestrator that
-    /// [`Ledger::merge_refusal`] let through merges it under the standing approval.
-    pub(crate) fn without_yes(
+    /// `merge_refusal` let through merges it under the standing approval.
+    pub fn without_yes(
         &self,
         (work, pr): (i64, &str),
         handed: &str,

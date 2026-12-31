@@ -111,7 +111,7 @@ An event of a pipeline that is gone can also hold `accepted` or `deferred`.
 | --- | --- | --- |
 | `pr.opened` | `pr open`, or `work update --pr` when the lane had none | `pr`, `head_sha` (the commit it was opened on, else the latest handoff's, else absent), `changed`, optional `reason` |
 | `pr.merged` | `work merged`, `merge`, `work sweep-merged`, `queue run` | `pr`, `merge_sha`, `head_sha` (the PR head that merged), `merged_at` (the forge's time; `at` is when it was recorded), `patch_id` (nullable), `full_send` (when it was on: the switch's `event`, `by` and `at`), `standing` (its `standing_merge`) |
-| `merge.approved` | `approve`, or `a` in the UI's merge dialog; `check run diff`, `verify`, `pr open` and an orchestrator's `merge`, which carry one to a later commit | `pr`, `head_sha` (the full sha approved: no other commit), `from` (only on a carried one, whose actor is who measured the commit: `event`, the owner's approval, `head_sha`, the commit they approved, and `tier`, its risk then) |
+| `merge.approved` | `approve`, or `a` in the UI's merge dialog; `check run diff`, `verify`, `pr open` and an orchestrator's `merge`, which carry one to a later commit | `pr`, `head_sha` (the full sha approved: no other commit), `from` (on a carried one, whose actor measured the commit: the owner's approval's `event`, its `head_sha` and `tier` then) |
 
 An approval is carried only when each commit since is a merge of the repo's default branch that adds no line of its own and keeps
 every line of each side of a conflict, in any order. It holds no longer once a choice is overruled after the owner's yes, and a
@@ -157,7 +157,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `queue.added` | `queue add`, `bots run`, `queue run` | `key` (`owner/repo#N`, a tracker key, or a bot run's, [bots.md](bots.md)), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker's), optional `cause {why, when, link}` (`--reason`, `--when`, `--link`: why the work exists; `when` and `link` can be null), a bot's `token_limit` |
+| `queue.added` | `queue add`, `bots run`, `queue run` | `key` (`owner/repo#N`, a tracker key, or a bot run's, [bots.md](bots.md)), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker's), optional `cause {why, when, link}` (why the work exists; the last two can be null), a bot's `token_limit` |
 | `queue.moved` | `queue move` | `key`, `before` (null for the end) |
 | `queue.removed` | `queue remove` | `key` |
 | `queue.unafter` | `queue remove --after` | `key`, `after` (the keys it no longer waits for) |
@@ -305,6 +305,7 @@ fields but `round`, `patch_id`, `extra` and the carries, and its findings settle
 | `lenses` | `review` | A session row per lens: `lean`, the required ones, `convex`; `[]` on a recheck with no late lens |
 | `verifier` | `review` | The recheck's session row with `rulings` `{key, verdict, why}` (`fixed`, `disproved` or `open`; left out when carried); null without one |
 | `complete` | `review` | Every session it needed answered (extra reviewers aside) |
+| `stack` | `review` | The layer below it read against, or null |
 | `verdict` | `review` | `decision` to `would_meet`, as on `merge_verdict` |
 | `findings` | `review`, daisy | The list: `finding_key`, `severity`, `title`, `body`, `body_truncated`, `path`, `line`, and below. A number on a session's `plan_check` |
 | `findings[]`: `lens`, `kind` | `review` | Who raised it; what a `lean` one is about: `behaviour`, `proof`, `rule`, `test`, `comment` |

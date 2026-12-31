@@ -157,6 +157,10 @@ impl Ledger {
                 return Ok(Some(format!("a review's finding is {status}: {title}")));
             }
         }
+        if self.read_on_a_layer(work)? {
+            let why = "a check of it read, or may have read, only its layer of a stack";
+            return Ok(Some(why.into()));
+        }
         if let Some(why) = self.one_way_door(work)? {
             return Ok(Some(why));
         }
@@ -177,6 +181,21 @@ impl Ledger {
         let steps = Card::of(self, work, Some(head))?.steps;
         let before = steps.into_iter().find(|s| s.when == When::Before);
         Ok(before.map(|s| format!("a step comes before the merge: {}", s.what)))
+    }
+
+    /// Whether a diff or a review of the lane was not measured against the default branch, or does
+    /// not say: a PR retargeted since then merges the layers below too, which that one did not read.
+    fn read_on_a_layer(&self, work: i64) -> Result<bool, LedgerError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1
+             AND kind = 'check.finished' AND payload_json->>'$.producer.kind' = 'harness'
+             AND payload_json->>'$.carried_from' IS NULL
+             AND CASE payload_json->>'$.check'
+                 WHEN 'diff' THEN coalesce(payload_json->>'$.base', 'refs/') LIKE 'refs/%'
+                 WHEN 'review' THEN payload_json->'$.stack' IS NOT 'null'
+                 WHEN ?2 THEN payload_json->'$.stack' IS NOT 'null' END)";
+        Ok(self
+            .conn()
+            .query_row(sql, params![work, HIGH_RISK], |r| r.get(0))?)
     }
 
     /// Of every part the high-risk review read: a later one answers for what changed since alone.
