@@ -819,6 +819,9 @@ impl Cmd {
                 BotsCmd::Resume(_) => Some("bots resume"),
                 BotsCmd::Take => Some("bots take"),
                 BotsCmd::Send => Some("bots send"),
+                BotsCmd::Numbers {
+                    scan_reverts: true, ..
+                } => Some("bots numbers --scan-reverts"),
                 BotsCmd::List { .. } | BotsCmd::Numbers { .. } => None,
             },
             Cmd::Spec(SpecCmd::Create { .. }) => Some("spec create"),

@@ -89,7 +89,9 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let (act, BotArgs { id, actor }, repo) = match cmd {
         BotsCmd::List { live } => return list(ledger, machines, on, live, meta),
-        BotsCmd::Numbers { days } => return numbers::run(ledger, machines, days),
+        BotsCmd::Numbers { days, scan_reverts } => {
+            return numbers::run(ledger, machines, days, scan_reverts);
+        }
         BotsCmd::Take => return numbers::take(machines),
         BotsCmd::Send => return numbers::send(ledger, machines),
         BotsCmd::Run { repo, bot } => ("run", bot, Some(repo)),

@@ -2,7 +2,7 @@
 
 `bots list`: read, unpaged, with `source_freshness`; calls gh for the PRs no ledger has as merged ([bots.md](../bots.md)).
 
-`bots numbers`: read, calls ssh.
+`bots numbers`: read, calls ssh. With `--scan-reverts` write, calls gh.
 
 `bots take`: write, no actor. Hidden.
 

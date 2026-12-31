@@ -4,13 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::Cohort;
+use super::{Cohort, MERGED_SINCE};
 use crate::ledger::{Checked, Ledger, LedgerError};
 use crate::questions::{ANSWER, ASKED};
 use crate::queue::LANE_REPO;
 
 /// Of a lane's `stats`, all that goes to another machine: the names of the rest can be text, a test's say.
-const OF_STATS: [&str; 8] = [
+const OF_STATS: [&str; 7] = [
     "claimed_at",
     "merged_at",
     "claim_to_merge_h",
@@ -18,7 +18,6 @@ const OF_STATS: [&str; 8] = [
     "pipeline_id",
     "attention",
     "escapes",
-    "finding_outcomes",
 ];
 
 impl Ledger {
@@ -90,20 +89,22 @@ impl Ledger {
             .collect()
     }
 
-    /// Per lane, each Chaperone build that checked it, from when, with the profile it read there and the
+    /// Per lane merged since, each Chaperone build that ever checked it, from when, with the profile's hash and the
     /// whole reviews it ran.
     fn judged_by(&self, since: &str) -> Result<BTreeMap<i64, Vec<Value>>, LedgerError> {
-        let rows = self.rows(
+        // What follows the hash can name a branch.
+        let sql = format!(
             "SELECT json_object('work', lane_id, 'from', min(at),
                'version', payload_json ->> '$.producer.version',
-               'profile', max(iif(payload_json ->> 'check' = 'diff', payload_json ->> 'profile', NULL)),
+               'profile', max(iif(payload_json ->> 'check' = 'diff', 
+                 substr(payload_json ->> 'profile', 1, instr(payload_json ->> 'profile' || '+', '+') - 1), NULL)),
                'reviews', sum(payload_json ->> 'check' = 'review' AND payload_json ->> 'complete'
                  AND payload_json ->> 'carried_from' IS NULL))
-             FROM events WHERE kind = 'check.finished' AND at >= ?1
+             FROM events WHERE kind = 'check.finished' AND lane_id IN ({MERGED_SINCE})
                AND payload_json ->> '$.producer.kind' = 'harness'
-             GROUP BY lane_id, payload_json ->> '$.producer.version' ORDER BY min(id)",
-            since,
-        )?;
+             GROUP BY lane_id, payload_json ->> '$.producer.version' ORDER BY min(id)"
+        );
+        let rows = self.rows(&sql, since)?;
         let mut by: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
         for mut row in rows {
             let work = row["work"].as_i64().unwrap_or_default();

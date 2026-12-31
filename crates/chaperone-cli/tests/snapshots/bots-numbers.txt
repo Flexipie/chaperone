@@ -1,4 +1,4 @@
-What a bot compares: per machine, for every repo, the lanes merged in the last days with their times in minutes, tokens and what judged them, those not merged, the silent ones, the questions and the last runs of the bots that read every repo. Another machine's are asked for, or are what it sent last, with their `age_secs`; `not_read` names one that was not read. Read-only
+What a bot compares: per machine, for every repo, the lanes merged in the last days with their times in minutes, tokens and what judged them, those not merged, the silent ones, the questions and the last runs of the bots that read every repo. Another machine's are asked for, or are what it sent last, with their `age_secs`; `not_read` names one that was not read. Read-only without --scan-reverts
 
 Usage: chaperone bots numbers [OPTIONS]
 
@@ -7,4 +7,5 @@ Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --machine <MACHINE>  The machine whose bots they are, by its name in machines.toml (default: this one; `list` then shows every machine's)
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --scan-reverts       First record each revert of a merged lane's PR on its repo's default branch (gh api); without it `reverts_unknown` says that a lane with none in `escapes` may have one
   -h, --help               Print help

@@ -854,7 +854,7 @@ fn merged(s: &Setup, machine: &str, repo: &str, key: &str) {
         ),
         (
             "check.finished",
-            json!({"check": "diff", "outcome": "ran", "profile": "p1", "unreliable": [format!("test of {repo}")], "producer": producer}),
+            json!({"check": "diff", "outcome": "ran", "profile": "p1+added+refs/remotes/origin/DIARY-7-x", "unreliable": [format!("test of {repo}")], "producer": producer}),
         ),
         (
             "check.finished",
@@ -874,7 +874,7 @@ fn merged(s: &Setup, machine: &str, repo: &str, key: &str) {
         ),
         (
             "pr.merged",
-            json!({"pr": format!("{repo}#1"), "head_sha": "a", "merged_at": now}),
+            json!({"pr": format!("{repo}#1"), "head_sha": "a", "merge_sha": "c", "merged_at": now}),
         ),
     ] {
         let sql = "INSERT INTO events (lane_id, kind, actor_session, payload_json, at) VALUES (?1, ?2, 's', ?3, ?4)";
@@ -959,6 +959,10 @@ fn a_machine_with_a_bot_that_reads_every_repo_is_sent_no_text_of_a_repo_kept_fro
         assert_eq!(lane["pipeline_id"], "lean9");
     }
     assert_eq!(laptop["questions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        laptop["reverts_unknown"], "the scan failed there",
+        "gh fails here"
+    );
 
     let kept = std::fs::read_to_string(file).unwrap();
     assert_eq!(kept.matches("what now?").count(), 1);
@@ -989,6 +993,11 @@ fn the_names_sent_are_who_committed_there_and_say_when_they_could_not_be_read() 
         v["data"]["names"]["o/r"]["people"].clone()
     };
     let ada = json!(["7+adab@users.noreply.github.com", "Ada Byron", "adab"]);
+    assert_eq!(names(&s), ada);
+    s.sql("DELETE FROM queue_repos");
+    merged(&s, "laptop", "o/r", "ABC-1");
+    assert_eq!(names(&s), Value::Null, "no checkout is known");
+    s.auto("laptop", "o/r", d.to_str().unwrap());
     assert_eq!(names(&s), ada);
     std::fs::remove_dir_all(d.join(".git")).unwrap();
     assert_eq!(names(&s), Value::Null);
@@ -1031,4 +1040,36 @@ fn only_another_machines_timer_sends_numbers() {
     let s = Setup::new();
     let why = s.refused(&["bots", "take"]);
     assert!(why.contains("only another machine's timer"), "{why}");
+}
+
+#[test]
+fn a_lane_that_began_before_the_days_keeps_all_its_reviews() {
+    let s = Setup::new();
+    merged(&s, "laptop", "o/r", "ABC-1");
+    s.sql(
+        "UPDATE events SET at = '2026-01-02T00:00:00.000Z' WHERE kind = 'check.finished';
+         UPDATE lanes SET claimed_at = '2026-01-01T00:00:00.000Z'",
+    );
+    let lane = numbers(&s, "laptop")["machines"][0]["lanes"][0].take();
+    assert_eq!(lane["review_rounds"], 1);
+    assert_eq!(lane["judged_by"][0]["from"], "2026-01-02T00:00:00.000Z");
+}
+
+#[test]
+fn a_revert_is_in_the_numbers_once_scanned_for_and_not_known_before() {
+    let s = Setup::new();
+    merged(&s, "laptop", "o/r", "ABC-1");
+    let here = |args: &[&str]| {
+        let args = [&["bots", "numbers"], args].concat();
+        s.ok(&args)["machines"][0].take()
+    };
+    let before = here(&[]);
+    assert_eq!(before["lanes"][0]["escapes"], json!([]));
+    assert!(before["reverts_unknown"].is_string());
+    let commit = json!(["b".repeat(40), "Revert \"t\"\n\nReverts o/r#1"]);
+    std::fs::write(s.path("commit"), commit.to_string()).unwrap();
+    s.script("bin/gh", &format!("cat '{}'", s.path("commit").display()));
+    let after = here(&["--scan-reverts"]);
+    assert_eq!(after["reverts_unknown"], Value::Null);
+    assert_eq!(after["lanes"][0]["escapes"][0]["revert"], true);
 }

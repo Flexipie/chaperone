@@ -12,7 +12,8 @@ use chaperone_core::ledger::{Ledger, LedgerError};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::checks::{harness_git, refuse};
+use crate::checks::{harness_git, refuse, scan_reverts};
+use crate::cli::ActorArgs;
 use crate::machines::{Machines, keep, make_dir, now};
 use crate::merge::{from_another, in_agent_session};
 use crate::output::{CliError, ErrorBody, Outcome};
@@ -31,7 +32,7 @@ struct Names {
     /// What its issue keys start with, `ABC` of `ABC-12`.
     keys: BTreeSet<String>,
     /// Its issues' authors, and the names, emails and logins of who committed in the last year. None:
-    /// they could not be read.
+    /// they could not be read, or no checkout of it is known.
     people: Option<BTreeSet<String>>,
 }
 
@@ -46,9 +47,9 @@ fn names(ledger: &Ledger) -> Result<BTreeMap<String, Names>, CliError> {
     let of = |(repo, [keys, mut people]): (String, [BTreeSet<String>; 2])| {
         let read = paths.get(&repo).map(|path| committers(Path::new(path)));
         let people = match read {
-            Some(None) => None,
-            read => {
-                people.extend(read.flatten().unwrap_or_default());
+            None | Some(None) => None,
+            Some(Some(read)) => {
+                people.extend(read);
                 Some(people)
             }
         };
@@ -89,8 +90,20 @@ fn store(machines: &Machines, machine: &str, numbers: &Value) -> Result<(), CliE
     Ok(keep(&path, &kept).map_err(LedgerError::from)?)
 }
 
-fn own(ledger: &Ledger, machines: &Machines, days: u16) -> Result<Value, CliError> {
+/// With `scan`, first records the reverts of the lanes, as `stats --scan-reverts` does; `reverts_unknown`
+/// says why a lane with none may have one.
+fn own(ledger: &Ledger, machines: &Machines, days: u16, scan: bool) -> Result<Value, CliError> {
     let mut own = ledger.numbers(days)??;
+    let mut unknown = Some("not scanned for: --scan-reverts".to_string());
+    if scan {
+        let lanes = own["lanes"].as_array().into_iter().flatten();
+        let lanes: Vec<i64> = lanes.filter_map(|l| l["work_id"].as_i64()).collect();
+        let actor = ActorArgs::default().or_owner()?;
+        let scanned = scan_reverts(ledger, &actor, ledger.merges(&lanes)?);
+        unknown = scanned.err().map(|e| ErrorBody::from_cli(&e).message);
+        own = ledger.numbers(days)??;
+    }
+    own["reverts_unknown"] = json!(unknown);
     let every = |key: &str| {
         let id = bots::of_key(key);
         BOTS.iter().any(|b| b.reads_every_repo && id == Some(b.id))
@@ -106,8 +119,13 @@ fn own(ledger: &Ledger, machines: &Machines, days: u16) -> Result<Value, CliErro
 }
 
 /// Every machine's; to another machine only this one's, with the names of its repos.
-pub fn run(ledger: &Ledger, machines: &Machines, days: u16) -> Result<Outcome, CliError> {
-    let mut here = own(ledger, machines, days)?;
+pub fn run(
+    ledger: &Ledger,
+    machines: &Machines,
+    days: u16,
+    scan: bool,
+) -> Result<Outcome, CliError> {
+    let mut here = own(ledger, machines, days, scan)?;
     if from_another() {
         here["names"] = json!(names(ledger)?);
         return Ok(Outcome::One(here));
@@ -116,7 +134,8 @@ pub fn run(ledger: &Ledger, machines: &Machines, days: u16) -> Result<Outcome, C
     let mut missed = |machine: &str, why: String| {
         not_read.push(json!({ "machine": machine, "why": why }));
     };
-    let ask = ["bots".into(), "numbers".into(), format!("--days={days}")];
+    let mut ask = vec!["bots".into(), "numbers".into(), format!("--days={days}")];
+    ask.extend(scan.then(|| "--scan-reverts".into()));
     for (name, read) in machines.ask_unkept(&ask) {
         let stopped = |_| Err(CliError::Internal(format!("{name}: the read stopped")));
         match read.join().unwrap_or_else(stopped) {
@@ -205,8 +224,12 @@ fn send_to(ledger: &Ledger, machines: &Machines, name: &str) -> Result<bool, Cli
     if !remote.reads_every_repo()? {
         return Ok(false);
     }
-    let mut numbers = own(ledger, machines, SENT_DAYS)?;
+    let mut numbers = own(ledger, machines, SENT_DAYS, true)?;
     numbers["names"] = json!(names(ledger)?);
+    // An error of gh names the repo.
+    if !numbers["reverts_unknown"].is_null() {
+        numbers["reverts_unknown"] = json!("the scan failed there");
+    }
     without_text(&mut numbers, |repo| {
         machines.may_run(repo, Some(name)).is_ok()
     });

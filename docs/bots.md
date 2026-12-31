@@ -95,8 +95,10 @@ the questions with who asked them (`asked_by`, an orchestrator's own too), and t
 - **A machine that is connected to** can ask none. The timer of the one that connects out sends it the last 30 days, every 6 hours, while a bot that reads
   every repo is on there (`reads_every_repo` in `bots list`). Chaperone ships none yet, so nothing is sent.
 - **Of a repo `[repos]` does not let run there** only numbers and times are sent: no name, key, title or question.
+- **Reverts** are in a lane's `escapes` once scanned for: the timer does before it sends, `bots numbers` with `--scan-reverts`. `reverts_unknown` says why a
+  lane with none may have one.
 - **They are kept** in `machines-last/`, beside the ledger, with `names`: per repo its issue keys' starts and its people, which `bots numbers`
-  leaves out and a check on what such a bot posts needs (#901). `people` null: they could not be read.
+  leaves out and a check on what such a bot posts needs (#901). `people` null: they could not be read, or no checkout is known (a repo not at `auto`).
 - **`note`** says when no other machine is known.
 
 ## What `bots list` shows
