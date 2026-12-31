@@ -304,15 +304,15 @@ fields but `round`, `patch_id`, `extra` and the carries, and its findings settle
 | `text`, `error` | `explain` | `{changes, risks, look_at, merge, why}`, no gate reads it; or why there is none |
 | `lenses` | `review` | A session row per lens: `lean`, the required ones, `convex`; `[]` on a recheck with no late lens |
 | `verifier` | `review` | The recheck's session row with `rulings` `{key, verdict, why}` (`fixed`, `disproved` or `open`; left out when carried); null without one |
-| `complete` | `review` | Every session it needed answered (extra reviewers aside) |
+| `complete` | `review` | Every needed session answered (extra reviewers aside) |
 | `stack` | `review` | The layer below it read against, or null |
 | `verdict` | `review` | `decision` to `would_meet`, as on `merge_verdict` |
 | `findings` | `review`, daisy | `finding_key`, `severity`, `title`, `body` (4,000 characters; daisy's 600), `body_truncated`, `path`, `line`; below. A count on a session's `plan_check` |
 | `findings[]`: `lens`, `kind` | `review` | Who raised it; what a `lean` one is about: `behaviour`, `proof`, `rule`, `test`, `comment` |
-| `findings[]`: `raised_as`, `outside_fix`, `found_by`, `out_of_date` | `review` | The severity the harness changed (`question`: its yes is a bug, so now a `risk`); true on a recheck's outside the fix (from lean7 on: the change); all who found it, when an extra reviewer did; what the code does now, for a line in a `no_edit` file |
+| `findings[]`: `raised_as`, `outside_fix`, `found_by`, `out_of_date` | `review` | The severity the harness changed (`question`: its yes is a bug, so now a `risk`); true on a recheck's outside the fix (from lean7 on: the change); all who found it, when an extra reviewer did; the code now, for a line in a `no_edit` file |
 | `findings[]`: `lenses`, `verified` | daisy | As daisy gives them |
 | `round` | `review`, `local_review` | The lane's number for it; on a `review`, only a fresh one |
-| `reviewed_since`, `base_merge` | `review` | The commit whose diff to this one was shown; true when only a base merge came since |
+| `reviewed_since`, `base_merge` | `review` | The commit the shown diff starts at; true when only a base merge came since |
 | `diff_bytes`, `over_cap` | `review` | Size of the diff shown; `{code_lines, cap}` when past the cap |
 | `patch_id` | `review` | Id of the lane's own diff; the same carries the review. A base merge, clean or in conflict only in the base profile's `[generated]`, keeps it |
 | `rechecked_from`, `no_stands` | `review` | The fresh review whose findings it rules on; true when its no outlives settling them |
