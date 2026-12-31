@@ -13,7 +13,7 @@ use chaperone_core::standing::Standing;
 use chaperone_core::work::{DEPLOY, Mark, OVERLAP, deploy_order};
 use serde_json::{Value, json};
 
-use crate::checks::{lane_pipeline, refuse, run_diff};
+use crate::checks::{lane_pipeline, name_stale, refuse, run_diff};
 use crate::cli::ActorArgs;
 use crate::fits::{Fits, Pair, Pr, default_base, message};
 use crate::high_risk;
@@ -263,6 +263,17 @@ pub fn merge(
         if let Some(why) = despite.filter(|_| !people.is_empty()) {
             let n = Some(people.len() as i64);
             merge::done(ledger.limit_waive(actor, work, head, THREADS_WAIVER, n, why))?;
+        }
+        // After the merge nothing writes the PR text, and an orchestrator may merge past such a line.
+        if let Err(e) = name_stale(ledger, db, &item, &pr, head) {
+            let why = format!(
+                "a line out of date in a file agents may not edit is not in the PR text: {}",
+                message(e)
+            );
+            if orchestrates(actor, by) {
+                return Err(why);
+            }
+            warnings.borrow_mut().push(why);
         }
         Ok(())
     };

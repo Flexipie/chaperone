@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::checks::{
     CHECKOUT_TIMEOUT, Run, change, changed, claude, diff, harness_git, lane_pipeline, merge_base,
-    refuse, same_steps, since, start_run,
+    name_stale, refuse, since, start_run,
 };
 use crate::lanes::overlap;
 use crate::orchestrate::detached;
@@ -54,7 +54,7 @@ pub fn start(ledger: &Ledger, db: &Path) -> Value {
         for lane in ledger.lanes(&ledger.now()?, false, None)? {
             let free = lane.progress.running_check.is_none();
             let Some(head) = due(ledger, &lane)?.filter(|_| free) else {
-                if let Err(e) = name_stale(ledger, db, &lane) {
+                if let Err(e) = write_stale(ledger, db, &lane) {
                     let why = ErrorBody::from_cli(&e).message;
                     started.push(json!({"work_id": lane.item.id, "pr_body_error": why}));
                 }
@@ -77,19 +77,15 @@ pub fn start(ledger: &Ledger, db: &Path) -> Value {
     )
 }
 
-/// Writes the PR text of a ready lane again while it lacks a line this review found out of date:
-/// the review's own write comes once, and may have failed.
-fn name_stale(ledger: &Ledger, db: &Path, lane: &LaneRow) -> Result<(), CliError> {
+/// Writes the PR text of a ready lane again while it lacks a line a review found out of date: the
+/// high-risk review's own write comes once, and may have failed.
+fn write_stale(ledger: &Ledger, db: &Path, lane: &LaneRow) -> Result<(), CliError> {
     let item = &lane.item;
     let (Some(handed), Some(pr)) = (handed(lane), item.pr_ref.as_deref()) else {
         return Ok(());
     };
-    let mut found = ledger.lane_findings(item.id)?.into_iter();
-    if !found.any(|f| f.check == HIGH_RISK && f.out_of_date.is_some()) {
-        return Ok(());
-    }
     match on_head(item, handed) {
-        Some(head) => same_steps(ledger, db, item, pr, &head),
+        Some(head) => name_stale(ledger, db, item, pr, &head),
         None => Ok(()),
     }
 }
@@ -220,9 +216,8 @@ pub fn run(
     }
     let mut out = json!(recorded);
     // The PR was opened before this review.
-    if found.iter().any(|f| f.out_of_date.is_some())
-        && let Some(pr) = item.pr_ref.as_deref()
-        && let Err(e) = same_steps(ledger, db, &item, pr, &head)
+    if let Some(pr) = item.pr_ref.as_deref()
+        && let Err(e) = name_stale(ledger, db, &item, pr, &head)
     {
         out["pr_body_error"] = json!(ErrorBody::from_cli(&e).message);
     }

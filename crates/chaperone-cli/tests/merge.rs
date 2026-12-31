@@ -3255,7 +3255,23 @@ fn a_line_out_of_date_in_a_file_agents_may_not_edit_leaves_the_standing_approval
         lane.high_risk(doors(&[]), found);
         let by = lane.merge_page()["merges"]["by"].clone();
         assert_eq!(by == "orchestrator", covered, "{by}");
-        assert_eq!(lane.shell(false, &ORCHESTRATOR, &MERGE).0, covered);
+        if !covered {
+            lane.the_owners("a review's finding is open: old");
+            continue;
+        }
+        let gh = lane.dir.path().join("bin/gh");
+        let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+        let down = format!("case \"$*\" in *PATCH*) exit 1;; esac\n{was}");
+        common::program(&gh, down);
+        lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "is not in the PR text");
+        let log = lane.dir.path().join("gh.log");
+        let up = format!("case \"$*\" in *PATCH*) echo \"$*\" >> {log:?}; exit;; esac\n{was}");
+        common::program(&gh, up);
+        let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+        assert!(ok, "{out}");
+        let log = std::fs::read_to_string(log).unwrap();
+        let named = log.find("- `docs/spec.md:1`: old. Now: it adds");
+        assert!(named.is_some() && named < log.find("pr merge"), "{log}");
     }
 }
 

@@ -1615,6 +1615,10 @@ pub(crate) fn rewrite_body(
     let diff = json!(diff);
     let body = rules.head(item.source_key.as_deref().unwrap_or_default())
         + &pr_body(ledger, db, item, Some(pr), head, &diff)?;
+    write_body(pr, &body)
+}
+
+fn write_body(pr: &str, body: &str) -> Result<(), CliError> {
     let (repo, n) = pr.rsplit_once('#').unwrap_or_default();
     let (path, body) = (format!("repos/{repo}/pulls/{n}"), format!("body={body}"));
     let args = [
@@ -1744,8 +1748,23 @@ fn out_of_date(ledger: &Ledger, work: i64) -> Result<String, CliError> {
     })
 }
 
+/// [`same_steps`] for a lane a review found such a line on: once it returns, the PR text has it.
+pub(crate) fn name_stale(
+    ledger: &Ledger,
+    db: &Path,
+    item: &WorkItem,
+    pr: &str,
+    head: &str,
+) -> Result<(), CliError> {
+    let mut found = ledger.lane_findings(item.id)?.into_iter();
+    match found.any(|f| f.out_of_date.is_some()) {
+        true => same_steps(ledger, db, item, pr, head),
+        false => Ok(()),
+    }
+}
+
 /// Writes the body `pr open` gave `pr` again when its steps by hand are not the card's, or its
-/// lines out of date not those of [`out_of_date`].
+/// lines out of date not those of [`out_of_date`]; to a text of someone else's it adds those.
 pub(crate) fn same_steps(
     ledger: &Ledger,
     db: &Path,
@@ -1753,26 +1772,33 @@ pub(crate) fn same_steps(
     pr: &str,
     head: &str,
 ) -> Result<(), CliError> {
-    if review::pr_rounds(ledger, item.id)?.is_none() {
+    let stale = out_of_date(ledger, item.id)?;
+    let opened = review::pr_rounds(ledger, item.id)?.is_some();
+    if !opened && stale.is_empty() {
         return Ok(());
     }
     let (repo, n) = pr.rsplit_once('#').unwrap_or_default();
     let path = format!("repos/{repo}/pulls/{n}");
-    let args = ["api", &path, "--jq", ".body"];
+    let args = ["api", &path, "--jq", ".body // \"\""];
     let body = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "");
     let body = body.map_err(CliError::Internal)?.replace("\r\n", "\n");
+    if !opened || !body.contains(MADE_BY) {
+        return match body.contains(stale.trim_end()) {
+            true => Ok(()),
+            false => write_body(pr, &format!("{}\n{stale}", body.trim_end())),
+        };
+    }
     let hand = by_hand(ledger, item, head)?;
-    let stale = out_of_date(ledger, item.id)?;
     let same = [(hand, BY_HAND_HEAD), (stale, STALE_HEAD)]
         .into_iter()
         .all(|(section, title)| match section.is_empty() {
             true => !body.contains(title),
             false => body.contains(&(section + "\n")),
         });
-    if same || !body.contains(MADE_BY) {
-        return Ok(());
+    match same {
+        true => Ok(()),
+        false => rewrite_body(ledger, db, item, pr, head),
     }
-    rewrite_body(ledger, db, item, pr, head)
 }
 
 /// A GitHub lane's issue is closed as `#N` only when `pr` (the PR, once it
