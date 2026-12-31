@@ -2734,9 +2734,8 @@ fn checked(
 /// session id, first, as they cost whether or not the review is recorded;
 /// then the review's one `check.finished` under `input`'s key. It is
 /// `complete` when every lens ran, and the `recheck` when it is one; a [`LEAN`] session's decision is its `verdict`, cut
-/// as a `merge_verdict`'s. A finding's body and a ruling's why are cut to daisy's 600
-/// characters, a title and an error to a note's 500; the whole answer is
-/// evidence.
+/// as a `merge_verdict`'s. A finding's body is cut to 4,000 characters, a ruling's why to 600,
+/// a title and an error to a note's 500; the whole answer is evidence.
 pub fn finish(
     ledger: &Ledger,
     actor: &Actor,
@@ -2872,16 +2871,20 @@ pub(crate) fn cuts(text: &str, chars: usize) -> bool {
     text.chars().nth(chars).is_some()
 }
 
+/// A reviewer writes how it fails first and the fix last, and the lane and the recheck read what is
+/// kept of a body (#873).
+const FINDING_CHARS: usize = 4000;
+
 /// A finding as the ledger keeps it: title and body cut, `body_truncated`
 /// saying whether the body was.
 pub(crate) fn stored(f: &Finding) -> Finding {
     let mut rest = f.rest.clone();
     let was_cut = rest.get("body_truncated") == Some(&json!(true));
-    let cut_now = cuts(&f.body, BODY_CHARS);
+    let cut_now = cuts(&f.body, FINDING_CHARS);
     rest.insert("body_truncated".into(), json!(was_cut || cut_now));
     Finding {
         title: cut(&f.title, NOTE_CHARS),
-        body: cut(&f.body, BODY_CHARS),
+        body: cut(&f.body, FINDING_CHARS),
         rest,
         ..f.clone()
     }
@@ -3087,11 +3090,9 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
         assert!(text.ends_with("+é\n```\n") && text.len() < PROMPT_DIFF_BYTES + 700);
     }
 
-    /// A finding's body is kept to 600 characters, and `body_truncated`
-    /// says whether any was cut (a plan finding goes through the same).
     #[test]
     fn a_long_finding_body_is_flagged() {
-        for (n, cut) in [(600, false), (601, true)] {
+        for (n, cut) in [(4000, false), (4001, true)] {
             let f = Finding {
                 finding_key: "k".into(),
                 severity: "risk".into(),
@@ -3101,7 +3102,7 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
                 rest: Map::new(),
             };
             let kept = stored(&f);
-            assert_eq!(kept.body.chars().count(), 600, "{n}");
+            assert_eq!(kept.body.chars().count(), 4000, "{n}");
             assert_eq!(kept.rest["body_truncated"], json!(cut), "{n}");
         }
     }
