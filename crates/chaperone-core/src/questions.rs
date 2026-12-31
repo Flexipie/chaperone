@@ -329,19 +329,6 @@ impl Ledger {
                     Ok(true) if owners && by == "orchestrator" => {
                         return invalid(format!("question {id} is the owner's to answer"));
                     }
-                    Ok(_) if for_owner && by == "orchestrator" && why.is_none() => {
-                        return invalid(format!(
-                            "question {id} was asked of the owner: --why \"<reason>\" lists your \
-                             answer as a choice they can overrule"
-                        ));
-                    }
-                    Ok(_) if by == "orchestrator" && builds.is_none() => {
-                        return invalid(
-                            "--why \"<reason>\" shows your answer on the PR's card, where the owner \
-                             can overrule it; --changes-nothing when it changes nothing that is built"
-                                .into(),
-                        );
-                    }
                     Ok(_) => {}
                     Err(refused) => return Ok(Err(refused)),
                 }
@@ -349,6 +336,19 @@ impl Ledger {
                     && stored.as_ref() != Some(&key)
                 {
                     return Ok(Err(already(id, &first)));
+                }
+                if for_owner && by == "orchestrator" && why.is_none() {
+                    return invalid(format!(
+                        "question {id} was asked of the owner: --why \"<reason>\" lists your \
+                         answer as a choice they can overrule"
+                    ));
+                }
+                if by == "orchestrator" && builds.is_none() {
+                    return invalid(
+                        "--why \"<reason>\" shows your answer on the PR's card, where the owner can \
+                         overrule it; --changes-nothing when it changes nothing that is built"
+                            .into(),
+                    );
                 }
                 lane = Some(work);
                 let mut payload = Payload::default();
