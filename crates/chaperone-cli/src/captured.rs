@@ -75,9 +75,11 @@ pub fn store(
     };
     match screens {
         Err(why) => {
-            // The PR still has the UI that the earlier ones show, unless the lane dropped it.
+            // The PR still has the UI that those of an earlier commit show, unless the lane
+            // dropped it. Those of this one are withdrawn.
             let earlier = ledger.lane_captures(id)?;
-            let earlier = earlier.filter(|c| ancestor(wt, &c.shows, &captures.at));
+            let earlier =
+                earlier.filter(|c| c.shows != captures.at && ancestor(wt, &c.shows, &captures.at));
             if let Some(earlier) = earlier.filter(|c| !c.files.is_empty()) {
                 captures = Captures {
                     at: captures.at,

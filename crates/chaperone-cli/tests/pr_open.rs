@@ -1659,8 +1659,11 @@ fn captures_of_a_dropped_commit_do_not_stand_and_a_reason_keeps_the_others() {
     let png = lane.dir.path().join("a.png").display().to_string();
     let shot = json!([{"label": "Home", "before": png, "after": png}]);
     assert_eq!(capture(&lane, shot.clone()).0, 0);
-    let first = capture_tip(&lane);
     let none = ["work", "captures", "1", "--none", "only a comment changed"];
+    let (_, out) = lane.run("lane", &none);
+    assert_eq!(out["captures"]["files"], json!([]));
+    assert_eq!(capture(&lane, shot.clone()).0, 0);
+    let first = capture_tip(&lane);
     let ui = |text: &[u8]| {
         git(
             &lane.wt,
