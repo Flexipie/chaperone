@@ -214,9 +214,16 @@ pub enum Cmd {
     /// `[checks."owner/name"]` with `"<suite>" = "<machine>"`, in the machines.toml of the lane's
     /// machine, picks one yourself. Until it passed the lane `waits for a Mac` and `merge` refuses it
     ///
-    /// `card`, on a row of the group `ready` and in `merge_page` of `lane --format json`:
-    /// `{problem, solution, effects, steps}`, as `work words --help` has them, a part nobody wrote as
-    /// `not known: <why>`. A row of an older chaperone has `no_card` instead, which says so
+    /// `card`, on each row of a lane here and in `lanes`, and in `lane --format json`: `{problem, goal,
+    /// solution, effects, steps, from}`, as `work words --help` has them, a part nobody wrote as `not
+    /// known: <why>`. Until the lane says its problem and goal they are the words of its issue or
+    /// plan, cut, or why it was queued: `from` has who says each, `lane`, `issue`, `plan` or `queue`.
+    /// `now` is what the lane does, in one line. A row of an older chaperone has `older`, which says
+    /// so, and `no_card` where a PR to merge has none
+    ///
+    /// A question has `why_asked` and, for each of its `options`, `outcomes` `{option, leads_to,
+    /// advised}` (`advised` null: the asker marked none). A lane's open questions are its `asks` in
+    /// `lanes` and `lane`
     ///
     /// A step by hand after a merge (`steps` of the card the PR merged with) is a row of the group
     /// `step` until `chaperone step` says it is done or not needed: `pr`, `merged_at`, `step`,
@@ -976,6 +983,16 @@ pub struct AskArgs {
     /// are any to choose from
     #[arg(long)]
     pub option: Vec<String>,
+    /// Why the question comes up now, in plain words
+    #[arg(long)]
+    pub why: Option<String>,
+    /// What choosing an --option leads to, as `<n>: <text>`, `<n>` its number from 1 (repeat the
+    /// flag for each). `inbox` shows a part you leave out as not known
+    #[arg(long, value_name = "N: TEXT", value_parser = numbered)]
+    pub leads_to: Vec<(usize, String)>,
+    /// The number of the --option you advise
+    #[arg(long, value_name = "N")]
+    pub advise: Option<usize>,
     /// The part of the done-when that waits on the answer
     #[arg(long)]
     pub blocks: String,
@@ -988,6 +1005,12 @@ pub struct AskArgs {
     pub command: Vec<String>,
     #[command(flatten)]
     pub actor: ActorArgs,
+}
+
+fn numbered(given: &str) -> Result<(usize, String), String> {
+    let (n, text) = given.split_once(':').ok_or("it is `<n>: <text>`")?;
+    let n = n.trim().parse().map_err(|_| "it is `<n>: <text>`")?;
+    Ok((n, text.trim().into()))
 }
 
 #[cfg(test)]

@@ -2184,12 +2184,24 @@ pub fn owner_fixed(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerErro
     );
     let mut stmt = ledger.conn().prepare(&sql)?;
     let rows = stmt.query_map([work], |r| r.get::<_, Option<String>>(0))?;
-    let earlier = earlier(ledger, work)?;
-    let mut items = Vec::new();
+    // `earlier` reads every finding there is, so not for a lane with none of these.
+    let sql = "SELECT 1 FROM findings WHERE check_event_id || '/' || finding_key = ?2
+                 AND check_event_id = CAST(?2 AS INTEGER) AND lane_id = ?1 AND title GLOB 'owner:*'";
+    let mut owners = ledger.conn().prepare(sql)?;
+    let mut fixed = Vec::new();
     for rulings in rows {
         let rulings: Vec<Ruling> =
             serde_json::from_str(&rulings?.unwrap_or("[]".into())).map_err(io::Error::other)?;
         for r in rulings.into_iter().filter(|r| r.verdict == "fixed") {
+            if owners.exists(params![work, r.key])? {
+                fixed.push(r);
+            }
+        }
+    }
+    let mut items = Vec::new();
+    if !fixed.is_empty() {
+        let earlier = earlier(ledger, work)?;
+        for r in fixed {
             let found = earlier.iter().find(|f| f.finding_key == r.key);
             if let Some(f) = found.filter(|f| f.title.starts_with("owner:") && status(f) == "fixed")
             {

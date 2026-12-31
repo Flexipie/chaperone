@@ -193,14 +193,17 @@ pub enum WorkCmd {
     /// Store the lane's own summary and brief before `verify` (JSON, as a
     /// ready handoff has them); the newest stand
     ///
+    /// Store the parts you know once the plan is checked, and all of them again when one changes:
+    /// the owner reads them while the lane runs. `verify --hand-off` needs `summary`, `goal`,
+    /// `merge_case`, `problem` and `solution`
+    ///
     /// `summary`: what changed and what proves it. `brief`: `goal`, `merge_case` (why it is safe),
     /// `decisions`, `look_at` [{`path`, `line`, `why`}], and the card the owner decides from, in
     /// plain words, each part at most 500 characters: `problem` (what was wrong and for whom, from
     /// the issue), `solution` (two or three sentences), `effects` {`users`, `data`, `money`,
     /// `backend_cost`, `could_go_wrong`} (`none` where there is none) and `steps` by hand
     /// [{`what`, `when`: `before` or `after` the merge, `deadline`: `YYYY-MM-DD` or null}].
-    /// A `check_by_hand` string is a step before the merge with no deadline. No lane is ready
-    /// without a problem and a solution
+    /// A `check_by_hand` string is a step before the merge with no deadline
     Words {
         id: i64,
         /// Path to the JSON, or - for stdin; omit to read stdin

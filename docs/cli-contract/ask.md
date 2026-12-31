@@ -10,9 +10,9 @@ the repo as `key`, until that ran or `decide answered:<id>`.
 A question's row has `cause`, why the work exists: `stored: "..."`, `from the issue: "..."` or `not known: ...`, cut to one line.
 A question's row and the row of a PR ready to merge have `decide`: `asks`, `where`, `why`, `checked`, `yes` (what a yes does),
 `advice` and `by_hand`, each text to read, and `plan`, true when the answer approves or holds a plan. A part
-nobody knows starts `not known: `. A row of an older chaperone has no `decide`.
-A question of the orchestrator's while none is on, or it is paused, has `to` `owner`, and `nobody`, which says so. The `card` of a ready PR has `choices`: what the
-orchestrator chose on the lane, each with its `id` for `overrule` and its `why`.
+nobody knows starts `not known: `. `card`, `now`, `why_asked`, `outcomes`, `older`: `inbox --help`.
+The orchestrator's question while none is on, or it is paused, has `to` `owner`, and `nobody` says so. A `card` has `choices`: what the
+orchestrator chose on the lane, each with its `id` for `overrule` and `why`.
 
 `answer`: write, calls herdr. The owner by default. Without the owner's yes: never a session that has held the lane; an
 orchestrator, but not on a `question.one_way` or one that asks for a yes to a command. It says `--why`, which shows the answer to the

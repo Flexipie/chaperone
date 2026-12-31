@@ -49,6 +49,15 @@ Options:
       --option <OPTION>
           One possible answer (repeat the flag for more): give them where there are any to choose from
 
+      --why <WHY>
+          Why the question comes up now, in plain words
+
+      --leads-to <N: TEXT>
+          What choosing an --option leads to, as `<n>: <text>`, `<n>` its number from 1 (repeat the flag for each). `inbox` shows a part you leave out as not known
+
+      --advise <N>
+          The number of the --option you advise
+
       --blocks <BLOCKS>
           The part of the done-when that waits on the answer
 

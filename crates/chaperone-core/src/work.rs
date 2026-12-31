@@ -30,7 +30,7 @@ pub use self::merge_page::{
 pub(crate) use self::merge_page::{judged, unread_reviews};
 pub use self::step::{
     CI_MINS, CONFLICTS, CiWait, EMPTY_MINS, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAIT_MINS,
-    WAITS_FOR_CI, may_wait_for_ci, step_name, waits_for,
+    WAITS_FOR_CI, may_wait_for_ci, now_line, step_name, waits_for,
 };
 use crate::bots;
 use crate::cursor::{self, Cursor, Page};
