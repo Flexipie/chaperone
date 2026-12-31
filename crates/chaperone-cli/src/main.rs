@@ -327,12 +327,13 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             text,
             by,
             why,
+            changes_nothing,
             said_stdin: _,
             actor,
         } => {
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
-            let (by, why) = (said::by(by.as_deref()), why.as_deref());
+            let (by, why) = (said::by(by.as_deref()), (why.as_deref(), changes_nothing));
             let from = merge::typed_from("terminal");
             let from = from.as_deref();
             inbox::answer(&ledger, &machines, id, &text, by, why, from, &actor)
@@ -377,6 +378,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             about,
             why,
             tell,
+            changes_nothing,
             order,
             after,
             before,
@@ -384,7 +386,15 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         } => {
             let ledger = open(&path)?;
             let sides = (&after[..], &before[..]);
-            orchestrate::decide(&ledger, &about, &why, tell, order, sides, &actor)
+            orchestrate::decide(
+                &ledger,
+                &about,
+                &why,
+                (tell, changes_nothing),
+                order,
+                sides,
+                &actor,
+            )
         }
         Cmd::Overrule { id, instead, actor } => {
             let machines = Machines::load(&path)?;

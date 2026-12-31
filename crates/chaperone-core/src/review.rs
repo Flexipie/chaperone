@@ -2096,7 +2096,6 @@ impl Ledger {
         &self,
         work: i64,
         plan: &Plan<'_>,
-        orchestrator: bool,
     ) -> Result<Option<String>, LedgerError> {
         let (_, limit) = &plan.recheck;
         let granted = granted_rechecks(self.conn(), work)?;
@@ -2115,10 +2114,6 @@ impl Ledger {
         } else if self.blocking_findings(work)?.is_empty() {
             Some(format!(
                 "no finding blocks lane {work}: there is nothing to recheck"
-            ))
-        } else if orchestrator && granted > 0 {
-            Some(format!(
-                "lane {work} was granted a recheck already: another is the owner's"
             ))
         } else {
             None
@@ -2579,11 +2574,6 @@ impl HighRisk {
         let limit = plan.recheck.1 + plan.extra_rechecks + self.granted;
         let given_up = !self.settled() && self.failed >= plan.attempts;
         !self.open.is_empty() && self.rechecks < limit && !given_up
-    }
-
-    /// Whether every recheck ran, the granted ones too: not so when sessions gave no answer.
-    pub fn used_up(&self, plan: &Plan<'_>) -> bool {
-        self.rechecks >= plan.recheck.1 + plan.extra_rechecks + self.granted
     }
 
     /// Whether the reviewer has something of its own to rule on now: a fix or a proof.

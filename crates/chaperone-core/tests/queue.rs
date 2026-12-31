@@ -1083,6 +1083,15 @@ fn a_lane_that_waits_for_its_merge_takes_no_place_until_it_works_again() {
             counts("", 1);
         }
 
+        let told = "INSERT INTO events (lane_id, kind, payload_json, at) VALUES (?1,
+             'attention.recorded', '{\"type\": \"told\", \"by\": \"orchestrator\"}', ?2)";
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute(told, rusqlite::params![id, ledger.now().unwrap()])
+            .unwrap();
+        counts(full, 0);
+        say_ready(&ledger, id);
+        counts("", 1);
+
         let question = attention(&ledger, id, "asked");
         say_ready(&ledger, id);
         counts(full, 0);

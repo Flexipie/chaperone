@@ -13,7 +13,7 @@ use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::Choice;
 use chaperone_core::overlap;
-use chaperone_core::questions::Question;
+use chaperone_core::questions::{Builds, Question};
 use chaperone_core::review::{self, HighRisk};
 use chaperone_core::room;
 use chaperone_core::standing::StandingMerge;
@@ -87,22 +87,30 @@ pub fn answer(
     (machine, id): (Option<String>, i64),
     text: &str,
     by: Option<&str>,
-    why: Option<&str>,
+    (why, changes_nothing): (Option<&str>, bool),
     from: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
     let flags = [("--by", by), ("--why", why)];
     let given = [&id.to_string(), text];
-    match there(machines, machine, "answer", &given, &flags, from, actor)? {
+    let command = match changes_nothing {
+        true => &["answer", "--changes-nothing"][..],
+        false => &["answer"],
+    };
+    match there(machines, machine, command, &given, &flags, from, actor)? {
         Some(answered) => Ok(answered),
-        None => answer_as(ledger, id, text, by, why, from, &actor.or_owner()?),
+        None => {
+            let nothing = changes_nothing.then_some(Builds::Nothing);
+            let builds = why.map(Builds::Other).or(nothing);
+            answer_as(ledger, id, text, by, builds, from, &actor.or_owner()?)
+        }
     }
 }
 
 pub fn there(
     machines: &Machines,
     machine: Option<String>,
-    command: &str,
+    command: &[&str],
     given: &[&str],
     flags: &[(&str, Option<&str>)],
     from: Option<&str>,
@@ -116,7 +124,7 @@ pub fn there(
         ("--agent", actor.agent.as_deref()),
         ("--session", actor.session.as_deref()),
     ];
-    let mut args = vec![command.to_string()];
+    let mut args: Vec<String> = command.iter().map(|c| c.to_string()).collect();
     for (flag, value) in who.iter().chain(flags) {
         args.extend(value.map(|v| format!("{flag}={v}")));
     }
@@ -136,7 +144,7 @@ pub fn step(
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
     let given = [outcome, &pr, step];
-    match there(machines, machine, "step", &given, &[], None, actor)? {
+    match there(machines, machine, &["step"], &given, &[], None, actor)? {
         Some(answered) => Ok(answered),
         None => one(ledger.step_answer(&actor.or_owner()?, &pr, step, outcome)??),
     }
@@ -147,11 +155,11 @@ pub fn answer_as(
     id: i64,
     text: &str,
     by: Option<&str>,
-    why: Option<&str>,
+    builds: Option<Builds<'_>>,
     from: Option<&str>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let answered = ledger.question_answer(actor, by, id, text, why, from)??;
+    let answered = ledger.question_answer(actor, by, id, text, builds, from)??;
     let told = tell(ledger, id, answered.work_id.unwrap_or_default());
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());
@@ -162,7 +170,7 @@ pub fn answer_as(
 /// Prompts the lane with the answer now on question `id`, when its agent
 /// waits for a prompt. A working one gets it from its stop hook; text typed
 /// into a blocked one would answer its dialog.
-fn tell(ledger: &Ledger, id: i64, work: i64) -> Result<(), String> {
+pub(crate) fn tell(ledger: &Ledger, id: i64, work: i64) -> Result<(), String> {
     let read = |e: chaperone_core::ledger::LedgerError| e.to_string();
     let questions = ledger
         .questions(Some((work, &Actor::default())))
@@ -254,7 +262,7 @@ pub fn rows(
     agents: Option<&[Value]>,
 ) -> Result<Vec<Value>, CliError> {
     let mut questions = ledger.questions(None)?;
-    questions.retain(|q| q.answer.as_ref().is_none_or(|a| a.unread));
+    questions.retain(|q| !q.told && q.answer.as_ref().is_none_or(|a| a.unread));
     let orders = ledger.merge_orders()?;
     let full = room::full(
         db.parent().unwrap_or(Path::new("")),
@@ -324,7 +332,15 @@ pub fn rows(
         let item = ledger.work_get(q.work_id, &now)?;
         let queued = item.is_ok_and(|w| w.status == "queued");
         if q.answer.is_none() || !queued {
-            rows.push(question_row(ledger, &q)?);
+            let mut row = question_row(ledger, &q)?;
+            if q.to == "orchestrator" && q.answer.is_none() && !ledger.orchestrator_on(q.work_id)? {
+                let nobody =
+                    "no orchestrator runs for its repo: the lane waits for one, or for you";
+                row["nobody"] = json!(nobody);
+                // Every reader lists by `to` what needs the owner. Who may answer stays as it is.
+                row["to"] = json!("owner");
+            }
+            rows.push(row);
         }
     }
     let queued = queue
@@ -735,6 +751,7 @@ fn lines_of(row: &Value, here: &str) -> Vec<String> {
         ("options", options.join(" | ")),
         ("by hand", d.by_hand.join(" | ")),
         ("note", show("no_card").unwrap_or_default().into()),
+        ("waits", show("nobody").unwrap_or_default().into()),
     ];
     let parts = parts.iter().filter(|(_, text)| !text.is_empty());
     let mut lines = vec![first + &aged(row)];

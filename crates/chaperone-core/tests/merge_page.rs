@@ -889,7 +889,7 @@ fn the_card_is_the_same_everywhere_and_an_empty_part_says_so() {
     let card = lane.card(&head);
     assert_eq!(
         json!(card),
-        json!({"problem": "Ann waits", "solution": "she does not",
+        json!({"problem": "Ann waits", "solution": "she does not", "choices": [],
             "effects": {"users": NOT_SAID, "data": NOT_SAID, "money": "none",
                 "backend_cost": NOT_SAID, "could_go_wrong": NOT_SAID},
             "steps": [{"what": "back it up", "when": "before", "deadline": null},
@@ -902,6 +902,10 @@ fn the_card_is_the_same_everywhere_and_an_empty_part_says_so() {
         "after the merge, by 2028-02-29: tell ann",
     ];
     assert_eq!(decide(&lane).by_hand, steps);
+    // (case old-card)
+    let mut older = json!(card);
+    older.as_object_mut().unwrap().remove("choices");
+    assert_eq!(serde_json::from_value::<Card>(older).unwrap(), card);
     let page = lane.page();
     for step in steps {
         says(&page, "Check by hand", Mark::Unchecked, step);

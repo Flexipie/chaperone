@@ -508,8 +508,7 @@ pub fn switch(
             match limit {
                 Ok(limit) if limit.as_deref() == Some("none") => Some(format!(
                     "{repo} leaves every merge to the owner ([risk] orchestrator = \"none\"), so \
-                     its orchestrator still merges nothing, and a finding on a high-risk lane stays \
-                     theirs to waive; it settles questions, size and rechecks"
+                     its orchestrator still merges nothing; it answers the lane's questions"
                 )),
                 Ok(_) => None,
                 Err(why) => Some(format!(

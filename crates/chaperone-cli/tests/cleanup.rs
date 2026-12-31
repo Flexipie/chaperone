@@ -551,7 +551,7 @@ fn a_lane_waits_for_an_answer_only_until_it_has_one() {
         m.ok("x", &[&ask[..], &why, &["--blocks", "all"]].concat())
     };
     let id = ask("a or b?")["event_id"].to_string();
-    m.ok("orchestrator", &["answer", &id, "a"]);
+    m.ok("orchestrator", &["answer", &id, "a", "--changes-nothing"]);
     m.idle(60 * 60);
     m.builds();
     assert_eq!(m.has_builds(), [true; 2]);

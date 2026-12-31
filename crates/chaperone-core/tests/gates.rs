@@ -33,7 +33,7 @@ fn ready_climbs_lean6_s_row() {
     let disputed = lane.ledger.finding_update(&lane.lane, &dispute, false);
     refused(
         disputed.unwrap(),
-        "fixes a review finding or leaves it open",
+        "fixes a review finding or asks the repo's orchestrator",
     );
     // A PR reviewer's finding spends no recheck: the lane still disputes it.
     let pr_review = json!({"check": "local_review", "outcome": "ran", "head_sha": HEAD,

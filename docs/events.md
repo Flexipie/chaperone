@@ -135,7 +135,8 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | --- | --- | --- |
 | `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets the lane run) |
 | `answered` | Its answer; the first stands | `answers` (the `asked` event), and from `answer` `to_lane` (true), optional `why` (a choice made for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` event with the words) |
-| `read` | The answer reached the lane | `answers` |
+| `told` | `decide --tell` told a lane | `about` (the wake line), `to_lane` (true), `why`, or `changes_nothing` |
+| `read` | The answer reached the lane | `answers` (or the `told`) |
 | `prompted` | A prompt reached the lane | `body` (from `hook prompt` only: the prompt on one line, at most 4000 characters) |
 | `nudged`, `revived` | The lane was told to go on, or started again | on the nudge of a quiet lane whose command runs, `pid` (that command's) |
 | `sent_back` | The lane was sent back | `round` |
@@ -181,7 +182,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `orchestrator.summarized` | `summarize` | `repo`, `session`, `summary` |
 | `orchestrator.paused` | `queue pause --orchestrator`, `queue resume --orchestrator` | `repo`, `on` (false is a resume); the newest stands |
 | `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (queued keys put first), `start_after` (keys), `merge_before` and `merge_after` (work ids whose PRs merge after and before the ready lane's) |
-| `orchestrator.overruled` | `overrule` | `repo`, `choice` (the event id of the answer or the waiver), `what` (the choice), `note` (what to do instead), `question` (the `asked` that tells the lane, or null) |
+| `orchestrator.overruled` | `overrule` | `repo`, `choice` (the event id of the answer or the waiver), `what` (the choice), `note` (what to do instead), `question` (the `asked` that tells the lane, or null). A choice's `idempotency_key` starts `full_send:waived:` or `attention:choice:` |
 
 A repo's level is `auto` when its `queue.switched` is on, else `watch` when its
 `orchestrator.switched` is, else `off`.
@@ -279,8 +280,6 @@ fields but `round`, `patch_id`, `extra` and the carries, and its findings settle
 | `evidence_files` | claim | `{path, sha256, bytes, truncated, redactions}` each |
 | `small_change` | claim | `{from, code_lines, note}`: the last commit whose smoke passed, the code lines since, why it still holds |
 | `note` | waivers | The reason, one line |
-| `unread_fix` | `recheck_waiver` | Of a fix no review was left to read: `{check, head, read}`, `read` the last commit read |
-| `full_send` | waivers | Only an orchestrator's while it was on: `{event, by, at}`, as on `pr.merged`. The `idempotency_key` starts `full_send:waived:`; that of an answer the owner can overrule starts `attention:choice:` |
 | `one_way` | `high_risk_review` | Per step no revert undoes, `no`, `yes` or `not_sure`; `unchanged`: nothing new |
 | `lines` | `size_waiver` | The raised `code_lines` limit; none on the lane's own reason, which lifts no gate |
 | `rounds` | `rounds_waiver` | The raised `review_rounds` limit |
@@ -336,7 +335,7 @@ fields but `round`, `patch_id`, `extra` and the carries, and its findings settle
 | `used_up` | `{account, error, answer_ref}` of each full account tried before |
 | `cost` | `convex` only: `{documents, compared}` |
 
-Old events only: `quality_gate`, `kept_tests` and `review_round` (sessions, #635), `dispute_ruling`, a harness `plan_check` (since #650 `plan`, with its fields; it was `skipped` for `no_session`), a waived or overturned one, and the fields of the pipelines gone with #647 and #648.
+Old events only: `unread_fix` and `full_send` on waivers (before #882), `quality_gate`, `kept_tests` and `review_round` (sessions, #635), `dispute_ruling`, a harness `plan_check` (since #650 `plan`, with its fields; it was `skipped` for `no_session`), a waived or overturned one, and the fields of the pipelines gone with #647 and #648.
 
 ## Folded rows
 

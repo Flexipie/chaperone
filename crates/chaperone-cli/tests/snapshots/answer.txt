@@ -27,7 +27,10 @@ Options:
           [possible values: json, jsonl]
 
       --why <REASON>
-          An orchestrator's: this is a choice made for the owner, for this reason. `brief` and `inbox` list it, and `overrule` changes it
+          An orchestrator's own answer needs this or --changes-nothing: the reason for a choice that changes what gets built. The PR's card, `brief` and `inbox` show it, and `overrule` changes it
+
+      --changes-nothing
+          The answer changes nothing that gets built, so it is on no card. Not sure: --why
 
       --said <WORDS>
           The owner's words, as they typed them in this agent session's chat: the command then runs as the owner

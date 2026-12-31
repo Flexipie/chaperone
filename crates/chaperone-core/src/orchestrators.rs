@@ -78,15 +78,15 @@ pub struct Before {
 /// `attention:choice:`, where an older binary reads no other event.
 pub(crate) const WAIVED: &str = "full_send:waived:";
 
-/// What an orchestrator chose for the owner: an answer with its `why`, or a waiver while full send
-/// was on or of a fix no review was left to read.
+/// What an orchestrator chose that the owner can overrule: an answer or a `--tell` that changes what
+/// gets built, or the waiver of a finding or a size.
 #[derive(Clone, Debug, Serialize)]
 pub struct Choice {
     pub id: i64,
     pub repo: String,
     pub work_id: i64,
     pub key: Option<String>,
-    /// None for a waiver.
+    /// None for a waiver or a `--tell`.
     pub question: Option<i64>,
     /// The waived finding: the check that raised it, and its key.
     #[serde(skip)]
@@ -516,11 +516,25 @@ impl Ledger {
 
     /// Of each repo the newest `limit`, those not overruled first.
     pub fn choices(&self, repo: Option<&str>, limit: usize) -> Result<Vec<Choice>, LedgerError> {
-        self.chosen(None, repo, limit)
+        self.chosen(None, repo, limit, None)
+    }
+
+    /// Those of lane `work` that hold, newest first: not overruled, nor a waiver another took over.
+    pub(crate) fn lane_choices(&self, work: i64) -> Result<Vec<Choice>, LedgerError> {
+        let mut found = self.chosen(None, None, usize::MAX >> 1, Some(work))?;
+        found.retain(|c| c.overruled_at.is_none());
+        let mut holding = Vec::new();
+        for choice in found {
+            let waiver = choice.finding.is_some() || choice.head.is_some();
+            if !waiver || self.waiver_stands(&choice)? {
+                holding.push(choice);
+            }
+        }
+        Ok(holding)
     }
 
     pub fn choice(&self, id: i64) -> Checked<Choice> {
-        let found = self.chosen(Some(id), None, 1)?.pop();
+        let found = self.chosen(Some(id), None, 1, None)?.pop();
         Ok(found.ok_or(Refusal::NotFound {
             entity: "choice",
             id,
@@ -532,6 +546,7 @@ impl Ledger {
         id: Option<i64>,
         repo: Option<&str>,
         limit: usize,
+        work: Option<i64>,
     ) -> Result<Vec<Choice>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT id, repo, work, key, question, choice, why, at, instead, overruled_at,
@@ -554,13 +569,14 @@ impl Ledger {
                  AND f.finding_key = json_extract(a.payload_json, '$.finding_key')
                LEFT JOIN events o ON o.idempotency_key >= 'overruled:' || a.id || ':'
                  AND o.idempotency_key < 'overruled:' || a.id || ';'
-               WHERE (a.idempotency_key >= 'attention:choice:' AND a.idempotency_key < 'attention:choice;'
+               WHERE a.payload_json->>'$.changes_nothing' IS NULL
+                 AND (a.idempotency_key >= 'attention:choice:' AND a.idempotency_key < 'attention:choice;'
                    OR a.idempotency_key >= 'full_send:waived:' AND a.idempotency_key < 'full_send:waived;')
-                 AND (?1 IS NULL OR a.id = ?1))
+                 AND (?1 IS NULL OR a.id = ?1) AND (?4 IS NULL OR a.lane_id = ?4))
              WHERE (?2 IS NULL OR repo = ?2 COLLATE NOCASE) AND place <= ?3
              ORDER BY overruled_at IS NOT NULL, id DESC"
         ))?;
-        let rows = stmt.query_map(params![id, repo, limit as i64], |r| {
+        let rows = stmt.query_map(params![id, repo, limit as i64, work], |r| {
             Ok(Choice {
                 id: r.get(0)?,
                 repo: r.get(1)?,
@@ -632,8 +648,13 @@ impl Ledger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub(crate) fn newest_overrule(&self, work: i64) -> Result<Option<i64>, LedgerError> {
-        let sql = format!("SELECT max(id) FROM events WHERE {OVERRULE_OF}");
+    /// The newest event that ends an approval the owner gave lane `work` before it: a choice
+    /// overruled, or a finding the orchestrator waived, which else it could merge on that approval.
+    pub(crate) fn approval_ended(&self, work: i64) -> Result<Option<i64>, LedgerError> {
+        let sql = format!(
+            "SELECT max(id) FROM events WHERE {OVERRULE_OF} OR lane_id = ?1
+               AND idempotency_key >= '{WAIVED}finding:' AND idempotency_key < '{WAIVED}finding;'"
+        );
         Ok(self.conn().query_row(&sql, [work], |r| r.get(0))?)
     }
 

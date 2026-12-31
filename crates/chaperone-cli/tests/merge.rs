@@ -5,6 +5,7 @@ mod common;
 use std::process::Command;
 
 use chaperone_core::ledger::{Actor, Applied, EventKind, Ledger, Mutation};
+use chaperone_core::questions::Builds;
 use common::git;
 use serde_json::{Value, json};
 
@@ -1608,20 +1609,44 @@ fn an_orchestrator_merges_past_a_cancelled_run_only_when_a_newer_one_replaced_it
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
 }
 
-/// The waivers, overturns and ready override that are the owner's follow
-/// the same tier.
+/// The overturn and the ready override that are the owner's follow the same tier. A limit's waiver
+/// follows none.
 #[test]
-fn an_orchestrator_waives_up_to_the_repos_tier() {
-    let lane = Risky::new();
-    common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean7");
-    let calls = [
+fn an_orchestrator_overrides_up_to_the_repos_tier_and_grants_rounds_at_any() {
+    let orchestrated = || {
+        let lane = Risky::new();
+        lane.orchestrated();
+        common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean7");
+        lane
+    };
+    let lane = orchestrated();
+    let size = ["check", "waive", "size", "--work", "1", "--lines", "900"];
+    let waivers = [
         &["check", "waive", "rounds", "--work", "1", "--rounds", "4"][..],
         &["check", "waive", "review", "--work", "1"],
-        &["check", "waive", "size", "--work", "1", "--lines", "900"],
-        &["check", "overturn", "size", "--work", "1"],
+        &size,
+    ];
+    lane.diff(&lane.head, "high", "none");
+    for args in waivers.map(|c| [c, &["--reason", "r"]].concat()) {
+        let (ok, out) = lane.run("orchestrator", &args);
+        assert!(ok, "{args:?}: {out}");
+    }
+    let second = [
+        "check",
+        "waive",
+        "second-review",
+        "--work",
+        "1",
+        "--reason",
+        "r",
+    ];
+    lane.refused("orchestrator", &second, "is the owner's");
+    let calls = [
+        &["check", "overturn", "size", "--work", "1"][..],
         &["work", "ready", "1", "--yes"],
     ];
     let calls = calls.map(|c| [c, &["--reason", "r"]].concat());
+    let lane = orchestrated();
     // Another commit's tier is not this one's.
     lane.diff(&"a".repeat(40), "low", "medium");
     lane.refused("orchestrator", &calls[0], "is medium risk (no tier");
@@ -1630,10 +1655,15 @@ fn an_orchestrator_waives_up_to_the_repos_tier() {
         lane.refused("orchestrator", args, "lane 1 is medium risk (w): only the");
     }
     lane.diff(&lane.head, "medium", "medium");
-    for args in &calls {
-        let (ok, out) = lane.run("orchestrator", args);
+    let size = [&size[..], &["--reason", "r"]].concat();
+    for args in [&[size], &calls[..]].concat() {
+        let (ok, out) = lane.run("orchestrator", &args);
         assert!(ok, "{args:?}: {out}");
     }
+    let overturned = "payload_json->>'$.reason' = 'overturned'";
+    let choice = "idempotency_key LIKE 'full_send:waived:%'";
+    assert_eq!(lane.count(overturned), 1);
+    assert_eq!(lane.count(&format!("{overturned} AND {choice}")), 0);
 }
 
 #[test]
@@ -2203,7 +2233,7 @@ fn full_send_does_not_open_a_repo_that_leaves_every_merge_to_the_owner() {
     let (ok, on) = lane.shell(false, &[], &ON);
     let note = on["note"].as_str().unwrap_or_default();
     assert!(
-        ok && note.contains("leaves every merge to the owner") && note.contains("theirs to waive"),
+        ok && note.contains("leaves every merge to the owner"),
         "{on}"
     );
     lane.shell_refused(
@@ -2249,9 +2279,9 @@ impl Risky {
     }
 }
 
-/// (cases waive-high, owner-finding, none-tier, overrule-waiver, not-orchestrator, impostor, taken-back)
+/// (cases waive-high, owner-finding, lane-itself, taken-back)
 #[test]
-fn full_send_lets_the_orchestrator_waive_a_risk_at_high_and_the_owner_take_it_back() {
+fn the_orchestrator_waives_a_risk_at_high_and_the_owner_takes_it_back() {
     let lane = Risky::new();
     lane.orchestrated();
     let found = |key: &str, title: &str| json!({"finding_key": key, "severity": "risk", "title": title, "body": "b"});
@@ -2281,14 +2311,8 @@ fn full_send_lets_the_orchestrator_waive_a_risk_at_high_and_the_owner_take_it_ba
         );
     };
     lane.diff(&lane.head, "high", "none");
-    assert!(lane.run("owner", &ON).0);
-    refused("orchestrator", "a", "leaves every merge to the owner");
-    assert!(lane.run("owner", &OFF).0);
-    lane.diff(&lane.head, "high", "medium");
-    refused("orchestrator", "a", "lane 1 is high risk");
-    assert!(lane.run("owner", &ON).0);
     refused("orchestrator", "b", "is an `owner:` one");
-    refused("other", "a", "lane 1 is high risk");
+    refused("other", "a", "only the session that runs the orchestrator");
     for session in ["fresh", "lane"] {
         let args: Vec<_> = waive("a")
             .into_iter()
@@ -2306,10 +2330,7 @@ fn full_send_lets_the_orchestrator_waive_a_risk_at_high_and_the_owner_take_it_ba
     let args = waive("a");
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let (ok, waived) = lane.run("orchestrator", &args);
-    assert!(
-        ok && waived["payload"]["full_send"]["by"] == "owner",
-        "{waived}"
-    );
+    assert!(ok, "{waived}");
 
     let id = waived["event_id"].to_string();
     let (_, inbox) = lane.shell(false, &[], &["inbox", "--json"]);
@@ -2327,29 +2348,18 @@ fn full_send_lets_the_orchestrator_waive_a_risk_at_high_and_the_owner_take_it_ba
         assert_eq!(lane.count(back), 1);
     }
     refused("orchestrator", "a", "it is the owner's now");
-    assert!(lane.run("owner", &OFF).0);
 }
 
-/// (cases not-opened, none-tier, overrule-waiver)
+/// (case taken-back)
 #[test]
-fn full_send_opens_the_size_and_no_other_limit() {
+fn a_size_the_owner_overrules_is_theirs_from_then_on() {
     let lane = Risky::new();
     lane.orchestrated();
     common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean7");
-    let waive = |rest: &[&'static str]| {
-        let ends = ["--work", "1", "--reason", "r"];
-        [&["check", "waive"], rest, &ends].concat()
-    };
-    let size = waive(&["size", "--lines", "900"]);
+    let size = [
+        "check", "waive", "size", "--lines", "900", "--work", "1", "--reason", "r",
+    ];
     lane.diff(&lane.head, "high", "none");
-    lane.refused("orchestrator", &size, "leaves every merge to the owner");
-    assert!(lane.run("owner", &ON).0);
-    for closed in [&["rounds", "--rounds", "4"][..], &["review"]] {
-        let why = "leaves every merge to the owner";
-        lane.refused("orchestrator", &waive(closed), why);
-    }
-    let second = waive(&["second-review"]);
-    lane.refused("orchestrator", &second, "is the owner's");
     let (ok, granted) = lane.run("orchestrator", &size);
     assert!(ok, "{granted}");
     let id = granted["event_id"].to_string();
@@ -3493,21 +3503,51 @@ fn an_overrule_while_ci_is_read_stops_a_standing_merge() {
     lane.the_owners("the owner overruled a choice");
 }
 
-/// (case lifts-nothing-else)
+/// (cases waive-then-merge, waive-after-approval)
 #[test]
-fn the_standing_approval_lets_the_orchestrator_waive_nothing() {
-    let lane = Risky::passed(STANDING);
-    let risk = json!([{"finding_key": "k", "severity": "risk", "title": "x", "body": "b", "path": "lib.rs"}]);
-    lane.high_risk(doors(&[]), risk);
-    let check = "SELECT id FROM events WHERE payload_json->>'$.check' = 'high_risk_review'";
-    let db = rusqlite::Connection::open(lane.dir.path().join("ledger.db")).unwrap();
-    let id: i64 = db.query_row(check, [], |r| r.get(0)).unwrap();
-    let id = id.to_string();
-    let waive = [
-        "finding", "waive", &id, "k", "--kind", "accepted", "--reason", "r", "--by",
-    ];
-    let waive = [&waive[..], &["orchestrator"]].concat();
-    lane.shell_refused(false, &ORCHESTRATOR, &waive, "lane 1 is high risk");
+fn a_finding_the_orchestrator_waives_is_the_owners_to_merge() {
+    let raised = |lane: &Risky| {
+        let risk = json!([{"finding_key": "k", "severity": "risk", "title": "x", "body": "b", "path": "lib.rs"}]);
+        lane.high_risk(doors(&[]), risk);
+        let check =
+            "SELECT max(id) FROM events WHERE payload_json->>'$.check' = 'high_risk_review'";
+        let db = rusqlite::Connection::open(lane.dir.path().join("ledger.db")).unwrap();
+        let id: i64 = db.query_row(check, [], |r| r.get(0)).unwrap();
+        let id = id.to_string();
+        let waive = [
+            "finding", "waive", &id, "k", "--kind", "accepted", "--reason", "r",
+        ];
+        let waive = [&waive[..], &["--by", "orchestrator"]].concat();
+        let (ok, out) = lane.shell(false, &ORCHESTRATOR, &waive);
+        assert!(ok, "{out}");
+    };
+    let lane = Risky::covered();
+    raised(&lane);
+    lane.the_owners("a review's finding is waived: x");
+
+    let lane = Risky::covered();
+    let (ok, out) = lane.shell(true, &[], &APPROVE);
+    assert!(ok, "{out}");
+    raised(&lane);
+    lane.the_owners("a review's finding is waived: x");
+    assert!(lane.shell(true, &[], &APPROVE).0, "of what they see now");
+    let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+}
+
+/// (case tell-unread)
+#[test]
+fn a_standing_merge_waits_until_the_lane_read_what_it_was_told() {
+    let lane = Risky::covered();
+    let ledger = Ledger::open(&lane.dir.path().join("ledger.db")).unwrap();
+    let who = Actor {
+        agent: Some("orchestrator".into()),
+        session: Some("orchestrator:1".into()),
+    };
+    let about = ("ready:1:x", "ready");
+    let told = ledger.orchestrator_tell(&who, 1, about, "Use b.", Builds::Nothing);
+    told.unwrap().unwrap();
+    lane.the_owners("its lane has not read the answer to ready");
 }
 
 /// (case crash-before-record)

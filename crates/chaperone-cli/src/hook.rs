@@ -520,6 +520,7 @@ fn answer(
             }
             if let Some(id) = prompt
                 .strip_prefix("Chaperone (answer ")
+                .or_else(|| prompt.strip_prefix("Chaperone (told "))
                 .and_then(|p| p.split_once(')')?.0.parse().ok())
             {
                 let _ = ledger.answers_read(&actor, work, Some(id));

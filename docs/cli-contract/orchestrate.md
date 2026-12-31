@@ -4,7 +4,8 @@
 
 `orchestrate`: write, calls herdr. The owner by default.
 
-`decide`: write, calls herdr with `--tell` and for a `stuck:` id.
+`decide`: write, calls herdr with `--tell` and for a `stuck:` id. What `--tell` says is a choice the owner can overrule, with its
+`--why`, unless `--changes-nothing`.
 
 `summarize`: write. Hidden.
 

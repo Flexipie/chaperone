@@ -185,7 +185,13 @@ pub(super) fn merge_page(
     reviewed.push(Point::new(mark, format!("second review: {}", second.said)));
     reviewed.extend(high_risk(ledger, item, at)?);
     let sections = [
-        (CARD, card.rows().map(|text| Point::new(Note, text)).into()),
+        (
+            CARD,
+            card.rows()
+                .into_iter()
+                .map(|text| Point::new(Note, text))
+                .collect(),
+        ),
         (WHY, exists(ledger, &checks, item, at, passed)?),
         (WHAT, what),
         ("Done when", done),
