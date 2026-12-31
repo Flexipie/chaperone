@@ -95,12 +95,8 @@ pub(crate) fn settle_ruled(f: &mut Finding, ruling: &Ruling, facts: &Facts) {
         told.severity = "risk".into();
         told.rest.insert("raised_as".into(), json!("blocker"));
     }
-    if let Some(path) = &ruling.path {
-        told.path = Some(path.clone());
-    }
-    if let Some(line) = ruling.line {
-        told.rest.insert("line".into(), json!(line));
-    }
+    told.path = ruling.path.clone();
+    told.rest.insert("line".into(), json!(ruling.line));
     told.rest.insert(FIELD.into(), json!(ruling.out_of_date));
     settle([&mut told], facts);
     if told.rest.contains_key(FIELD) {
@@ -172,7 +168,7 @@ mod tests {
             (None, Some(3), "blocker"),
         ] {
             let item = json!({"severity": "blocker", "title": "t", "body": "b",
-                "path": "src/a.rs", "line": null, "out_of_date": "the reviewer's own word"});
+                "path": "src/a.rs", "line": 42, "out_of_date": "the reviewer's own word"});
             let mut found = findings("agy", json!({"findings": [item]})).unwrap();
             let ruling = Ruling {
                 key: "k".into(),

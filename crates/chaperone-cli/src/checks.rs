@@ -1708,6 +1708,7 @@ pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome
 
 const MADE_BY: &str = "Made by `chaperone pr open` from the ledger.";
 const BY_HAND_HEAD: &str = "\nCheck by hand:\n";
+const STALE_HEAD: &str = "\nOut of date, in files agents may not edit:\n";
 
 fn by_hand(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliError> {
     let steps = Card::of(ledger, item.id, Some(head))?.by_hand();
@@ -1739,15 +1740,12 @@ fn out_of_date(ledger: &Ledger, work: i64) -> Result<String, CliError> {
     lines.reverse();
     Ok(match lines.is_empty() {
         true => String::new(),
-        false => format!(
-            "\nOut of date, in files agents may not edit:\n{}",
-            lines.concat()
-        ),
+        false => STALE_HEAD.to_string() + &lines.concat(),
     })
 }
 
-/// Writes the body `pr open` gave `pr` again when its steps by hand are not the card's, or it
-/// lacks a line [`out_of_date`] has.
+/// Writes the body `pr open` gave `pr` again when its steps by hand are not the card's, or its
+/// lines out of date not those of [`out_of_date`].
 pub(crate) fn same_steps(
     ledger: &Ledger,
     db: &Path,
@@ -1764,11 +1762,13 @@ pub(crate) fn same_steps(
     let body = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "");
     let body = body.map_err(CliError::Internal)?.replace("\r\n", "\n");
     let hand = by_hand(ledger, item, head)?;
-    let same = match hand.is_empty() {
-        true => !body.contains(BY_HAND_HEAD),
-        false => body.contains(&(hand + "\n")),
-    };
-    let same = same && body.contains(&out_of_date(ledger, item.id)?);
+    let stale = out_of_date(ledger, item.id)?;
+    let same = [(hand, BY_HAND_HEAD), (stale, STALE_HEAD)]
+        .into_iter()
+        .all(|(section, title)| match section.is_empty() {
+            true => !body.contains(title),
+            false => body.contains(&(section + "\n")),
+        });
     if same || !body.contains(MADE_BY) {
         return Ok(());
     }

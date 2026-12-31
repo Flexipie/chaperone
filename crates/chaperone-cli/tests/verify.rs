@@ -2812,28 +2812,24 @@ fn a_line_out_of_date_in_a_file_agents_may_not_edit_is_in_the_pr_text_and_blocks
         "{patched}"
     );
 
-    let event = one["check_event_id"].to_string();
-    let key = one["finding_key"].as_str().unwrap();
-    let label = [
-        "finding",
-        "label",
-        &event,
-        key,
-        "--outcome",
-        "wrong",
-        "--reason",
-        "it holds",
-    ];
-    assert_eq!(lane.run("lane", &label).0, 0);
-    commit_lib(&lane, "a\nb\nd\n");
-    lane.next_head();
-    let patched: Value = serde_json::from_str(&text("patched")).unwrap();
-    let body = patched["body"].as_str().unwrap();
-    assert!(
-        !body.contains("Now: it adds 1") && body.contains("Now: it adds 2"),
-        "{body}"
-    );
-    assert!(body.contains("wrong: it holds"), "{body}");
+    // Handed off again with no new commit, the text follows each label. The last line goes first.
+    for (n, left) in [(2, "Now: it adds 1\n"), (1, "")] {
+        std::fs::remove_file(lane.dir.path().join("bin/gh.log")).unwrap();
+        let f = titled(&lane, &format!("line {n} is old"));
+        let event = f["check_event_id"].to_string();
+        let key = f["finding_key"].as_str().unwrap();
+        let label = ["finding", "label", &event, key, "--outcome", "wrong"];
+        let label = [&label[..], &["--reason", "it holds"]].concat();
+        assert_eq!(lane.run("lane", &label).0, 0);
+        assert_eq!(lane.handoff().0, 0);
+        let log = text("gh.log");
+        assert!(log.contains("wrong: it holds"), "{n}: {log}");
+        assert!(!log.contains(&format!("Now: it adds {n}")), "{n}: {log}");
+        assert!(
+            log.contains(left) && log.contains(STALE) != left.is_empty(),
+            "{n}: {log}"
+        );
+    }
 }
 
 #[test]
