@@ -61,15 +61,25 @@ const REPO_ASKED: &str = "q.idempotency_key >= 'repo_asked:' AND q.idempotency_k
 
 pub(crate) const USED: &str = "was already used";
 pub(crate) const ASIDE: &str = "was put aside with `chaperone decide`";
+/// The yeses put aside with `decide` through a question they were passed on to.
+pub(crate) const PUT_ASIDE: &str = "(SELECT json_extract(p.payload_json, '$.yes')
+    FROM events d JOIN events p
+      ON p.idempotency_key = 'attention:answer:' || substr(d.idempotency_key, 18) || ':yes'
+    WHERE d.idempotency_key >= 'decided:answered:' AND d.idempotency_key < 'decided:answered;')";
 /// Why the yes to question `q` is no longer to be used, NULL while it is. A repo's question is shown
 /// exactly as long. `a` is its answer.
-const OVER: &str = "CASE
+static OVER: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "CASE
     WHEN EXISTS (SELECT 1 FROM events
         WHERE idempotency_key IN ('yes_used:' || q.id, 'repo_read:' || q.id,
           'yes_used:' || json_extract(a.payload_json, '$.yes')))
-      THEN 'was already used'
+      THEN '{USED}'
     WHEN EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:answered:' || q.id)
-      THEN 'was put aside with `chaperone decide`' END";
+        OR q.id IN {PUT_ASIDE}
+      THEN '{ASIDE}' END"
+    )
+});
 
 /// What settled question `q` without an answer, in the words of the session that asked and closed it.
 /// The owner can still answer it.
@@ -146,6 +156,9 @@ pub struct Answer {
     /// The message the owner gave it with in a chat.
     #[serde(skip)]
     pub(crate) message: Option<String>,
+    /// When the owner typed it: in a chat before an agent passed it on.
+    #[serde(skip)]
+    typed_at: Option<String>,
     /// `chaperone answer` wrote it and the lane has not read it. An answer
     /// `attention record` wrote is one its caller already gave the lane.
     pub unread: bool,
@@ -223,7 +236,7 @@ impl Ledger {
         ];
         let mut out = self.questions_from(&of_lanes, of)?;
         if lane.is_none() {
-            out.extend(self.repo_questions(&format!("{OVER} IS NULL"), params![])?);
+            out.extend(self.repo_questions(&format!("{} IS NULL", *OVER), params![])?);
         }
         Ok(out)
     }
@@ -255,9 +268,9 @@ impl Ledger {
                       AND kind = 'attention.recorded'
                       AND json_extract(payload_json, '$.type') = 'read'
                       AND json_extract(payload_json, '$.answers') = q.id), {}, a.id,
-                    {OVER}, iif(a.id IS NULL, {SETTLED}, NULL)
+                    {}, iif(a.id IS NULL, {SETTLED}, NULL)
              {from}",
-            *OWNERS
+            *OWNERS, *OVER
         ))?;
         let mut rows = stmt.query(of)?;
         let text = |v: &Value, k: &str| v[k].as_str().map(String::from);
@@ -277,6 +290,7 @@ impl Ledger {
                         from: text(&a, "from"),
                         passes_on: a["yes"].as_i64(),
                         message: text(&a["said"], "message"),
+                        typed_at: text(&a["said"], "typed_at"),
                         unread: r.get::<_, Option<i64>>(1)?.is_none()
                             || a["to_lane"] == true && !r.get::<_, bool>(8)?,
                     })
@@ -337,9 +351,9 @@ impl Ledger {
                 said: Said {
                     words: answer.text,
                     act: act.clone(),
-                    message: None,
+                    message: answer.message,
                     question: Some(q.id),
-                    typed_at: answer.at,
+                    typed_at: answer.typed_at.unwrap_or(answer.at),
                     agent: None,
                     session: None,
                     chat: None,
@@ -366,6 +380,13 @@ impl Ledger {
         self.questions_from(&from, [act])
     }
 
+    /// The command question `id` asks a yes to.
+    pub fn asks_for(&self, id: i64) -> Result<Option<String>, LedgerError> {
+        let sql = "SELECT json_extract(payload_json, '$.act') FROM events WHERE id = ?1";
+        let act = self.conn().query_row(sql, [id], |r| r.get(0)).optional()?;
+        Ok(act.flatten())
+    }
+
     /// When the owner last answered no to `act`, and whether a question about it that is not over says
     /// it is one-way.
     pub fn asked_about(&self, act: &str) -> Result<(Option<String>, bool), LedgerError> {
@@ -373,7 +394,7 @@ impl Ledger {
         let no = asked.iter().filter_map(|q| {
             let answer = q.answer.as_ref()?;
             let no = answer.owners && !q.says_yes(&answer.text);
-            no.then(|| answer.at.clone())
+            no.then(|| answer.typed_at.as_ref().unwrap_or(&answer.at).clone())
         });
         let one_way = |q: &Question| q.reason.as_deref() == Some("question.one_way");
         let is_one_way = asked.iter().any(|q| q.over.is_none() && one_way(q));

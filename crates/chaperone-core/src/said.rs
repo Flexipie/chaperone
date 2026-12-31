@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::checks::one_line;
 use crate::ledger::{Actor, Applied, Checked, EventKind, Ledger, LedgerError, Mutation, Refusal};
-use crate::questions::{ASIDE, USED, attention};
+use crate::questions::{ASIDE, PUT_ASIDE, USED, attention};
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Said {
@@ -117,6 +117,9 @@ fn about(act: &str) -> String {
     }
 }
 
+/// Messages that let a command run no more, each with why.
+type Over = Vec<(String, String)>;
+
 impl Ledger {
     /// Every later write of this handle is approved by `said`, which the caller has checked.
     pub fn approve_with(&self, said: Said) {
@@ -144,24 +147,19 @@ impl Ledger {
         Ok(queue.max(self.last_at((EventKind::OrchestratorSwitched, None, off))?))
     }
 
-    /// Why the owner's `message` lets `act` run no more, and whether it did run, on a yes or an answer.
+    /// Why the owner's `message` lets `act` run no more, and whether it did run.
     pub fn message_over(
         &self,
         act: &str,
         message: Option<&str>,
     ) -> Result<Option<(String, bool)>, LedgerError> {
-        let yeses = self.yeses(act)?.into_iter();
-        let given = yeses.filter(|y| y.act == act && y.said.message.as_deref() == message);
-        let mut over = given.filter_map(|y| Some((y.over?, y.used)));
-        if let Some(over) = over.next() {
-            return Ok(Some(over));
-        }
-        let asked = self.ever_asked(act)?.into_iter();
-        let mut with = asked.filter(|q| {
-            let answer = q.answer.as_ref();
-            answer.is_some_and(|a| a.message.is_some() && a.message.as_deref() == message)
-        });
-        Ok(with.find_map(|q| q.over.map(|over| (over.clone(), over == USED))))
+        let (_, over) = self.yeses_and_over(act)?;
+        let mut over = over
+            .into_iter()
+            .filter(|(m, _)| Some(m.as_str()) == message);
+        Ok(over
+            .next()
+            .map(|(_, why)| (why.clone(), why.starts_with(USED))))
     }
 
     /// Stores the yes to `act` the owner typed in a chat, which the caller has checked, and answers
@@ -195,16 +193,19 @@ impl Ledger {
 
     /// What the owner said to `act`, or to the same thing before it changed, oldest first.
     pub fn yeses(&self, act: &str) -> Result<Vec<Yes>, LedgerError> {
+        Ok(self.yeses_and_over(act)?.0)
+    }
+
+    /// And the messages that let `act` run no more, with why. One message is one yes, whichever
+    /// question it answered, also one whose lane or repo ended.
+    fn yeses_and_over(&self, act: &str) -> Result<(Vec<Yes>, Over), LedgerError> {
         let of = about(act);
         let mut all = self.yes_or_no(|q| about(q) == of)?;
-        let mut stmt = self.conn().prepare(
-            "SELECT e.id, e.payload_json, u.at, EXISTS (SELECT 1 FROM events a JOIN events d
-                 ON d.idempotency_key = 'decided:answered:' || json_extract(a.payload_json, '$.answers')
-               WHERE a.id > e.id AND a.kind = 'attention.recorded'
-                 AND json_extract(a.payload_json, '$.yes') = e.id) FROM events e
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT e.id, e.payload_json, u.at, e.id IN {PUT_ASIDE} FROM events e
              LEFT JOIN events u ON u.idempotency_key = 'yes_used:' || e.id
              WHERE e.idempotency_key >= 'yes:' || ?1 || ':' AND e.idempotency_key < 'yes:' || ?1 || ';'",
-        )?;
+        ))?;
         let mut rows = stmt.query([digest(&of)])?;
         while let Some(r) = rows.next()? {
             let text: String = r.get(1)?;
@@ -224,8 +225,23 @@ impl Ledger {
                     .or(r.get::<_, bool>(3)?.then(|| ASIDE.into())),
             });
         }
+        let given = all.iter().filter(|y| y.act == act);
+        let given = given.map(|y| (y.said.message.clone(), y.over.clone()));
+        let asked = self.ever_asked(act)?.into_iter();
+        let asked = asked.filter_map(|q| Some((q.answer?.message, q.over)));
+        let over: Over = given
+            .chain(asked)
+            .filter_map(|(message, over)| message.zip(over))
+            .collect();
+        for yes in all.iter_mut().filter(|y| y.act == act && y.over.is_none()) {
+            let mut same = over
+                .iter()
+                .filter(|(m, _)| Some(m) == yes.said.message.as_ref());
+            yes.over = same.next().map(|(_, why)| why.clone());
+            yes.used = yes.over.as_deref().is_some_and(|why| why.starts_with(USED));
+        }
         all.sort_by(|a, b| a.said.typed_at.cmp(&b.said.typed_at));
-        Ok(all)
+        Ok((all, over))
     }
 
     /// The owner takes back what they said yes to, `act`. Anyone may record it: it lets nothing run.

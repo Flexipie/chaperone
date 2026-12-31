@@ -1664,3 +1664,84 @@ fn the_words_that_answered_a_question_run_its_command_once() {
     used(&chat);
     assert_eq!(chat.count("kind = 'decision.recorded'"), 1);
 }
+
+/// A lane's question and one of the repo about the same command, and how the orchestrator runs.
+fn two_questions(chat: &Chat, command: &[&str]) -> (String, String, String) {
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let on = ledger.level_set(&owner, "o/r", Level::Watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&owner, "o/r", None, "w").unwrap();
+    let session = json!(started.unwrap())["payload"]["session"].take();
+    let session = session.as_str().unwrap().to_string();
+    let of_lane = chat.asked(command);
+    let ask = ["ask", "--repo=o/r", "--to=owner", "--reason=question.scope"];
+    let rest = ["May I?", "--recommend=yes", "--checked=c", "--blocks=all"];
+    let ask = [&ask[..], &rest, &["--"], command].concat();
+    let envs = [("DAISY_SESSION", session.as_str())];
+    let (ok, out) = chat.run_with("orchestrator", &ask, &envs);
+    assert!(ok, "{out}");
+    (of_lane, out["event_id"].to_string(), session)
+}
+
+fn put_aside(chat: &Chat, id: &str, session: &str) {
+    let decide = ["decide", &format!("answered:{id}"), "--why", "not now"];
+    let (ok, out) = chat.run_with("orchestrator", &decide, &[("DAISY_SESSION", session)]);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_yes_put_aside_through_another_question_is_over() {
+    let chat = Chat::new();
+    let tabs = adding("tabs", "o/r");
+    let (of_lane, of_repo, session) = two_questions(&chat, &tabs);
+    chat.owner_answers(&of_lane, "yes");
+    put_aside(&chat, &of_repo, &session);
+    chat.opens_nothing(&tabs, "was put aside");
+}
+
+#[test]
+fn words_put_aside_as_an_answer_are_over_as_a_yes_too() {
+    let mut chat = Chat::new();
+    let gone = ["decision", "withdraw", "999"];
+    let (of_lane, of_repo, session) = two_questions(&chat, &gone);
+    chat.types("yes both", AT);
+    chat.said(&["answer", &of_lane, "yes"], "yes both");
+    // Refused as there is no such decision, so its yes stands.
+    let (ok, why) = chat.lane(&[&gone[..], &["--said", "yes both"]].concat());
+    assert!(!ok && why.contains("not found"), "{why}");
+    put_aside(&chat, &of_repo, &session);
+    chat.opens_nothing(&gone, "was put aside");
+    chat.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    chat.opens_nothing(&gone, "was put aside");
+}
+
+#[test]
+fn used_words_answer_no_closed_question_about_the_same_command() {
+    let mut chat = Chat::new();
+    let tabs = adding("tabs", "o/r");
+    let id = chat.asked(&tabs);
+    chat.ok("lane", &["close", &id, "--why", "w"]);
+    chat.types("yes tabs", AT);
+    chat.said(&tabs, "yes tabs");
+    chat.refused(&["answer", &id, "yes"], "yes tabs", "already used");
+    chat.opens_nothing(&tabs, "already used");
+}
+
+#[test]
+fn an_answer_counts_from_when_the_owner_typed_it() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let tabs = adding("tabs", "o/r");
+    let id = chat.asked(&tabs);
+    let at = chat.later();
+    chat.types("yes tabs", &at);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let back = [&["withdraw", "--why", "no longer", "--"], &tabs[..]].concat();
+    chat.ok("lane", &back);
+    chat.said(&["answer", &id, "yes"], "yes tabs");
+    chat.opens_nothing(&tabs, "took their yes back");
+}

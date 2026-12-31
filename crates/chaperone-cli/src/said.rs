@@ -392,13 +392,7 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     let good = all.iter().filter(|y| act.lapsed(y).is_none());
     let yeses = good.clone().map(|y| y.said.typed_at.clone()).collect();
     let mut said = spoken(asked.said.as_deref().unwrap_or_default(), &act, yeses)?;
-    let over = ledger.message_over(&act.thing, said.message.as_deref())?;
-    if let Some((over, _)) = over.filter(|(_, used)| !used || !merges(&act.what)) {
-        return Err(refuse(format!(
-            "the owner's \"{}\" {over}: one yes runs it once. Not approved: {}",
-            said.words, act.thing
-        )));
-    }
+    not_over(&ledger, cmd, &act, &said)?;
     let owner = Actor {
         agent: Some("owner".into()),
         session: Some("cli".into()),
@@ -410,6 +404,23 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     said.machine = machine;
     let _ = SPOKEN.set(said);
     Ok(())
+}
+
+/// One message lets a command run once, also as the answer to a question about it.
+fn not_over(ledger: &Ledger, cmd: &Cmd, act: &Act, said: &Said) -> Result<(), CliError> {
+    let asked = match cmd {
+        Cmd::Answer { id, .. } => ledger.asks_for(id.1)?,
+        _ => None,
+    };
+    let of = asked.as_deref().unwrap_or(&act.thing);
+    let over = ledger.message_over(of, said.message.as_deref())?;
+    match over.filter(|(_, used)| !used || !merges(of)) {
+        Some((over, _)) => Err(refuse(format!(
+            "the owner's \"{}\" {over}: one yes runs it once. Not approved: {}",
+            said.words, act.thing
+        ))),
+        None => Ok(()),
+    }
 }
 
 type Thing = (Act, Vec<Yes>, Option<String>);
@@ -557,6 +568,9 @@ fn sent_here(ledger: &Ledger, db: &Path, cmd: &Cmd, typed: &str) -> Result<Said,
             Cmd::Answer { .. } => "the words are older than the question".into(),
             _ => format!("the owner typed that {why}"),
         }));
+    }
+    if let Cmd::Answer { .. } = cmd {
+        not_over(ledger, cmd, &act, &said)?;
     }
     if let Cmd::Decision(_) = cmd {
         // By the message or the question: the other machine's clock may be ahead of this one's.
