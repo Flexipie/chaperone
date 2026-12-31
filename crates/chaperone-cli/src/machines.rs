@@ -24,7 +24,7 @@ use crate::worktree::system;
 
 /// This machine's name without a machines.toml.
 pub const UNNAMED: &str = "local";
-const READ_TIMEOUT: Duration = Duration::from_secs(20);
+pub const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// `answer` prompts the lane through herdr before it returns.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longer than a `merge` that waits for a slot and then builds the PR with its base.
@@ -214,10 +214,11 @@ impl Machines {
     pub fn ask_unkept(
         &self,
         args: &[String],
+        limit: Duration,
     ) -> Vec<(String, JoinHandle<Result<Value, CliError>>)> {
         let read = |r: &Remote| {
             let (remote, args) = (r.clone(), args.to_vec());
-            let read = std::thread::spawn(move || remote.call(&args, READ_TIMEOUT, ""));
+            let read = std::thread::spawn(move || remote.call(&args, limit, ""));
             (r.machine.clone(), read)
         };
         self.remote.iter().map(read).collect()

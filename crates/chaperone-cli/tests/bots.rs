@@ -960,7 +960,7 @@ fn a_machine_with_a_bot_that_reads_every_repo_is_sent_no_text_of_a_repo_kept_fro
     }
     assert_eq!(laptop["questions"].as_array().unwrap().len(), 2);
     assert_eq!(
-        laptop["reverts_unknown"], "the scan failed there",
+        laptop["reverts_unknown"], "the scan of a repo failed there",
         "gh fails here"
     );
 
@@ -1067,9 +1067,26 @@ fn a_revert_is_in_the_numbers_once_scanned_for_and_not_known_before() {
     assert_eq!(before["lanes"][0]["escapes"], json!([]));
     assert!(before["reverts_unknown"].is_string());
     let commit = json!(["b".repeat(40), "Revert \"t\"\n\nReverts o/r#1"]);
-    std::fs::write(s.path("commit"), commit.to_string()).unwrap();
-    s.script("bin/gh", &format!("cat '{}'", s.path("commit").display()));
+    let gh = format!("printf '%s\\n' '{commit}'");
+    s.script("bin/gh", &gh);
     let after = here(&["--scan-reverts"]);
     assert_eq!(after["reverts_unknown"], Value::Null);
     assert_eq!(after["lanes"][0]["escapes"][0]["revert"], true);
+
+    let s = Setup::new();
+    merged(&s, "laptop", "a/gone", "GONE-1");
+    merged(&s, "laptop", "o/r", "ABC-1");
+    s.script(
+        "bin/gh",
+        &format!("case \"$*\" in *a/gone*) exit 1;; esac; {gh}"),
+    );
+    let after = s.ok(&["bots", "numbers", "--scan-reverts"])["machines"][0].take();
+    let why = after["reverts_unknown"].as_str().unwrap();
+    assert!(why.contains("a/gone") && !why.contains("o/r"), "{why}");
+    let lanes = after["lanes"].as_array().unwrap();
+    let ours = lanes.iter().find(|l| l["repo"] == "o/r").unwrap();
+    assert_eq!(
+        ours["escapes"][0]["revert"], true,
+        "after the one that failed"
+    );
 }

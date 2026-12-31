@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::bots::{self, BOTS};
 use chaperone_core::ledger::{Ledger, LedgerError};
+use chaperone_core::stats::Merge;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::checks::{harness_git, refuse, scan_reverts};
 use crate::cli::ActorArgs;
-use crate::machines::{Machines, keep, make_dir, now};
+use crate::machines::{Machines, READ_TIMEOUT, keep, make_dir, now};
 use crate::merge::{from_another, in_agent_session};
 use crate::output::{CliError, ErrorBody, Outcome};
 
@@ -22,6 +23,8 @@ const SEND_EVERY_SECS: u64 = 6 * 60 * 60;
 const SENT_DAYS: u16 = 30;
 const MAX_RUNS: usize = 10;
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+/// The other machine reads the commits of each of its repos on GitHub.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(600);
 const SUFFIX: &str = "-numbers.json";
 /// The texts a machine is sent of a repo that may not run there, beside its numbers and times.
 const PLAIN: [&str; 4] = ["pipeline_id", "profile", "status", "version"];
@@ -99,8 +102,18 @@ fn own(ledger: &Ledger, machines: &Machines, days: u16, scan: bool) -> Result<Va
         let lanes = own["lanes"].as_array().into_iter().flatten();
         let lanes: Vec<i64> = lanes.filter_map(|l| l["work_id"].as_i64()).collect();
         let actor = ActorArgs::default().or_owner()?;
-        let scanned = scan_reverts(ledger, &actor, ledger.merges(&lanes)?);
-        unknown = scanned.err().map(|e| ErrorBody::from_cli(&e).message);
+        let mut by_repo: BTreeMap<String, Vec<Merge>> = BTreeMap::new();
+        for merge in ledger.merges(&lanes)? {
+            let repo = merge.pr.rsplit_once('#').map_or("", |(repo, _)| repo);
+            by_repo.entry(repo.to_lowercase()).or_default().push(merge);
+        }
+        // One repo that cannot be read keeps no other from its scan.
+        let failed = by_repo.into_iter().filter_map(|(repo, merges)| {
+            let why = scan_reverts(ledger, &actor, merges).err()?;
+            Some(format!("{repo}: {}", ErrorBody::from_cli(&why).message))
+        });
+        let failed: Vec<String> = failed.collect();
+        unknown = (!failed.is_empty()).then(|| failed.join("; "));
         own = ledger.numbers(days)??;
     }
     own["reverts_unknown"] = json!(unknown);
@@ -136,7 +149,7 @@ pub fn run(
     };
     let mut ask = vec!["bots".into(), "numbers".into(), format!("--days={days}")];
     ask.extend(scan.then(|| "--scan-reverts".into()));
-    for (name, read) in machines.ask_unkept(&ask) {
+    for (name, read) in machines.ask_unkept(&ask, if scan { SCAN_TIMEOUT } else { READ_TIMEOUT }) {
         let stopped = |_| Err(CliError::Internal(format!("{name}: the read stopped")));
         match read.join().unwrap_or_else(stopped) {
             Ok(numbers) => store(machines, &name, &numbers)?,
@@ -228,7 +241,7 @@ fn send_to(ledger: &Ledger, machines: &Machines, name: &str) -> Result<bool, Cli
     numbers["names"] = json!(names(ledger)?);
     // An error of gh names the repo.
     if !numbers["reverts_unknown"].is_null() {
-        numbers["reverts_unknown"] = json!("the scan failed there");
+        numbers["reverts_unknown"] = json!("the scan of a repo failed there");
     }
     without_text(&mut numbers, |repo| {
         machines.may_run(repo, Some(name)).is_ok()

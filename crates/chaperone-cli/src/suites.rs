@@ -22,7 +22,7 @@ use crate::checks::{
 };
 use crate::cli::ActorArgs;
 use crate::inbox::span;
-use crate::machines::{Machines, now, ran_on};
+use crate::machines::{Machines, READ_TIMEOUT, now, ran_on};
 use crate::merge::{from_another, in_agent_session};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::slot;
@@ -586,7 +586,7 @@ fn offer_all(db: &Path, machines: &Machines) -> Result<Value, CliError> {
     }
     let (mut wanted, mut errors) = (Vec::new(), Vec::new());
     let ask = ["suite", "wanted", "--system", &offer.machine.system].map(String::from);
-    for (there, read) in machines.ask_unkept(&ask) {
+    for (there, read) in machines.ask_unkept(&ask, READ_TIMEOUT) {
         let stopped = |_| Err(CliError::Internal(format!("{there}: the read stopped")));
         let items = read.join().unwrap_or_else(stopped).and_then(|mut answer| {
             let items = serde_json::from_value(answer["items"].take());
