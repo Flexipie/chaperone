@@ -78,7 +78,8 @@ queue is refused. The lane gets its task when its session starts, and its review
 
 A run whose agent did not come up, or took no prompt for two minutes, has the result `it has not started yet: ` and why. The next `queue run`
 tries once more; when that fails too it did not start: its result is `it did not start: ` and why, it takes no place in the limits and holds
-nothing back. One whose agent shows a prompt of its own can still start once you answer that, so it keeps its place. The next run that is
+nothing back. One whose agent shows a prompt of its own can still start once you answer that, so it keeps its place.
+A run that took no prompt before its lease of a day was over did not start either, whatever its agent does. The next run that is
 queued takes one that did not start out of the queue, or cancels it once its lease of a day is over.
 
 An older Chaperone shows the item as one its orchestrator must plan first, so it never starts it.

@@ -381,6 +381,10 @@ impl Unprompted {
 
 pub(crate) const NO_PROMPT: &str = "status = 'claimed' AND last_heartbeat_at IS claimed_at";
 
+/// With [`NO_PROMPT`], the end of a bot's run, whatever its agent does: nobody else would end it.
+pub(crate) const LAPSED: &str =
+    "(l.source = 'bot' AND l.lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
+
 pub(crate) const MERGED: &str =
     "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
     AND lower(json_extract(payload_json, '$.pr')) = lower(lanes.pr_ref))";
@@ -825,7 +829,7 @@ impl Ledger {
                     coalesce(l.session, ''), coalesce(l.worktree_path, ''),
                     (SELECT count(*) {failed} AND {WHY} NOT LIKE '{DIALOG}%'),
                     coalesce((SELECT {WHY} LIKE '{DIALOG}%' {failed} ORDER BY id DESC LIMIT 1), 0)
-               FROM lanes l WHERE {NO_PROMPT} AND l.source_id IS NOT NULL
+               FROM lanes l WHERE {NO_PROMPT} AND NOT coalesce({LAPSED}, 0) AND l.source_id IS NOT NULL
                 AND EXISTS (SELECT 1 {started}) ORDER BY l.id"
         ))?;
         let rows = stmt.query_map([], |r| {

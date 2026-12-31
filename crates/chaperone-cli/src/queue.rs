@@ -1,6 +1,6 @@
 //! `chaperone queue ...`: runs a parsed command against the ledger's queue.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
 use std::path::Path;
@@ -741,7 +741,7 @@ fn start_all(
     let (mut started, mut failed) = (Vec::new(), Vec::new());
     let (mut tried, mut unchecked) = (HashSet::new(), BTreeSet::new());
     let (prompted, bots) = match ledger.queue()?.paused {
-        true => (HashSet::new(), Value::Null),
+        true => (HashMap::new(), Value::Null),
         false => (
             starts::retry(ledger)?,
             bots::start(ledger, machines, actor)
@@ -804,7 +804,7 @@ fn start_all(
         }
         failed.push(row);
     };
-    let unstarted = starts::watch(ledger, actor, &prompted)?;
+    let unstarted = starts::watch(ledger, actor, prompted)?;
     started.retain(|s| !unstarted.iter().any(|u| u["work_id"] == s["work_id"]));
     failed.extend(unstarted);
     one(json!({

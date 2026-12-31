@@ -682,6 +682,60 @@ fn a_run_whose_agent_is_never_ready_is_over_after_the_second_look() {
     );
 }
 
+const IDLE: &str = r#"{"name":"lane","agent_status":"idle"}"#;
+
+#[test]
+fn a_run_whose_prompt_herdr_refuses_is_over_and_the_next_one_starts() {
+    let s = unstarted(IDLE);
+    s.tick();
+    let run = s.row()["runs"][0].take();
+    assert_eq!(said(&run)[0], json!(false), "{run}");
+    let why = run["result"].as_str().unwrap();
+    let says = "it did not start: herdr refused its prompt twice: ";
+    assert!(why.starts_with(says), "{why}");
+    s.days_pass(8);
+    assert_eq!(s.tick().0, 1);
+}
+
+#[test]
+fn a_prompt_herdr_refuses_once_is_no_failed_try() {
+    let s = unstarted(IDLE);
+    let list = format!(r#"{{"result":{{"agents":[{IDLE}],"panes":[]}}}}"#);
+    let asked = s.path("asked");
+    let beat = r#""$BIN" --db "$DB" work heartbeat 1 --agent lane --session w"#;
+    s.script(
+        "bin/herdr",
+        &format!(
+            "[ \"$2\" = list ] && echo '{list}' && exit
+             [ \"$2\" = prompt ] || exit 1
+             [ -e '{0}' ] || {{ touch '{0}'; exit 1; }}
+             {beat}",
+            asked.display()
+        ),
+    );
+    let ran = s.ok(&["queue", "run"]);
+    assert_eq!(ran["failed"], json!([]), "{ran}");
+    let run = s.row()["runs"][0].take();
+    assert_eq!(said(&run), json!([true, "claimed", "being built"]));
+}
+
+#[test]
+fn a_run_that_took_no_prompt_is_over_with_its_lease_whatever_its_agent_does() {
+    for status in ["blocked", "working"] {
+        let s = unstarted(&format!(r#"{{"name":"lane","agent_status":"{status}"}}"#));
+        s.days_pass(8);
+        assert_eq!(s.tick().0, 0, "{status}");
+        s.sql(NO_LEASE);
+        let run = s.row()["runs"][0].take();
+        assert_eq!(said(&run)[0], json!(false), "{status}: {run}");
+        s.script("bin/spawn", SPAWN);
+        assert_eq!(s.tick().0, 1, "{status}");
+        let runs = s.row()["runs"].take();
+        assert_eq!(said(&runs[0]), json!([true, "claimed", "being built"]));
+        assert_eq!(runs[1]["status"], "cancelled", "{status}: {runs}");
+    }
+}
+
 #[test]
 fn a_run_whose_spawn_failed_makes_room_for_the_next_one() {
     let s = Setup::new();

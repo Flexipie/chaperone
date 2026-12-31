@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::checks::{Recorded, recorded};
 use crate::ledger::{Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal};
-use crate::queue::{DIALOG, MERGED, NO_PROMPT, TRIES};
+use crate::queue::{DIALOG, LAPSED, MERGED, NO_PROMPT, TRIES};
 use crate::usage::FRESH;
 use crate::work::{CreateInput, IS_HANDOFF, WorkItem, repo_slug_ok};
 
@@ -98,7 +98,7 @@ pub(crate) fn holds(conn: &Connection, id: &str) -> Result<Option<String>, Ledge
     }))
 }
 
-/// A run that is a lane, but whose start failed and whose agent took no prompt since.
+/// A run that is a lane whose agent took no prompt, and whose start failed or whose lease is over.
 pub(crate) struct Unstarted {
     pub work_id: i64,
     key: String,
@@ -109,12 +109,13 @@ pub(crate) struct Unstarted {
 
 pub(crate) fn unstarted(conn: &Connection) -> Result<Vec<Unstarted>, LedgerError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT l.id, l.source_id, json_extract(e.payload_json, '$.why'),
-           sum(json_extract(e.payload_json, '$.why') NOT LIKE '{DIALOG}%') >= {TRIES} OR NOT EXISTS (SELECT 1 FROM events WHERE kind = 'queue.started'
+        "SELECT l.id, l.source_id,
+           coalesce(json_extract(e.payload_json, '$.why'), 'its agent took no prompt before its lease was over'),
+           coalesce({LAPSED}, 0) OR sum(json_extract(e.payload_json, '$.why') NOT LIKE '{DIALOG}%') >= {TRIES} OR NOT EXISTS (SELECT 1 FROM events WHERE kind = 'queue.started'
              AND at >= l.claimed_at AND json_extract(payload_json, '$.work_id') = l.id), max(e.id)
-         FROM lanes l JOIN events e ON e.kind = 'queue.failed'
+         FROM lanes l LEFT JOIN events e ON e.kind = 'queue.failed'
            AND json_extract(e.payload_json, '$.work_id') = l.id AND e.at >= l.claimed_at
-         WHERE l.source = 'bot' AND {NO_PROMPT} GROUP BY l.id"
+         WHERE l.source = 'bot' AND {NO_PROMPT} AND (e.id IS NOT NULL OR {LAPSED}) GROUP BY l.id"
     ))?;
     let runs = stmt.query_map([], |r| {
         Ok(Unstarted {
