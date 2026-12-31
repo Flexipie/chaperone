@@ -164,6 +164,12 @@ impl Act {
     }
 }
 
+struct Used {
+    /// One yes is one run.
+    once: bool,
+    last: Option<String>,
+}
+
 struct Message {
     id: String,
     /// None when the transcript does not say for sure.
@@ -255,10 +261,12 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
         act.ended = decision::ended(&ledger, &Machines::load(db)?, cmd)?;
     }
     // Its act names the commit, so the same one again is the same use.
-    let used = match cmd {
-        Cmd::Merge { .. } | Cmd::Approve { .. } => None,
-        _ => ledger.last_said(&act.what)?,
+    let once = !matches!(cmd, Cmd::Merge { .. } | Cmd::Approve { .. });
+    let last = match once {
+        true => ledger.last_said(&act.what)?,
+        false => None,
     };
+    let used = Used { once, last };
     let asks = shown(&act.what, &asked.typed);
     let mine = ledger.asked_by(&ActorArgs::default().resolve())?;
     let mut said = match (&asked.said, asked.question) {
@@ -470,12 +478,7 @@ pub fn starts_with(text: &str, word: &str) -> bool {
     first.is_some_and(|w| w.eq_ignore_ascii_case(word))
 }
 
-fn yes<'a>(
-    q: &'a Question,
-    act: &Act,
-    asks: &str,
-    used: &Option<String>,
-) -> Result<&'a Answer, String> {
+fn yes<'a>(q: &'a Question, act: &Act, asks: &str, used: &Used) -> Result<&'a Answer, String> {
     let id = q.id;
     match &q.act {
         None => return Err(format!("question {id} was asked without a command")),
@@ -505,7 +508,7 @@ fn yes<'a>(
     }
     let older = |than: &Option<String>| than.as_ref().is_some_and(|at| answer.at <= *at);
     // The command of a repo's may have changed nothing, and so written no event with the yes.
-    if older(used) || q.work_id.is_none() && !answer.unread {
+    if older(&used.last) || used.once && q.work_id.is_none() && !answer.unread {
         return Err(format!("the answer to question {id} was already used"));
     }
     if let Some(why) = act.too_old(&answer.at, None) {
@@ -519,7 +522,7 @@ fn answered(
     id: i64,
     act: &Act,
     asks: &str,
-    used: Option<String>,
+    used: Used,
 ) -> Result<Said, CliError> {
     let no = |why: String| {
         refuse(format!(

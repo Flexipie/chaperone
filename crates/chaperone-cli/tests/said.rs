@@ -1279,3 +1279,42 @@ fn a_message_that_ends_one_decision_does_not_bring_back_one_that_ended_after_it(
     let ended = "before a decision there was replaced or withdrawn";
     chat.refused(&adding("a again", "o/r"), "ok", ended);
 }
+
+#[test]
+fn a_repos_yes_to_one_commit_holds_when_the_same_command_runs_again() {
+    let chat = Chat::new();
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let on = ledger.level_set(&owner, "o/r", Level::Watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&owner, "o/r", None, "w").unwrap();
+    let session = json!(started.unwrap())["payload"]["session"].take();
+    let envs = [("DAISY_SESSION", session.as_str().unwrap())];
+    let run = |args: &[&str]| {
+        let (ok, out) = chat.run_with("orchestrator", args, &envs);
+        assert!(ok, "{args:?}: {out}");
+        out
+    };
+    let ask = ["ask", "--repo=o/r", "--to=owner", "--reason=question.scope"];
+    let rest = [
+        "May I?",
+        "--recommend=yes",
+        "--checked=c",
+        "--blocks=all",
+        "--",
+    ];
+    let id = run(&[&ask[..], &rest, &APPROVE].concat())["event_id"].to_string();
+    chat.owner_answers(&id, "yes");
+    let approve = [&APPROVE[..], &["--asked", &id]].concat();
+    run(&approve);
+    run(&approve);
+    chat.hand_off("1", "o/r#11", &SHA.replace('1', "2"));
+    let (ok, why) = chat.run_with("orchestrator", &approve, &envs);
+    assert!(
+        !ok && why.to_string().contains("asked for something else"),
+        "{why}"
+    );
+}
