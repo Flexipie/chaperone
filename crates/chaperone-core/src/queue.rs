@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bots::{self, Bot};
+use crate::bots::{self, Bot, BotRun};
 use crate::checks::{NOTE_CHARS, Recorded, check_event, line_break, one_line, recorded};
 use crate::full_send::{self, FullSend};
 use crate::ledger::{
@@ -364,8 +364,14 @@ pub struct Unprompted {
     /// The herdr workspace, as `spawn` names it.
     pub session: String,
     pub worktree: String,
+    /// The tries that failed; a dialog is none, as its answer can still start the lane.
     pub failed: u32,
+    /// Its newest failure is a [`DIALOG`].
+    pub asks: bool,
 }
+
+/// How the reason starts when the agent waits for an answer.
+pub const DIALOG: &str = "its agent shows a prompt of its own";
 
 impl Unprompted {
     pub fn prompt(&self) -> String {
@@ -373,7 +379,11 @@ impl Unprompted {
     }
 }
 
-const NO_PROMPT: &str = "l.status = 'claimed' AND l.last_heartbeat_at IS l.claimed_at";
+pub(crate) const NO_PROMPT: &str = "status = 'claimed' AND last_heartbeat_at IS claimed_at";
+
+/// With [`NO_PROMPT`], the end of a bot's run, whatever its agent does: nobody else would end it.
+pub(crate) const LAPSED: &str =
+    "(l.source = 'bot' AND l.lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
 
 pub(crate) const MERGED: &str =
     "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
@@ -477,6 +487,18 @@ impl Ledger {
         let mut known = self.bot_repos()?.into_iter();
         let known = known.find(|(r, _)| r.eq_ignore_ascii_case(repo));
         let repo = known.as_ref().map_or(repo, |(known, _)| known);
+        let its =
+            |r: &BotRun| bots::of_key(&r.key) == Some(bot.id) && r.repo.eq_ignore_ascii_case(repo);
+        for run in self.bot_runs()?.into_iter().filter(its) {
+            let Some(why) = run.error else { continue };
+            if run.status == "queued" {
+                let _ = self.queue_remove(actor, &run.key, false)?;
+            }
+            for id in self.spawns_items(&run.key, "status = 'claimed'")? {
+                // Refused while its lease is live: the next run that is queued ends it then.
+                let _ = self.work_cancel(actor, id, Some(why.clone()), None, None, false)?;
+            }
+        }
         let cause = Cause {
             why: format!("a run of the bot {}, which Chaperone ships", bot.id),
             ..Cause::default()
@@ -794,6 +816,7 @@ impl Ledger {
     }
 
     pub fn queue_unprompted(&self) -> Result<Vec<Unprompted>, LedgerError> {
+        const WHY: &str = "json_extract(payload_json, '$.why')";
         let of = |kind: &str| {
             format!(
                 "FROM events WHERE kind = '{kind}' AND at >= l.claimed_at
@@ -804,8 +827,9 @@ impl Ledger {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT l.id, l.source_id, coalesce({LANE_REPO}, ''), coalesce(l.agent, ''),
                     coalesce(l.session, ''), coalesce(l.worktree_path, ''),
-                    (SELECT count(*) {failed})
-               FROM lanes l WHERE {NO_PROMPT} AND l.source_id IS NOT NULL
+                    (SELECT count(*) {failed} AND {WHY} NOT LIKE '{DIALOG}%'),
+                    coalesce((SELECT {WHY} LIKE '{DIALOG}%' {failed} ORDER BY id DESC LIMIT 1), 0)
+               FROM lanes l WHERE {NO_PROMPT} AND NOT coalesce({LAPSED}, 0) AND l.source_id IS NOT NULL
                 AND EXISTS (SELECT 1 {started}) ORDER BY l.id"
         ))?;
         let rows = stmt.query_map([], |r| {
@@ -817,6 +841,7 @@ impl Ledger {
                 session: r.get(4)?,
                 worktree: r.get(5)?,
                 failed: r.get(6)?,
+                asks: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -926,6 +951,8 @@ impl Ledger {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let unstarted = bots::unstarted(&tx)?;
+        running.retain(|r| !unstarted.iter().any(|u| u.over && u.work_id == r.work_id));
         let spec = SPEC_FOR_KEY.replace("?1", "queue_items.key");
         let mut items = tx
             .prepare(&format!(

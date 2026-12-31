@@ -14,6 +14,7 @@ use chaperone_core::work::{
     repo_slug_ok,
 };
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::holds;
 use crate::machines::{ALL_LANES, LANES, Machines, unread};
@@ -355,7 +356,8 @@ fn graphql(query: &str) -> Read {
 }
 
 /// A lane's name as spawn makes it: the key lowercased, `<repo>-<N>` for
-/// `owner/repo#N`, other characters as `-`, at most 40.
+/// `owner/repo#N`, other characters as `-`. One herdr refuses (it takes
+/// `[a-z][a-z0-9_-]{0,31}`) is cut, with a hash of the whole in its place.
 fn lane_name(key: &str) -> String {
     let key = match key.split_once('/') {
         Some((_, rest)) if rest.contains('#') => rest.replacen('#', "-", 1),
@@ -369,7 +371,16 @@ fn lane_name(key: &str) -> String {
             name.push('-');
         }
     }
-    name.chars().take(40).collect()
+    let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    if name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(safe)
+    {
+        return name;
+    }
+    let (start, hash) = (&name[..name.len().min(18)], Sha256::digest(&name));
+    let hash: String = hash[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("lane-{}-{hash}", start.replace('.', "-"))
 }
 
 /// `agents` is None when herdr was not asked or did not answer.
@@ -379,7 +390,9 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
     let name = lane_name(&key);
     let in_workspace =
         |a: &&Value| w.session.is_some() && a["workspace_id"].as_str() == w.session.as_deref();
-    let by_name = |a: &&Value| !name.is_empty() && a["name"] == name.as_str();
+    // One claimed before the rule changed has the name of its claim.
+    let names = [w.agent.as_deref(), Some(&name)];
+    let by_name = |a: &&Value| a["name"].is_string() && names.contains(&a["name"].as_str());
     let mut missing: Vec<&str> = Vec::new();
     if asks(l).any(|(alias, what, _)| github[alias][what].is_null()) {
         missing.push("github");
@@ -986,13 +999,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runs_of_a_bot_have_two_names_in_a_repo_with_a_long_one() {
-        let repo = format!("owner/{}", "r".repeat(40));
+    fn herdr_takes_every_lanes_name_and_no_two_share_one() {
+        let long = "a-repository-with-quite-a-long-name";
+        let named = [
+            ("CORE-123".into(), "core-123"),
+            ("o/r#1".into(), "r-1"),
+            // 32 characters, then 33.
+            (
+                "o/abcdefghijklmnopqrstuvwxyz-ab#12".into(),
+                "abcdefghijklmnopqrstuvwxyz-ab-12",
+            ),
+            (
+                "o/abcdefghijklmnopqrstuvwxyz-ab#123".into(),
+                "lane-abcdefghijklmnopqr-55cc8e59",
+            ),
+            (format!("Own/{long}#41"), "lane-a-repository-with--9053393c"),
+            (format!("Own/{long}#42"), "lane-a-repository-with--4c121f1a"),
+            ("o/my.app#7".into(), "lane-my-app-7-cf0c4394"),
+            ("o/my-app#7".into(), "my-app-7"),
+            ("o/2048#7".into(), "lane-2048-7-9f72f980"),
+        ];
+        for (key, name) in named {
+            assert_eq!(lane_name(&key), name, "{key}");
+        }
         for bot in BOTS {
-            let name = |at| lane_name(&run_key(&repo, bot, at));
+            let name = |at| lane_name(&run_key(&format!("owner/{long}"), bot, at));
             let one = name("2026-12-29T11:27:39.354Z");
-            assert_eq!(one.len(), 40);
-            assert_ne!(one, name("2026-12-29T11:27:40.354Z"));
+            assert_eq!(one, "lane-checks-26122911273-5d42fba5");
             assert_ne!(one, name("2026-12-29T11:27:39.355Z"));
         }
     }
