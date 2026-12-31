@@ -1745,3 +1745,82 @@ fn an_answer_counts_from_when_the_owner_typed_it() {
     chat.said(&["answer", &id, "yes"], "yes tabs");
     chat.opens_nothing(&tabs, "took their yes back");
 }
+
+#[test]
+fn a_yes_to_one_lanes_ready_readies_no_other_lane() {
+    let chat = Chat::new();
+    let ready = |id| ["work", "ready", id, "--yes"];
+    let id = chat.asked(&ready("1"));
+    chat.owner_answers(&id, "yes");
+    let hook = |command: &str| {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_chaperone"));
+        run.arg("--db").arg(chat.path("ledger.db"));
+        run.args(["hook", "pre-bash"])
+            .envs([("CHAPERONE_WORK", "1"), ("DAISY_AGENT", "lane")])
+            .env("DAISY_SESSION", "lane")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        let mut child = run.spawn().unwrap();
+        let input = json!({"tool_input": {"command": command}}).to_string();
+        let mut stdin = child.stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, input.as_bytes()).unwrap();
+        drop(stdin);
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    assert_eq!(hook("chaperone work ready 1 --yes"), "");
+    for other in ["ready 2 --yes", "ready --yes 2", "ready $N --yes"] {
+        let out = hook(&format!("chaperone work {other}"));
+        assert!(out.contains("\"deny\""), "{other}: {out}");
+    }
+    let overridden = "kind = 'lane.ready_overridden'";
+    let (ok, why) = chat.run_with("fresh", &ready("2"), &WORK);
+    assert!(!ok && why.to_string().contains("is the owner's"), "{why}");
+    assert_eq!(chat.count(overridden), 0);
+    let (ok, out) = chat.run_with("fresh", &ready("1"), &WORK);
+    assert!(ok, "{out}");
+    let (ok, why) = chat.run_with("fresh", &ready("1"), &WORK);
+    assert!(!ok && why.to_string().contains("already used"), "{why}");
+    assert_eq!(chat.count(overridden), 1);
+}
+
+#[test]
+fn a_yes_an_older_chaperone_used_stays_used() {
+    let chat = Chat::new();
+    let direct = ["queue", "add", "o/r#8", "--direct"];
+    let id = chat.asked(&direct);
+    chat.owner_answers(&id, "yes");
+    let id: i64 = id.parse().unwrap();
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    let act = ledger.questions(None).unwrap()[0].act.clone().unwrap();
+    chat.ok("lane", &["queue", "add", "o/r#8"]);
+    let added_at = ledger.queue().unwrap().items[0].added_at.clone();
+    let said = |machine: Value| {
+        json!({"words": "yes", "act": act, "question": id,
+            "typed_at": OLD, "agent": "lane", "session": "lane", "machine": machine})
+    };
+    let marked = |said| {
+        let mark = json!({"key": "o/r#8", "repo": "o/r", "added_at": added_at, "mark": "direct", "said": said});
+        let before = chat.count("1");
+        chat.event(EventKind::QueueMarked, None, mark);
+        assert_eq!(chat.count("1"), before + 1);
+    };
+    let used = || ledger.yeses(&act).unwrap()[0].used;
+    marked(said(json!("laptop")));
+    assert!(!used(), "another machine's question has the same number");
+    marked(said(Value::Null));
+    assert!(used());
+    chat.opens_nothing(&direct, "already used");
+}
+
+#[test]
+fn an_answer_nobody_can_tell_is_the_owners_settles_no_other_question() {
+    let chat = Chat::new();
+    let tabs = adding("tabs", "o/r");
+    let (of_lane, of_repo, _) = two_questions(&chat, &tabs);
+    chat.ok("owner", &["answer", &of_lane, "yes"]);
+    let settled = format!("payload_json->>'$.answers' = {of_repo}");
+    assert_eq!(chat.count(&settled), 0);
+    chat.owner_answers(&of_repo, "yes");
+    let (ok, out) = chat.lane(&tabs);
+    assert!(ok, "{out}");
+}

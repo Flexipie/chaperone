@@ -201,6 +201,16 @@ impl Ledger {
     fn yeses_and_over(&self, act: &str) -> Result<(Vec<Yes>, Over), LedgerError> {
         let of = about(act);
         let mut all = self.yes_or_no(|q| about(q) == of)?;
+        // An older chaperone wrote no `used`, only the question on what it let run. A merge may be
+        // tried again.
+        let old = "SELECT max(at) FROM events WHERE payload_json->>'$.said.question' = ?1
+             AND payload_json->>'$.said.machine' IS NULL
+             AND payload_json->>'$.said.act' NOT LIKE 'the merge of %'";
+        for yes in all.iter_mut().filter(|y| y.act == act && y.over.is_none()) {
+            let at: Option<String> = self.conn().query_row(old, [yes.id], |r| r.get(0))?;
+            yes.used = at.is_some();
+            yes.over = at.map(|at| format!("{USED}, at {at}"));
+        }
         let mut stmt = self.conn().prepare(&format!(
             "SELECT e.id, e.payload_json, u.at, e.id IN {PUT_ASIDE} FROM events e
              LEFT JOIN events u ON u.idempotency_key = 'yes_used:' || e.id

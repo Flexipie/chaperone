@@ -24,7 +24,7 @@ injected text, but it marks text herdr types into the pane as typed by a person,
 - A yes ends when the thing is another (commit, arguments, a newer state), when the owner says no to it, or when an agent records
   that they took it back (`withdraw`), which lets nothing run and so needs no proof. The refusal says which.
 - A yes from a chat answers the open questions about that thing, and `ask` about a thing with a yes is refused.
-- The session that asked a question can `close` it with what settled it. That is no yes. The owner sees it and can still answer.
+- The session that asked a question can `close` it with what settled it. That is no yes. The owner sees it and can still answer. Until they do, a one-way one keeps the standing approval off its PR.
 - A one-way act takes two messages, with a text of the agent's between them. The owner's answer to a question with the command
   may be the first yes, and a second such question, asked after that answer, takes the place of both messages. A thing asked about as one-way is one-way.
 - The words go on the events the command writes, in the same transaction.

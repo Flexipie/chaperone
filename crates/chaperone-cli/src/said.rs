@@ -364,7 +364,10 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
                 return Ok(());
             }
         }
-        let kept = name.filter(|_| !open_to_agents(cmd));
+        // An orchestrator readies a lane up to its risk tier.
+        let readies = matches!(cmd, Cmd::Work(WorkCmd::Ready { yes: true, .. }))
+            && !orchestrates(&asked.who.resolve(), None);
+        let kept = name.filter(|_| readies || !open_to_agents(cmd));
         return match kept {
             Some(name) if by_agent(&asked.who) => {
                 asked.who.or_owner()?;

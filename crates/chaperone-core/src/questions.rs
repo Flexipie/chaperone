@@ -214,7 +214,7 @@ impl Ledger {
         Ok(all)
     }
 
-    fn questions_and_settled(
+    pub(crate) fn questions_and_settled(
         &self,
         lane: Option<(i64, &Actor)>,
     ) -> Result<Vec<Question>, LedgerError> {
@@ -678,9 +678,9 @@ impl Ledger {
             },
             |_, _, _| Ok(()),
         )?;
-        if by == "owner"
-            && !matches!(applied, Applied::Refused(_))
+        if !matches!(applied, Applied::Refused(_))
             && let Some(q) = self.question(id)?
+            && q.answer.as_ref().is_some_and(|a| a.owners)
             && let Some(act) = q.act.as_deref().filter(|_| q.says_yes(text))
         {
             self.yes_answers(actor, id, act, text)?;

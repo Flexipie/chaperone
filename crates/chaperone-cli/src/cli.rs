@@ -181,7 +181,8 @@ pub enum Cmd {
     ///
     /// For the session that asked it, or the one its lane or repo has now. The lane goes on. It is no
     /// yes: what the question asked for still needs one. The owner sees the question with your reason,
-    /// and can still answer it. A question that decides a plan cannot be closed
+    /// and can still answer it; until then a one-way one keeps the merge theirs. A question that
+    /// decides a plan cannot be closed
     Close {
         /// The question's id
         id: i64,

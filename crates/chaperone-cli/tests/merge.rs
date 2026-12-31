@@ -3485,6 +3485,27 @@ fn each_condition_of_the_standing_approval_refuses_alone() {
     lane.the_owners("its lane has not read the answer to Which one?");
 }
 
+#[test]
+fn a_one_way_question_its_lane_closed_still_stops_the_standing_approval() {
+    let lane = Risky::covered();
+    let closed = |reason: &str| {
+        let ask = ["ask", "--work", "1", "Drop it?", "--reason", reason];
+        let rest = ["--checked=c", "--to=owner", "--recommend=a", "--blocks=b"];
+        let (ok, asked) = lane.run("lane", &[&ask[..], &rest].concat());
+        assert!(ok, "{asked}");
+        let id = asked["event_id"].to_string();
+        let (ok, out) = lane.run("lane", &["close", &id, "--why", "it settled"]);
+        assert!(ok, "{out}");
+        id
+    };
+    closed("question.product");
+    assert_eq!(lane.merge_page()["merges"]["by"], "orchestrator");
+    let id = closed("question.one_way");
+    lane.the_owners("a question is open: Drop it?");
+    assert!(lane.run("owner", &["answer", &id, "no"]).0);
+    lane.the_owners("its lane has not read the answer to Drop it?");
+}
+
 /// (case overrule-mid-merge)
 #[test]
 fn an_overrule_while_ci_is_read_stops_a_standing_merge() {
