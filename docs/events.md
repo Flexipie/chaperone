@@ -129,7 +129,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `attention.recorded` | `attention record`, `ask`, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or for `asked` and `stopped` who it goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line: the question, answer or reason), and the fields below |
+| `attention.recorded` | `attention record`, `ask`, `close`, `withdraw`, a command on a yes, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or who an `asked` or `stopped` goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line), and the fields below |
 
 | Type | What happened | Its fields |
 | --- | --- | --- |

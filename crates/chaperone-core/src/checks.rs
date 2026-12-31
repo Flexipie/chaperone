@@ -1376,6 +1376,10 @@ impl Ledger {
                     Some("question.one_way") => after.max(self.newest_answer(work, false)?),
                     _ => after,
                 };
+                let after = match kind {
+                    "asked" => after.max(self.newest_closed(work)?),
+                    _ => after,
+                };
                 let canonical =
                     canonical_string(&json!({"work": work, "payload": payload, "after": after}));
                 format!("attention:{:x}", Sha256::digest(canonical))

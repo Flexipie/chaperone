@@ -1515,3 +1515,127 @@ fn a_repos_yes_to_a_commit_ends_with_an_overrule_its_use_or_another_commit() {
     chat.hand_off("1", "o/r#11", &SHA.replace('1', "2"));
     refused("was to something else");
 }
+
+#[test]
+fn a_closed_question_takes_no_older_words_and_one_way_still_two() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    chat.types("ok", "2020-01-01T00:01:00.000Z");
+    let id = chat.asked(&adding("tabs", "o/r"));
+    chat.ok("lane", &["close", &id, "--why", "w"]);
+    let older = "before there was this to approve";
+    chat.refused(&["answer", &id, "yes"], "ok", older);
+    let id = chat.ask("question.one_way");
+    chat.ok("lane", &["close", &id, "--why", "w"]);
+    chat.types("sure", AT);
+    chat.refused(&["answer", &id, "yes"], "sure", "takes a second yes");
+}
+
+#[test]
+fn a_no_holds_after_the_lane_that_asked_has_ended() {
+    let chat = Chat::new();
+    let tabs = adding("tabs", "o/r");
+    let first = chat.asked(&tabs);
+    chat.owner_answers(&first, "yes");
+    let ask = ["ask", "--work", "2", "--to", "owner", "--reason"];
+    let rest = ["question.one_way", "Sure?", "--recommend", "yes"];
+    let last = ["--checked=c", "--blocks", "all", "--"];
+    let ask = [&ask[..], &rest, &last, &tabs].concat();
+    let second = chat.ok("lane", &ask)["event_id"].to_string();
+    chat.owner_answers(&second, "no");
+    chat.opens_nothing(&tabs, "is no yes");
+    chat.ok("lane", &["work", "cancel", "2", "--reason", "r"]);
+    chat.opens_nothing(&tabs, "said no to it");
+}
+
+#[test]
+fn a_question_closed_too_early_is_asked_anew() {
+    let chat = Chat::new();
+    let first = chat.ask("question.scope");
+    chat.ok("lane", &["close", &first, "--why", "w"]);
+    let again = chat.ask("question.scope");
+    assert_ne!(first, again);
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    assert_eq!(ledger.questions(None).unwrap()[0].id.to_string(), again);
+}
+
+#[test]
+fn older_words_raise_no_limit_again_after_a_questions_yes_did() {
+    let mut chat = Chat::new();
+    let git = |args: &[&str]| {
+        let mut ran = Command::new("git");
+        ran.args(["-c", "user.name=a", "-c", "user.email=a"])
+            .args(args);
+        assert!(ran.current_dir(chat.dir.path()).status().unwrap().success());
+    };
+    git(&["init", "-q", "-b", "feat"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a"]);
+    let at = chat.dir.path().to_str().unwrap();
+    chat.ok("lane", &["work", "create", "--title", "t"]);
+    let claim = ["work", "claim", "3", "--worktree", at, "--branch", "feat"];
+    chat.ok("lane", &claim);
+    common::restamp(&chat.path("ledger.db"), 3, "lean7");
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let waive = |why| {
+        [
+            "check",
+            "waive",
+            "second-review",
+            "--work",
+            "3",
+            "--reason",
+            why,
+        ]
+    };
+    let at = chat.later();
+    chat.types("yes", &at);
+    let id = chat.asked(&waive("x"));
+    chat.owner_answers(&id, "yes");
+    let (ok, out) = chat.lane(&waive("x"));
+    assert!(ok, "{out}");
+    chat.refused(&waive("y"), "yes", "before there was this to approve");
+}
+
+#[test]
+fn a_repos_question_ends_with_the_yes_given_elsewhere() {
+    let mut chat = Chat::new();
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let on = ledger.level_set(&owner, "o/r", Level::Watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&owner, "o/r", None, "w").unwrap();
+    let session = json!(started.unwrap())["payload"]["session"].take();
+    let envs = [("DAISY_SESSION", session.as_str().unwrap())];
+    let ask = |command: &[&str]| {
+        let on = ["ask", "--repo=o/r", "--to=owner", "--reason=question.scope"];
+        let rest = [
+            "May I?",
+            "--recommend=yes",
+            "--checked=c",
+            "--blocks=all",
+            "--",
+        ];
+        let (ok, out) = chat.run_with("orchestrator", &[&on[..], &rest, command].concat(), &envs);
+        assert!(ok, "{out}");
+        out["event_id"].to_string()
+    };
+    ask(&adding("tabs", "o/r"));
+    // Refused as there is no such decision, so its yes stands.
+    let gone = ["decision", "withdraw", "999"];
+    let aside = ask(&gone);
+    chat.types("yes to both", AT);
+    chat.said(&adding("tabs", "o/r"), "yes to both");
+    let words = [&gone[..], &["--said", "yes to both"]].concat();
+    let (ok, why) = chat.lane(&words);
+    assert!(!ok && !why.contains("is the owner's"), "{why}");
+    let left = ledger.questions(None).unwrap();
+    assert_eq!(left.len(), 1, "the one whose command ran is gone");
+    let about = format!("answered:{aside}");
+    let decide = ["decide", &about, "--why", "not now"];
+    let (ok, out) = chat.run_with("orchestrator", &decide, &envs);
+    assert!(ok, "{out}");
+    chat.opens_nothing(&gone, "was put aside");
+}

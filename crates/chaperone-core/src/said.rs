@@ -182,7 +182,7 @@ impl Ledger {
     /// What the owner said to `act`, or to the same thing before it changed, oldest first.
     pub fn yeses(&self, act: &str) -> Result<Vec<Yes>, LedgerError> {
         let of = about(act);
-        let mut all = self.yes_or_no(|q| about(q) == of)?;
+        let (mut all, aside) = self.yes_or_no(|q| about(q) == of)?;
         let mut stmt = self.conn().prepare(
             "SELECT e.id, e.payload_json, u.at FROM events e
              LEFT JOIN events u ON u.idempotency_key = 'yes_used:' || e.id
@@ -205,6 +205,10 @@ impl Ledger {
                     .get::<_, Option<String>>(2)?
                     .map(|at| format!("was already used, at {at}")),
             });
+        }
+        for yes in all.iter_mut().filter(|y| aside.contains(&y.id)) {
+            let put = || "was put aside with `chaperone decide`".into();
+            yes.over.get_or_insert_with(put);
         }
         all.sort_by(|a, b| a.said.typed_at.cmp(&b.said.typed_at));
         Ok(all)

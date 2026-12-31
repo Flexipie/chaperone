@@ -211,10 +211,9 @@ impl Act {
     fn known(mut self, ledger: &Ledger, typed: &str) -> Result<(Act, Vec<Yes>), LedgerError> {
         self.thing = shown(&self.what, typed);
         let all = ledger.yeses(&self.thing)?;
-        let nos = all.iter().filter(|y| y.no && y.act == self.thing);
-        let no = nos.map(|y| y.said.typed_at.clone()).max();
+        let (no, one_way) = ledger.asked_about(&self.thing)?;
         self.no = no.max(ledger.yes_withdrawn(&self.what)?);
-        self.one_way |= ledger.asked_one_way(&self.thing)?;
+        self.one_way |= one_way;
         Ok((self, all))
     }
 
@@ -254,7 +253,11 @@ impl Act {
             y.whole || good.iter().any(after)
         };
         match good.iter().rfind(|y| !self.one_way || second(y)) {
-            Some(yes) => Ok((yes.said.clone(), good.iter().map(|y| y.id).collect())),
+            Some(yes) => {
+                let act = self.what.clone();
+                let said = Said { act, ..yes.said.clone() };
+                Ok((said, good.iter().map(|y| y.id).collect()))
+            }
             None if !good.is_empty() => Err(Some(
                 "this one is one-way, so it takes a second yes: say what you are about to do, in a \
                  question asked after that answer"
@@ -972,7 +975,12 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         }
         Cmd::Answer { id, text, .. } => {
             let id = id.1;
-            let asked = ledger.questions(None)?.into_iter().find(|q| q.id == id);
+            let closed = ledger.settled_questions()?;
+            let asked = ledger
+                .questions(None)?
+                .into_iter()
+                .chain(closed)
+                .find(|q| q.id == id);
             let asked = asked.as_ref();
             let asked = asked.map(|q| (q.asked_at.clone(), q.reason.as_deref()));
             return Ok(answering(id, text, asked));

@@ -61,10 +61,11 @@ const REPO_ASKED: &str = "q.idempotency_key >= 'repo_asked:' AND q.idempotency_k
 
 const USED: &str = "was already used";
 /// Why the yes to question `q` is no longer to be used, NULL while it is. A repo's question is shown
-/// exactly as long.
+/// exactly as long. `a` is its answer.
 const OVER: &str = "CASE
     WHEN EXISTS (SELECT 1 FROM events
-        WHERE idempotency_key IN ('yes_used:' || q.id, 'repo_read:' || q.id))
+        WHERE idempotency_key IN ('yes_used:' || q.id, 'repo_read:' || q.id,
+          'yes_used:' || json_extract(a.payload_json, '$.yes')))
       THEN 'was already used'
     WHEN EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:answered:' || q.id)
       THEN 'was put aside with `chaperone decide`' END";
@@ -138,9 +139,9 @@ pub struct Answer {
     /// `terminal` or `ui`; None from a chat.
     #[serde(skip)]
     from: Option<String>,
-    /// It passes on a yes to the same thing, given elsewhere.
+    /// The yes to the same thing, given elsewhere, that it passes on.
     #[serde(skip)]
-    passed_on: bool,
+    passes_on: Option<i64>,
     /// `chaperone answer` wrote it and the lane has not read it. An answer
     /// `attention record` wrote is one its caller already gave the lane.
     pub unread: bool,
@@ -270,7 +271,7 @@ impl Ledger {
                         at: r.get(6)?,
                         owners: a["by"] == "owner" && !(a["from"].is_null() && a["said"].is_null()),
                         from: text(&a, "from"),
-                        passed_on: a["yes"].is_i64(),
+                        passes_on: a["yes"].as_i64(),
                         unread: r.get::<_, Option<i64>>(1)?.is_none()
                             || a["to_lane"] == true && !r.get::<_, bool>(8)?,
                     })
@@ -313,14 +314,22 @@ impl Ledger {
         Ok(first_answer(self.conn(), id)?.map(|(first, _)| first))
     }
 
-    /// The answers to the questions with a command `of` accepts, as far as their lane or repo is open.
-    pub(crate) fn yes_or_no(&self, of: impl Fn(&str) -> bool) -> Result<Vec<Yes>, LedgerError> {
+    /// The answers to the questions with a command `of` accepts, as far as their lane or repo is open,
+    /// and the yeses given elsewhere that were put aside through one.
+    pub(crate) fn yes_or_no(
+        &self,
+        of: impl Fn(&str) -> bool,
+    ) -> Result<(Vec<Yes>, Vec<i64>), LedgerError> {
         let mut asked = self.questions(None)?;
         asked.retain(|q| q.work_id.is_some());
         asked.extend(self.repo_questions("true", params![])?);
+        let aside = asked
+            .iter()
+            .filter(|q| q.over.as_deref().is_some_and(|o| o != USED));
+        let aside = aside.filter_map(|q| q.answer.as_ref()?.passes_on).collect();
         let yes = |q: Question| {
             let (act, answer) = (q.act.clone()?, q.answer.clone()?);
-            if !of(&act) || answer.passed_on {
+            if !of(&act) || answer.passes_on.is_some() {
                 return None;
             }
             let no = answer.owners && !q.says_yes(&answer.text);
@@ -348,15 +357,25 @@ impl Ledger {
                 over: q.over.or((!answer.owners).then(|| unsure.into())),
             })
         };
-        Ok(asked.into_iter().filter_map(yes).collect())
+        Ok((asked.into_iter().filter_map(yes).collect(), aside))
     }
 
-    /// Whether a question about `act` that is not over says it is one-way. One its asker closed still does.
-    pub fn asked_one_way(&self, act: &str) -> Result<bool, LedgerError> {
-        let asked = self.questions_and_settled(None)?;
+    /// When the owner last answered no to `act`, and whether a question about it that is not over says
+    /// it is one-way. Both hold when the asker closed the question, or its lane or repo ended.
+    pub fn asked_about(&self, act: &str) -> Result<(Option<String>, bool), LedgerError> {
+        let from = format!(
+            "FROM events q LEFT JOIN lanes l ON l.id = q.lane_id LEFT JOIN events a ON a.id = {ANSWER}
+             WHERE {ASKED} AND json_extract(q.payload_json, '$.act') = ?1"
+        );
+        let asked = self.questions_from(&from, [act])?;
+        let no = asked.iter().filter_map(|q| {
+            let answer = q.answer.as_ref()?;
+            let no = answer.owners && !q.says_yes(&answer.text);
+            no.then(|| answer.at.clone())
+        });
         let one_way = |q: &Question| q.reason.as_deref() == Some("question.one_way");
-        let mut same = asked.iter().filter(|q| q.act.as_deref() == Some(act));
-        Ok(same.any(|q| q.over.is_none() && one_way(q)))
+        let is_one_way = asked.iter().any(|q| q.over.is_none() && one_way(q));
+        Ok((no.max(), is_one_way))
     }
 
     /// Answers every open question about `act` with the `yes` the owner gave to it elsewhere.
@@ -458,12 +477,12 @@ impl Ledger {
         Ok(recorded(applied, lane))
     }
 
-    /// The newest event after which `repo`'s orchestrator asks the same question anew: an answer, or
-    /// a switch of the repo, which closed the ones before it.
+    /// The newest event after which `repo`'s orchestrator asks the same question anew: an answer, a
+    /// close, or a switch of the repo, which closed the ones before it.
     pub(crate) fn repo_asks_anew(&self, repo: &str) -> Result<Option<i64>, LedgerError> {
         let sql = "SELECT max(id) FROM events WHERE lane_id IS NULL
              AND (kind = 'orchestrator.switched' OR kind = 'attention.recorded'
-               AND json_extract(payload_json, '$.type') = 'answered')
+               AND json_extract(payload_json, '$.type') IN ('answered', 'closed'))
              AND json_extract(payload_json, '$.repo') = ?1 COLLATE NOCASE";
         Ok(self.conn().query_row(sql, [repo], |r| r.get(0))?)
     }
@@ -486,6 +505,13 @@ impl Ledger {
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A question its asker closed is asked anew in the same words.
+    pub(crate) fn newest_closed(&self, work: i64) -> Result<Option<i64>, LedgerError> {
+        let sql = "SELECT max(id) FROM events WHERE lane_id = ?1 AND kind = 'attention.recorded'
+             AND json_extract(payload_json, '$.type') = 'closed'";
+        Ok(self.conn().query_row(sql, [work], |r| r.get(0))?)
     }
 
     /// A plan refused before a lane has the item, or a command a yes let run, is asked about again, maybe in the same words.
