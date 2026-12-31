@@ -406,10 +406,13 @@ fn answer(
                     return None;
                 }
                 let questions = ledger.questions(Some((work, &actor))).ok()?;
-                let asked = questions.iter().filter(|q| q.work_id == work).any(|q| {
-                    let answer = q.answer.as_ref();
-                    answer.is_none_or(|a| a.at > item.updated_at)
-                });
+                let asked = questions
+                    .iter()
+                    .filter(|q| q.work_id == Some(work))
+                    .any(|q| {
+                        let answer = q.answer.as_ref();
+                        answer.is_none_or(|a| a.at > item.updated_at)
+                    });
                 (!asked).then(|| {
                     format!(
                         "This lane needs someone, and no question of this lane is \

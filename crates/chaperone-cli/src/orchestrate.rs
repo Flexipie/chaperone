@@ -151,9 +151,24 @@ fn read(
     let mut owner = Vec::new();
     let mut questions = ledger.questions(None)?;
     let of_item = |key: &str, i: &QueueItem| ours(&i.repo) && i.key.eq_ignore_ascii_case(key);
+    for q in questions.extract_if(.., |q| q.work_id.is_none()) {
+        if !q.repo.as_deref().is_some_and(ours) {
+            continue;
+        }
+        let Some(a) = &q.answer else {
+            owner.push(line(&question_row(ledger, &q)?, ""));
+            continue;
+        };
+        let (asked, act) = (&q.question, q.act.as_deref().unwrap_or_default());
+        let line = format!(
+            "the {}: {}  (asked: {asked})  the command: {act}",
+            a.by, a.text
+        );
+        thing(format!("answered:{}", q.id), &a.at, &line)?;
+    }
     questions.retain(|q| {
         let queued = |key: &String| queue.items.iter().any(|i| of_item(key, i));
-        ids.contains(&q.work_id) || q.key.as_ref().is_some_and(queued)
+        q.work_id.is_some_and(|w| ids.contains(&w)) || q.key.as_ref().is_some_and(queued)
     });
     let refused: Vec<_> = (queue.items.iter())
         .filter(|i| i.stage != "ready")
@@ -162,7 +177,7 @@ fn read(
     let hour_ago = ledger.orchestrator_lease_ago()?;
     let answered = questions.iter().filter_map(|q| {
         let at = &q.answer.as_ref()?.at;
-        (*at > hour_ago).then(|| (q.work_id, at.clone()))
+        (*at > hour_ago).then(|| Some((q.work_id?, at.clone())))?
     });
     let answered: Vec<_> = answered.collect();
     let mut decisions: Vec<String> = questions
@@ -221,7 +236,7 @@ fn read(
         row["order"] = json!(overlap::said(&orders, w.id).map(|(_, text)| text));
         lanes.push(line(&row, ""));
         let told = |(work, at): &(i64, String)| *work == w.id && *at > w.updated_at;
-        let open = questions.iter().any(|q| q.work_id == w.id);
+        let open = questions.iter().any(|q| q.work_id == Some(w.id));
         let asked = open || answered.iter().any(told);
         if on_mac.is_some() {
             continue;
@@ -1012,6 +1027,7 @@ fn names(ids: &[&str]) -> String {
         ) {
             ("queued", key) => format!("queued {key}"),
             ("question", id) => format!("question {id}"),
+            ("answered", id) => format!("the answer to question {id}"),
             ("replan", id) => format!("the plan refused in question {id}"),
             ("overruled", id) => format!("overruled choice {id}"),
             ("unreliable", _) => "an unreliable test".into(),

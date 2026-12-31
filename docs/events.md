@@ -133,10 +133,10 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Type | What happened | Its fields |
 | --- | --- | --- |
-| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets the lane run) |
-| `answered` | Its answer; the first stands | `answers` (the `asked` event), and from `answer` `to_lane` (true), optional `why` (a choice made for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` event with the words) |
+| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets the asker run) |
+| `answered` | Its answer; the first stands | `answers` (the `asked` event), and from `answer` `to_lane`, optional `why` (a choice made for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` event with the words) |
 | `told` | `decide --tell` told a lane | `about` (the wake line), `to_lane` (true), `why`, or `changes_nothing` |
-| `read` | The answer reached the lane | `answers` (or the `told`) |
+| `read` | The answer reached the lane, or its command ran | `answers` (or the `told`) |
 | `prompted` | A prompt reached the lane | `body` (from `hook prompt` only: the prompt on one line, at most 4000 characters) |
 | `nudged`, `revived` | The lane was told to go on, or started again | on the nudge of a quiet lane whose command runs, `pid` (that command's) |
 | `sent_back` | The lane was sent back | `round` |
@@ -144,6 +144,8 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |
 | `step` | The owner's word on a step after a merge; the first stands | `pr`, `what`, `answer` (`done` or `not_needed`) |
 | `settled`, `resumed` | A finished lane is done with what it was told, or works again | `after` (the event it was told by, or the `settled`), `commit` (the branch's head) |
+
+Those of `ask --repo` have `repo` and no lane.
 
 ### No longer used
 

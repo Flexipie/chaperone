@@ -27,7 +27,7 @@ use crate::decision;
 use crate::hook::sent_by_tool;
 use crate::machines::{Machines, Remote, SAID_FLAG};
 use crate::merge::{NAMELESS, from_another, in_agent_session};
-use crate::output::CliError;
+use crate::output::{CliError, Outcome};
 use crate::plans::Clock;
 use crate::work::resolve_repo;
 
@@ -123,6 +123,18 @@ impl Asked {
                 agent: own(agent),
                 session: own(text("session")),
             },
+        }
+    }
+
+    /// The command ran: a repo's question it was asked in waits no more. A merge that only joined a
+    /// merge queue may be dropped there, and is then tried again on the same yes.
+    pub fn ran(&self, db: &Path, done: &Outcome) {
+        let queued = matches!(done, Outcome::One(out) if out["done_by"] == "queued");
+        if let (false, Some(id), Some(owner)) = (queued, self.question, owner())
+            && let Ok(ledger) = Ledger::open(db)
+        {
+            // The command is done either way; at worst its orchestrator is asked to decide on it.
+            let _ = ledger.repo_answer_used(&owner, id);
         }
     }
 
@@ -494,6 +506,9 @@ fn yes<'a>(
         ));
     }
     let older = |than: &Option<String>| than.as_ref().is_some_and(|at| answer.at <= *at);
+    if let Some(over) = &q.over {
+        return Err(format!("the answer to question {id} {over}"));
+    }
     if older(used) {
         return Err(format!("the answer to question {id} was already used"));
     }
@@ -519,7 +534,8 @@ fn answered(
     };
     let q = mine.iter().find(|q| q.id == id).ok_or_else(|| {
         no(format!(
-            "question {id} is not one this session asked on an open lane it holds"
+            "question {id} is not one this session asked on an open lane it holds, or an \
+             orchestrator asked of the repo it is the orchestrator of"
         ))
     })?;
     let answer = yes(q, act, asks, &used).map_err(no)?;
@@ -830,7 +846,10 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
     let (what, since) = match cmd {
         Cmd::Approve { work, .. } | Cmd::Merge { work, .. } => {
             let item = ledger.work_get(*work, &ledger.now()?)??;
-            merge(cmd, *work, item.pr_ref, handed(ledger, *work)?)?
+            let (what, at) = merge(cmd, *work, item.pr_ref, handed(ledger, *work)?)?;
+            let ended = ledger.approval_ended(*work)?;
+            let ended = ended.map(|id| ledger.event_at(id)).transpose()?.flatten();
+            (what, at.max(ended))
         }
         Cmd::Answer { id, text, .. } => {
             let id = id.1;

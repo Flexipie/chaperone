@@ -15,6 +15,7 @@ use chaperone_core::orchestrators::Choice;
 use chaperone_core::overlap;
 use chaperone_core::questions::{Builds, Question};
 use chaperone_core::review::{self, HighRisk};
+use chaperone_core::risk::orchestrates;
 use chaperone_core::room;
 use chaperone_core::standing::StandingMerge;
 use chaperone_core::steps::one_spaced;
@@ -22,6 +23,7 @@ use chaperone_core::work::{LaneRow, WorkItem, is_terminal, pr_ref_ok};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
+use crate::checks::refuse;
 use crate::cleanup;
 use crate::cli::{ActorArgs, AskArgs};
 use crate::holds;
@@ -35,7 +37,7 @@ use crate::queue::Others;
 use crate::quiet::Watch;
 use crate::said;
 use crate::suites;
-use crate::work::{items, one, value};
+use crate::work::{items, one, resolve_repo, value};
 
 /// The order rows are listed in.
 const GROUPS: &[&str] = &[
@@ -47,9 +49,18 @@ const CHOICES: usize = 20;
 
 pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliError> {
     let actor = args.actor.resolve();
+    if args.repo.is_none() && !args.command.is_empty() && orchestrates(&actor, None) {
+        return Err(refuse(
+            "an orchestrator cannot use the yes to a command on a lane: ask with `chaperone ask \
+             --repo <repo> ... -- <command>`"
+                .into(),
+        ));
+    }
+    let repo = args.repo.map(resolve_repo).transpose()?;
     let work = match (args.work, &args.key) {
         (Some(work), _) => work,
-        (None, key) => orchestrate::work_for(ledger, &actor, key.as_deref().unwrap_or_default())?,
+        (None, Some(key)) => orchestrate::work_for(ledger, &actor, key)?,
+        (None, None) => 0,
     };
     let act = match args.command.is_empty() {
         true => None,
@@ -57,6 +68,7 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
     };
     let input = AttentionInput {
         work,
+        repo,
         act,
         kind: "asked".into(),
         by: args.to,
@@ -102,7 +114,12 @@ pub fn answer(
         None => {
             let nothing = changes_nothing.then_some(Builds::Nothing);
             let builds = why.map(Builds::Other).or(nothing);
-            answer_as(ledger, id, text, by, builds, from, &actor.or_owner()?)
+            let answered = answer_as(ledger, id, text, by, builds, from, &actor.or_owner()?)?;
+            let mut open = ledger.questions(None)?.into_iter();
+            if let Some(q) = open.find(|q| q.id == id && q.work_id.is_none()) {
+                machines.wake(ledger, &q.repo.unwrap_or_default());
+            }
+            Ok(answered)
         }
     }
 }
@@ -160,7 +177,20 @@ pub fn answer_as(
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
     let answered = ledger.question_answer(actor, by, id, text, builds, from)??;
-    let told = tell(ledger, id, answered.work_id.unwrap_or_default());
+    let told = match answered.work_id {
+        Some(work) => tell(ledger, id, work),
+        None => {
+            let repo = answered.payload.repo.as_deref();
+            let mut on = ledger.orchestrators()?.into_iter();
+            Err(
+                match on.any(|o| Some(&*o.repo) == repo && o.paused_at.is_some()) {
+                    true => "its repo's orchestrator is paused: it is told once you resume it",
+                    false => "its repo's orchestrator is woken for it",
+                }
+                .into(),
+            )
+        }
+    };
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());
     out["tell_error"] = json!(told.err());
@@ -282,7 +312,7 @@ pub fn rows(
         if lane.merged_at.is_some() {
             continue;
         }
-        let asked = questions.iter().any(|q| q.work_id == lane.item.id);
+        let asked = questions.iter().any(|q| q.work_id == Some(lane.item.id));
         if let Some(why) = &lane.refused {
             rows.push(lane_row(&lane, "needs you", Some(why)));
         } else if let Some((state, why)) = suites::of_lane(ledger, &lane)? {
@@ -329,11 +359,19 @@ pub fn rows(
         }
     }
     for q in questions {
-        let item = ledger.work_get(q.work_id, &now)?;
-        let queued = item.is_ok_and(|w| w.status == "queued");
+        let queued = match q.work_id {
+            Some(work) => ledger
+                .work_get(work, &now)?
+                .is_ok_and(|w| w.status == "queued"),
+            None => false,
+        };
         if q.answer.is_none() || !queued {
             let mut row = question_row(ledger, &q)?;
-            if q.to == "orchestrator" && q.answer.is_none() && !ledger.orchestrator_on(q.work_id)? {
+            if q.to == "orchestrator"
+                && q.answer.is_none()
+                && let Some(work) = q.work_id
+                && !ledger.orchestrator_on(work)?
+            {
                 let nobody =
                     "no orchestrator runs for its repo: the lane waits for one, or for you";
                 row["nobody"] = json!(nobody);
@@ -643,8 +681,14 @@ pub(crate) fn question_row(ledger: &Ledger, q: &Question) -> Result<Value, CliEr
         None => "open",
     };
     let mut row = value(q)?;
-    let item = ledger.work_get(q.work_id, &ledger.now()?)??;
-    let decide = Decide::question(ledger, q, &item)?;
+    let item = match q.work_id {
+        Some(work) => Some(ledger.work_get(work, &ledger.now()?)??),
+        None => {
+            row["key"] = json!(q.repo);
+            None
+        }
+    };
+    let decide = Decide::question(ledger, q, item.as_ref())?;
     row["cause"] = json!(decide.why);
     row["decide"] = value(decide)?;
     row["group"] = json!("question");

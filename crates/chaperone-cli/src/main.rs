@@ -86,7 +86,11 @@ fn main() {
     let format = cli.format;
     let mut meta = meta;
     let name = cli.cmd.as_ref().and_then(Cmd::write_name);
+    let db = cli.db.clone();
     let result = run(cli, no_format, &asked, &mut meta).map_err(|e| said::hint(e, name, &asked));
+    if let (Ok(done), Ok(db)) = (&result, db.map_or_else(default_db, Ok)) {
+        asked.ran(&db, done);
+    }
     finish(result, &meta, format, started)
 }
 
