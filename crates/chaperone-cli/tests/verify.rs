@@ -2915,14 +2915,43 @@ fn every_review_of_a_high_risk_change_may_find_such_a_line() {
         let first = format!("{STALE}- `docs/spec.md:1`: line 1 is old. Now: it adds 1\n");
         assert!(body.contains(&first), "{body}");
 
+        std::fs::write(at.join("nopatch"), "").unwrap();
         assert_eq!(lane.starts(), 1);
         lane.high_risk_ends(1);
         assert!(lane.is_ready());
         assert_eq!(lane.high("line 2 is old")["blocks"], false);
+
+        // GitHub took no new text: the next `queue run` writes it.
+        assert_eq!(lane.starts(), 1, "the error is listed");
+        for left in ["nopatch", "gh.log"] {
+            std::fs::remove_file(at.join(left)).unwrap();
+        }
+        assert_eq!(lane.starts(), 0);
         let log = std::fs::read_to_string(at.join("gh.log")).unwrap();
         let both = first + "- `docs/spec.md:2`: line 2 is old. Now: it adds 2\n";
         assert!(log.contains(&both), "{log}");
     }
+}
+
+/// The check says it is the main review's line, but names one in a file agents may edit.
+#[test]
+fn a_line_an_agent_may_correct_is_not_quieted_by_one_it_may_not() {
+    let lane = claimed_on(json!([]), HIGH);
+    off_limits(&lane);
+    let main = json!([kinded(stale("risk", 1), "rule")]);
+    let other = json!([{"severity": "risk", "title": "both are old", "body": "b",
+        "path": "docs/api.md", "line": 5, "yes_is_bug": false}]);
+    let ruled = json!({"rulings": [{"key": found_key("claude", "docs/api.md", "both are old"),
+        "verdict": "verified", "why": "docs/api.md:5", "out_of_date": "it adds 5",
+        "same_as": found_key("lean", "docs/spec.md", "line 1 is old"),
+        "path": "docs/api.md", "line": 5}]});
+    let mut runs = checking(seconded(lean("yes", main, json!([])), other), &[]);
+    runs[0] = says(CHECKS, ruled);
+    script(&lane, &runs);
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"]["check"], "review");
 }
 
 #[test]

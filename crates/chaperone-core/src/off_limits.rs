@@ -60,9 +60,8 @@ pub(crate) fn settle<'a>(found: impl IntoIterator<Item = &'a mut Finding>, facts
         let now = words.collect::<Vec<_>>().join(" ");
         let path = f.path.as_deref().unwrap_or_default();
         let off_limits = names(facts, path);
-        let owners = f.title.to_lowercase().starts_with("owner:");
         let line = f.rest.get("line").is_some_and(Value::is_u64);
-        if now.is_empty() || !off_limits || !line || owners || f.severity == "blocker" {
+        if now.is_empty() || !off_limits || !line || owners(f) || f.severity == "blocker" {
             continue;
         }
         let own = std::mem::replace(&mut f.severity, "improvement".into());
@@ -102,6 +101,21 @@ pub(crate) fn settle_ruled(f: &mut Finding, ruling: &Ruling, facts: &Facts) {
     if told.rest.contains_key(FIELD) {
         *f = told;
     }
+}
+
+/// Whether [`settle_ruled`] left `f` blocking only for want of a line, which `first`, settled in
+/// the same file, has.
+pub(crate) fn repeats(f: &Finding, ruling: &Ruling, first: &Finding) -> bool {
+    let now = ruling.out_of_date.as_deref().unwrap_or_default();
+    first.rest.contains_key(FIELD)
+        && !now.trim().is_empty()
+        && ruling.line.is_none()
+        && ruling.path == first.path
+        && !owners(f)
+}
+
+fn owners(f: &Finding) -> bool {
+    f.title.to_lowercase().starts_with("owner:")
 }
 
 #[cfg(test)]

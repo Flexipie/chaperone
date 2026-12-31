@@ -54,6 +54,10 @@ pub fn start(ledger: &Ledger, db: &Path) -> Value {
         for lane in ledger.lanes(&ledger.now()?, false, None)? {
             let free = lane.progress.running_check.is_none();
             let Some(head) = due(ledger, &lane)?.filter(|_| free) else {
+                if let Err(e) = name_stale(ledger, db, &lane) {
+                    let why = ErrorBody::from_cli(&e).message;
+                    started.push(json!({"work_id": lane.item.id, "pr_body_error": why}));
+                }
                 continue;
             };
             let work = lane.item.id.to_string();
@@ -73,21 +77,46 @@ pub fn start(ledger: &Ledger, db: &Path) -> Value {
     )
 }
 
-fn due(ledger: &Ledger, lane: &LaneRow) -> Result<Option<String>, CliError> {
+/// Writes the PR text of a ready lane again while it lacks a line this review found out of date:
+/// the review's own write comes once, and may have failed.
+fn name_stale(ledger: &Ledger, db: &Path, lane: &LaneRow) -> Result<(), CliError> {
     let item = &lane.item;
-    let board = lane.board.as_ref().filter(|b| b.ready);
-    let handoff = board.and_then(|b| b.handoff.as_ref());
-    let handed = handoff.and_then(|h| h.handoff.commit.as_deref());
-    let open = item.pr_ref.is_some() && lane.merged_at.is_none();
-    let Some(handed) = handed.filter(|_| open) else {
-        return Ok(None);
+    let (Some(handed), Some(pr)) = (handed(lane), item.pr_ref.as_deref()) else {
+        return Ok(());
     };
-    if !to_come(ledger, item, handed)? {
-        return Ok(None);
+    let mut found = ledger.lane_findings(item.id)?.into_iter();
+    if !found.any(|f| f.check == HIGH_RISK && f.out_of_date.is_some()) {
+        return Ok(());
     }
+    match on_head(item, handed) {
+        Some(head) => same_steps(ledger, db, item, pr, &head),
+        None => Ok(()),
+    }
+}
+
+/// The commit a ready lane with an open PR handed off.
+fn handed(lane: &LaneRow) -> Option<&str> {
+    let board = lane.board.as_ref().filter(|b| b.ready)?;
+    let open = lane.item.pr_ref.is_some() && lane.merged_at.is_none();
+    let commit = board.handoff.as_ref()?.handoff.commit.as_deref();
+    commit.filter(|_| open)
+}
+
+/// The lane's head in full, when it is still on `handed`.
+fn on_head(item: &WorkItem, handed: &str) -> Option<String> {
     let head = observed_head(item.worktree_path.as_deref(), item.branch.as_deref());
     let head = head.ok().flatten();
-    Ok(head.filter(|head| sha_prefix_eq(handed, head, 7..=40, false)))
+    head.filter(|head| sha_prefix_eq(handed, head, 7..=40, false))
+}
+
+fn due(ledger: &Ledger, lane: &LaneRow) -> Result<Option<String>, CliError> {
+    let Some(handed) = handed(lane) else {
+        return Ok(None);
+    };
+    if !to_come(ledger, &lane.item, handed)? {
+        return Ok(None);
+    }
+    Ok(on_head(&lane.item, handed))
 }
 
 /// `check run high-risk-review`, its caller holding the lane's run lock: on the commit `verify`

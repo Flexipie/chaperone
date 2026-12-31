@@ -151,7 +151,10 @@ impl Ledger {
             return Ok(Some(format!("the high-risk review has not read {at}")));
         }
         for f in self.lane_findings(work)? {
-            let left = f.check == HIGH_RISK && !["fixed", "refuted"].contains(&&*f.status);
+            // The lane may not correct a line out of date there: the PR text names it.
+            let left = f.check == HIGH_RISK
+                && f.out_of_date.is_none()
+                && !["fixed", "refuted"].contains(&&*f.status);
             if left || f.risk() && f.status == "waived" {
                 let (status, title) = (&f.status, &f.title);
                 return Ok(Some(format!("a review's finding is {status}: {title}")));

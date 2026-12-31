@@ -3245,6 +3245,20 @@ fn a_high_risk_pr_that_passed_everything_merges_under_the_standing_approval() {
     assert_eq!(lane.rows("brief")["standing_merges"], json!([]));
 }
 
+/// Nobody in the lane may correct such a line, so it settles nothing by staying open.
+#[test]
+fn a_line_out_of_date_in_a_file_agents_may_not_edit_leaves_the_standing_approval() {
+    for (now, covered) in [(json!("it adds"), true), (Value::Null, false)] {
+        let lane = Risky::passed(STANDING);
+        let found = json!([{"finding_key": "k", "severity": "improvement", "title": "old",
+            "body": "b", "path": "docs/spec.md", "line": 1, "out_of_date": now}]);
+        lane.high_risk(doors(&[]), found);
+        let by = lane.merge_page()["merges"]["by"].clone();
+        assert_eq!(by == "orchestrator", covered, "{by}");
+        assert_eq!(lane.shell(false, &ORCHESTRATOR, &MERGE).0, covered);
+    }
+}
+
 /// A PR stacked on another and then retargeted merges the layer below too, which nobody read.
 #[test]
 fn the_standing_approval_covers_no_pr_a_check_read_on_another_branch() {

@@ -755,12 +755,7 @@ fn store_confirmed<'a>(
             if let Some(names) = names.as_array_mut().filter(|n| !n.contains(&by)) {
                 names.push(by);
             }
-            // The same line out of date, whatever place this one gave.
-            let stale = r
-                .out_of_date
-                .as_deref()
-                .is_some_and(|now| !now.trim().is_empty())
-                && first.rest.contains_key(off_limits::FIELD);
+            let stale = off_limits::repeats(&f, r, first);
             if blocks(&f.severity) && !blocks(&first.severity) && !stale {
                 let own = std::mem::replace(&mut first.severity, f.severity);
                 first.rest.entry("raised_as").or_insert(json!(own));
