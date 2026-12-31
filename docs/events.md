@@ -36,7 +36,7 @@ One row in `events`. The log is the truth, and every other table is a fold of it
 
 ## The owner's words
 
-An event of a command an agent ran on the owner's yes (`--said`, `--asked`) has `said`:
+An event of a command an agent ran on the owner's yes has `said`:
 
 | Field | Meaning |
 | --- | --- |
@@ -44,9 +44,9 @@ An event of a command an agent ran on the owner's yes (`--said`, `--asked`) has 
 | `act` | The one thing approved |
 | `typed_at` | When they typed or answered it |
 | `agent`, `session` | Who it was given through |
-| `message`, `chat` | `--said`: the transcript's message id and the agent CLI's session id |
-| `machine` | `answer`, `step`, `decision`, `merge` or `approve` from another machine: which checked the words; `chat`, `agent`, `session` and `typed_at` are its |
-| `question` | `--asked`: the question's event id, in place of `message` and `chat` |
+| `message`, `chat` | From a chat: the message's id and the agent CLI's session id |
+| `machine` | From another machine: which checked the words; `chat`, `agent`, `session` and `typed_at` are its |
+| `question`, `from` | From an answer: its question, and `terminal` or `ui` |
 
 ## M1 kinds
 
@@ -129,23 +129,26 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `attention.recorded` | `attention record`, `ask`, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or for `asked` and `stopped` who it goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line; the question, or the answer), and the type's fields below |
+| `attention.recorded` | `attention record`, `ask`, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or for `asked` and `stopped` who it goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line: the question, answer or reason), and the fields below |
 
 | Type | What happened | Its fields |
 | --- | --- | --- |
-| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets the asker run) |
-| `answered` | Its answer; the first stands | `answers` (the `asked` event), and from `answer` `to_lane`, optional `why` (a choice made for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` event with the words) |
+| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets an agent run) |
+| `answered` | Its answer; the first stands | `answers` (the `asked`), and from `answer` `to_lane`, optional `why` (a choice for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` with the words); `yes` (which it passes on) |
+| `closed` | By its asker | `answers` |
+| `yes`, `withdrawn` | A yes in a chat; taken back | `act`, `whole` (a one-way's second) |
+| `used` | A yes ran its command | `answers`, `agent`, `session` |
 | `told` | `decide --tell` told a lane | `about` (the wake line), `to_lane` (true), `why`, or `changes_nothing` |
-| `read` | The answer reached the lane, or its command ran | `answers` (or the `told`) |
-| `prompted` | A prompt reached the lane | `body` (from `hook prompt` only: the prompt on one line, at most 4000 characters) |
-| `nudged`, `revived` | The lane was told to go on, or started again | on the nudge of a quiet lane whose command runs, `pid` (that command's) |
+| `read` | Its answer reached the lane | `answers` |
+| `prompted` | A prompt reached the lane | `body` (`hook prompt` only: one line, at most 4000 characters) |
+| `nudged`, `revived` | The lane was told to go on, or started again | on a quiet lane's nudge, `pid` (of the command that runs) |
 | `sent_back` | The lane was sent back | `round` |
-| `stopped` | A turn ended on an API error, or every Claude account is used up | |
+| `stopped` | A turn ended on an API error, or no Claude account is left | |
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |
-| `step` | The owner's word on a step after a merge; the first stands | `pr`, `what`, `answer` (`done` or `not_needed`) |
-| `settled`, `resumed` | A finished lane is done with what it was told, or works again | `after` (the event it was told by, or the `settled`), `commit` (the branch's head) |
+| `step` | The owner on a step after a merge; the first stands | `pr`, `what`, `answer` (`done` or `not_needed`) |
+| `settled`, `resumed` | A finished lane did as told, or works again | `after` (the event it was told by, or the `settled`), `commit` (the branch's head) |
 
-Those of `ask --repo` have `repo` and no lane.
+Those of `ask --repo` have `repo`, no lane; of a yes, neither.
 
 ### No longer used
 
@@ -374,7 +377,7 @@ Reserved `check.finished` values, from R10: `verification`, `commit_classified`,
 
 ## Replaced names
 
-The research documents use the old ones.
+The research uses the old ones.
 
 | Old name | Now |
 | --- | --- |

@@ -13,6 +13,8 @@ Commands:
   reviews      Record daisy's review of a lane
   attention    Interventions on a lane by the orchestrator or the owner
   ask          Ask the owner or the orchestrator a question on a lane
+  close        Close a question you asked that settled itself
+  withdraw     Record that the owner took back their yes to a command
   inbox        What needs you, across repos and machines
   answer       Answer a question and prompt its lane
   step         Say that a step after a merge is done or not needed

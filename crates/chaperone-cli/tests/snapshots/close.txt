@@ -1,0 +1,25 @@
+Close a question you asked that settled itself
+
+For the session that asked it, or the one its lane or repo has now. The lane goes on. It is no yes: what the question asked for still needs one. The owner sees the question with your reason, and can still answer it. A question that decides a plan cannot be closed
+
+Usage: chaperone close [OPTIONS] --why <WHY> <ID>
+
+Arguments:
+  <ID>
+          The question's id
+
+Options:
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --why <WHY>
+          What settled it: one line, at most 500 characters
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+  -h, --help
+          Print help (see a summary with '-h')

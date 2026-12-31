@@ -3647,16 +3647,14 @@ fn a_repos_yes_to_a_merge_holds_until_the_pr_is_out_of_the_merge_queue() {
     let id = id.as_i64().unwrap();
     let answered = ledger.question_answer(&owner, None, id, "yes", None, Some("terminal"));
     answered.unwrap().unwrap();
-    let asked = id.to_string();
-    let merge = [&MERGE[..], &["--asked", &asked]].concat();
     let shown = || ledger.questions(None).unwrap().iter().any(|q| q.id == id);
     queue(true);
     for time in ["first", "after the queue dropped it"] {
-        assert_eq!(run(&merge)["done_by"], "queued", "{time}");
+        assert_eq!(run(&MERGE)["done_by"], "queued", "{time}");
         assert!(shown(), "{time}");
     }
     queue(false);
-    assert_eq!(run(&merge)["merge_sha"], "e".repeat(40));
+    assert_eq!(run(&MERGE)["merge_sha"], "e".repeat(40));
     assert!(!shown());
 }
 

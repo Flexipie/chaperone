@@ -9,14 +9,15 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::checks::{Recorded, check_event, invalid, one_line, recorded};
+use crate::checks::{NOTE_CHARS, Recorded, check_event, invalid, one_line, recorded};
 use crate::full_send::{orchestrated, settles};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists,
     has_held,
 };
 use crate::orchestrators::holds;
-use crate::risk::orchestrates;
+use crate::queue::approves;
+use crate::said::{Said, Yes};
 use crate::work::OWNER_UI;
 
 /// The first answer to question `q.id`; the ones after it never count.
@@ -58,13 +59,20 @@ pub(crate) const ASKED: &str =
 pub(crate) const OF_REPO: &str = "repo_asked:";
 const REPO_ASKED: &str = "q.idempotency_key >= 'repo_asked:' AND q.idempotency_key < 'repo_asked;'";
 
-/// Why the yes to a repo's question `q` is no longer to be used, NULL while it is. A question is shown
+const USED: &str = "was already used";
+/// Why the yes to question `q` is no longer to be used, NULL while it is. A repo's question is shown
 /// exactly as long.
 const OVER: &str = "CASE
-    WHEN EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'repo_read:' || q.id)
+    WHEN EXISTS (SELECT 1 FROM events
+        WHERE idempotency_key IN ('yes_used:' || q.id, 'repo_read:' || q.id))
       THEN 'was already used'
     WHEN EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:answered:' || q.id)
       THEN 'was put aside with `chaperone decide`' END";
+
+/// What settled question `q` without an answer, in the words of the session that asked and closed it.
+/// The owner can still answer it.
+pub(crate) const SETTLED: &str = "(SELECT json_extract(payload_json, '$.note') FROM events
+    WHERE idempotency_key = 'attention:closed:' || q.id)";
 
 /// What an orchestrator told a lane by itself (`decide --tell`, #882): read as an answer is, with no
 /// question before it.
@@ -107,11 +115,12 @@ pub struct Question {
     /// Nobody asked: an orchestrator's `--tell`, its `question` what that is about.
     #[serde(skip)]
     pub told: bool,
-    /// Why the yes to a repo's question is no longer to be used.
+    /// Its asker closed it with this reason, and nobody answered it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settled: Option<String>,
+    /// Why the yes to it is no longer to be used.
     #[serde(skip)]
     pub over: Option<String>,
-    #[serde(skip)]
-    asker: Actor,
     pub asked_at: String,
     pub answer: Option<Answer>,
 }
@@ -126,12 +135,30 @@ pub struct Answer {
     /// The owner gave it themselves (#632).
     #[serde(skip)]
     pub owners: bool,
+    /// `terminal` or `ui`; None from a chat.
+    #[serde(skip)]
+    from: Option<String>,
+    /// It passes on a yes to the same thing, given elsewhere.
+    #[serde(skip)]
+    passed_on: bool,
     /// `chaperone answer` wrote it and the lane has not read it. An answer
     /// `attention record` wrote is one its caller already gave the lane.
     pub unread: bool,
 }
 
 impl Question {
+    /// Whether the owner's answer lets the command of the question run.
+    pub fn says_yes(&self, answer: &str) -> bool {
+        let text = |t: &str| {
+            t.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let picked = self.options.iter().find(|o| text(o) == text(answer));
+        approves(answer) && picked.is_none_or(|o| starts_with(o, "yes"))
+    }
+
     /// What the lane is told, in its prompt and by its hooks.
     pub fn told(&self, answer: &Answer) -> String {
         let (what, about) = match self.told {
@@ -145,12 +172,34 @@ impl Question {
     }
 }
 
+pub fn starts_with(text: &str, word: &str) -> bool {
+    let mut words = text.split(|c: char| !c.is_alphanumeric());
+    let first = words.find(|w| !w.is_empty());
+    first.is_some_and(|w| w.eq_ignore_ascii_case(word))
+}
+
 impl Ledger {
     /// The questions of every open lane, and what its orchestrator told it, oldest first, then each
     /// repo's until its command ran or its orchestrator decided; with `lane`, only of
     /// that work item, unless the session lost it to another, and of the
     /// lanes that agent and session hold.
     pub fn questions(&self, lane: Option<(i64, &Actor)>) -> Result<Vec<Question>, LedgerError> {
+        let mut all = self.questions_and_settled(lane)?;
+        all.retain(|q| q.settled.is_none());
+        Ok(all)
+    }
+
+    /// Those their asker closed, which nobody answered.
+    pub fn settled_questions(&self) -> Result<Vec<Question>, LedgerError> {
+        let mut all = self.questions_and_settled(None)?;
+        all.retain(|q| q.settled.is_some());
+        Ok(all)
+    }
+
+    fn questions_and_settled(
+        &self,
+        lane: Option<(i64, &Actor)>,
+    ) -> Result<Vec<Question>, LedgerError> {
         let actor = lane.map(|(_, a)| a);
         let of_lanes = format!(
             "FROM lanes l JOIN events q ON q.lane_id = l.id AND ({ASKED} OR {TOLD})
@@ -201,7 +250,7 @@ impl Ledger {
                       AND kind = 'attention.recorded'
                       AND json_extract(payload_json, '$.type') = 'read'
                       AND json_extract(payload_json, '$.answers') = q.id), {}, a.id,
-                    q.actor_agent, q.actor_session, {OVER}
+                    {OVER}, iif(a.id IS NULL, {SETTLED}, NULL)
              {from}",
             *OWNERS
         ))?;
@@ -220,6 +269,8 @@ impl Ledger {
                         by: text(&a, "by").unwrap_or_default(),
                         at: r.get(6)?,
                         owners: a["by"] == "owner" && !(a["from"].is_null() && a["said"].is_null()),
+                        from: text(&a, "from"),
+                        passed_on: a["yes"].is_i64(),
                         unread: r.get::<_, Option<i64>>(1)?.is_none()
                             || a["to_lane"] == true && !r.get::<_, bool>(8)?,
                     })
@@ -236,7 +287,8 @@ impl Ledger {
                 repo: r.get(3)?,
                 to: if r.get(9)? { "owner" } else { "orchestrator" }.into(),
                 told,
-                over: r.get(13)?,
+                over: r.get(11)?,
+                settled: r.get(12)?,
                 question: text(&asked, says)
                     .or_else(|| text(&asked, "reason"))
                     .unwrap_or_default(),
@@ -249,10 +301,6 @@ impl Ledger {
                 blocks: text(&asked, "blocks"),
                 link: text(&asked, "link"),
                 act: text(&asked, "act"),
-                asker: Actor {
-                    agent: r.get(11)?,
-                    session: r.get(12)?,
-                },
                 asked_at: r.get(4)?,
                 answer,
             });
@@ -265,17 +313,149 @@ impl Ledger {
         Ok(first_answer(self.conn(), id)?.map(|(first, _)| first))
     }
 
-    /// The questions whose yes is `who`'s to use: those it asked on lanes it holds, and those of
-    /// the repo it is the orchestrator of now, whichever session asked.
-    pub fn asked_by(&self, who: &Actor) -> Result<Vec<Question>, LedgerError> {
-        let mut asked = self.questions(Some((0, who)))?;
-        asked.retain(|q| q.asker == *who);
-        if orchestrates(who, None) {
-            let theirs = "EXISTS (SELECT 1 FROM orchestrators o WHERE o.session = ?1
-                 AND o.repo = json_extract(q.payload_json, '$.repo') COLLATE NOCASE)";
-            asked.extend(self.repo_questions(theirs, params![who.session])?);
+    /// The answers to the questions with a command `of` accepts, as far as their lane or repo is open.
+    pub(crate) fn yes_or_no(&self, of: impl Fn(&str) -> bool) -> Result<Vec<Yes>, LedgerError> {
+        let mut asked = self.questions(None)?;
+        asked.retain(|q| q.work_id.is_some());
+        asked.extend(self.repo_questions("true", params![])?);
+        let yes = |q: Question| {
+            let (act, answer) = (q.act.clone()?, q.answer.clone()?);
+            if !of(&act) || answer.passed_on {
+                return None;
+            }
+            let no = answer.owners && !q.says_yes(&answer.text);
+            let unsure = "is not one chaperone can tell the owner gave: it counts from the UI or their \
+                own terminal, and what they typed in a chat goes with --said";
+            Some(Yes {
+                id: q.id,
+                said: Said {
+                    words: answer.text,
+                    act: act.clone(),
+                    message: None,
+                    question: Some(q.id),
+                    typed_at: answer.at,
+                    agent: None,
+                    session: None,
+                    chat: None,
+                    from: answer.from,
+                    machine: None,
+                },
+                act,
+                asked_at: Some(q.asked_at),
+                whole: false,
+                no,
+                used: q.over.as_deref() == Some(USED),
+                over: q.over.or((!answer.owners).then(|| unsure.into())),
+            })
+        };
+        Ok(asked.into_iter().filter_map(yes).collect())
+    }
+
+    /// Whether a question about `act` that is not over says it is one-way. One its asker closed still does.
+    pub fn asked_one_way(&self, act: &str) -> Result<bool, LedgerError> {
+        let asked = self.questions_and_settled(None)?;
+        let one_way = |q: &Question| q.reason.as_deref() == Some("question.one_way");
+        let mut same = asked.iter().filter(|q| q.act.as_deref() == Some(act));
+        Ok(same.any(|q| q.over.is_none() && one_way(q)))
+    }
+
+    /// Answers every open question about `act` with the `yes` the owner gave to it elsewhere.
+    pub(crate) fn yes_answers(
+        &self,
+        actor: &Actor,
+        yes: i64,
+        act: &str,
+        words: &str,
+    ) -> Result<(), LedgerError> {
+        let mut asked = self.questions(None)?;
+        asked.retain(|q| q.act.as_deref() == Some(act) && q.answer.is_none());
+        for q in asked {
+            let note = format!("yes, said elsewhere: {words}");
+            let fields = [
+                ("type", json!("answered")),
+                ("by", json!("owner")),
+                ("answers", json!(q.id)),
+                (
+                    "note",
+                    json!(note.chars().take(NOTE_CHARS).collect::<String>()),
+                ),
+                ("to_lane", json!(q.work_id.is_some())),
+                ("yes", json!(yes)),
+            ];
+            let repo = q.repo.filter(|_| q.work_id.is_none());
+            let plan = |conn: &Connection, _: &str| {
+                Ok(match first_answer(conn, q.id)? {
+                    Some((first, _)) => Err(already(q.id, &first)),
+                    None => Ok(attention(q.work_id, repo, fields)),
+                })
+            };
+            let key = format!("attention:answer:{}:yes", q.id);
+            // One answered meanwhile keeps its own answer.
+            self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
         }
-        Ok(asked)
+        Ok(())
+    }
+
+    /// The session that asked question `id`, or the one its lane or repo has now, says what settled
+    /// it. It is no answer: what the question asked for still needs its yes.
+    pub fn question_close(&self, actor: &Actor, id: i64, why: &str) -> Checked<Recorded> {
+        if !one_line(why) {
+            return invalid("--why is one non-blank line of at most 500 characters".into());
+        }
+        let open = self.questions_and_settled(None)?;
+        let asked = open.iter().find(|q| q.id == id && !q.told);
+        if let Some(q) = asked
+            && self.decides_plan(q)?
+        {
+            return invalid(format!(
+                "question {id} decides whether a plan is built: only its answer does"
+            ));
+        }
+        let lane = asked.and_then(|q| q.work_id);
+        let repo = asked.and_then(|q| q.repo.clone().filter(|_| lane.is_none()));
+        let plan = |conn: &Connection, _: &str| {
+            if asked.is_none() {
+                return Ok(Err(Refusal::NotFound {
+                    entity: "open question",
+                    id,
+                }));
+            }
+            let theirs = "SELECT 1 FROM events q WHERE q.id = ?1
+                 AND (q.actor_agent = ?2 AND q.actor_session = ?3
+                   OR EXISTS (SELECT 1 FROM lanes l JOIN events c ON c.lane_id = l.id
+                     AND c.kind IN ('lane.claimed', 'lane.taken_over')
+                     AND c.actor_session = q.actor_session
+                     WHERE l.id = q.lane_id AND l.agent = ?2 AND l.session = ?3)
+                   OR q.lane_id IS NULL AND EXISTS (SELECT 1 FROM orchestrators o
+                     WHERE o.session = ?3
+                       AND o.repo = json_extract(q.payload_json, '$.repo') COLLATE NOCASE))";
+            if !exists(conn, theirs, params![id, actor.agent, actor.session])? {
+                return invalid(format!(
+                    "only the session that asked question {id} closes it"
+                ));
+            }
+            if let Some((first, _)) = first_answer(conn, id)? {
+                return Ok(Err(already(id, &first)));
+            }
+            let fields = [
+                ("type", json!("closed")),
+                (
+                    "by",
+                    json!(if lane.is_some() {
+                        "lane"
+                    } else {
+                        "orchestrator"
+                    }),
+                ),
+                ("answers", json!(id)),
+                ("note", json!(why)),
+            ];
+            Ok(Ok(attention(lane, repo, fields)))
+        };
+        let key = format!("attention:closed:{id}");
+        let (applied, _) =
+            self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, lane))
     }
 
     /// The newest event after which `repo`'s orchestrator asks the same question anew: an answer, or
@@ -288,35 +468,12 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [repo], |r| r.get(0))?)
     }
 
-    /// The command of repo question `id` ran on its answer: that one waits for nobody now, nor does
-    /// an earlier yes to the same command, as the first of a one-way one is.
-    pub fn repo_answer_used(&self, actor: &Actor, id: i64) -> Result<(), LedgerError> {
-        let asked = self.repo_questions("true", params![])?;
-        let Some(used) = asked.iter().find(|q| q.id == id) else {
-            return Ok(());
-        };
-        let same = |q: &&Question| {
-            (&q.repo, &q.act) == (&used.repo, &used.act) && q.id <= id && q.answer.is_some()
-        };
-        for q in asked.iter().filter(same) {
-            let fields = [
-                ("type", json!("read")),
-                ("by", json!("orchestrator")),
-                ("answers", json!(q.id)),
-            ];
-            let read = attention(None, q.repo.clone(), fields);
-            let key = format!("repo_read:{}", q.id);
-            let plan = |_: &Connection, _: &str| Ok(Ok(read));
-            self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
-        }
-        Ok(())
-    }
-
     pub fn answered_in_chat(&self, work: i64) -> Result<Vec<String>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT q.id, coalesce(json_extract(q.payload_json, '$.note'),
                       json_extract(q.payload_json, '$.reason'))
              FROM events q WHERE q.lane_id = ?1 AND {ASKED} AND NOT {CLOSED} AND {ANSWER} IS NULL
+               AND {SETTLED} IS NULL
                AND EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > q.id AND {TYPED})
              ORDER BY q.id"
         ))?;
@@ -472,7 +629,18 @@ impl Ledger {
             },
             |_, _, _| Ok(()),
         )?;
+        if by == "owner"
+            && !matches!(applied, Applied::Refused(_))
+            && let Some(q) = self.question(id)?
+            && let Some(act) = q.act.as_deref().filter(|_| q.says_yes(text))
+        {
+            self.yes_answers(actor, id, act, text)?;
+        }
         Ok(recorded(applied, lane))
+    }
+
+    fn question(&self, id: i64) -> Result<Option<Question>, LedgerError> {
+        Ok(self.questions(None)?.into_iter().find(|q| q.id == id))
     }
 
     /// What an orchestrator tells lane `work` on `about`, a thing of its wake list, `line` its text

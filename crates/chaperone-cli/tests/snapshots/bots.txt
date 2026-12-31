@@ -6,9 +6,9 @@ Usage: chaperone bots [OPTIONS] <COMMAND>
 
 Commands:
   list    Each bot in each repo where it can start (level auto) or ran: whether it is paused, what it runs now, when it runs next (`next_run_at`; null: it is off there, or `unread` says why that is not known) and why it `waits` then, and its last 10 runs, newest first, each with its new `tokens` of its `token_limit`, the PR it `opened` and what that `became` (null: not known). The other machines' as `inbox` shows them; what was not read is named in meta.source_freshness. Read-only
-  run     Queue a run of a bot in a repo: an ordinary lane, which needs no issue and no plan of the repo's orchestrator. The owner's: an agent's session needs --said or --asked
-  pause   Start no run of a bot on this machine until `bots resume`, in any repo; one that works goes on. The owner's: an agent's session needs --said or --asked
-  resume  Undo `bots pause`. The owner's: an agent's session needs --said or --asked
+  run     Queue a run of a bot in a repo: an ordinary lane, which needs no issue and no plan of the repo's orchestrator. The owner's: an agent's session needs their yes
+  pause   Start no run of a bot on this machine until `bots resume`, in any repo; one that works goes on. The owner's: an agent's session needs their yes
+  resume  Undo `bots pause`. The owner's: an agent's session needs their yes
   help    Print this message or the help of the given subcommand(s)
 
 Options:

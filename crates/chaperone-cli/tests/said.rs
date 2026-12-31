@@ -374,7 +374,8 @@ fn words_typed_in_a_nameless_session_over_ssh_are_the_owners() {
     let words = [&limit[..], &["--said", "four lanes"]].concat();
     let (ok, out) = chat.run_with("", &words, &ssh);
     assert!(ok, "{out}");
-    let owners = "actor_agent = 'owner' AND payload_json->>'$.said.words' = 'four lanes'";
+    let owners = "actor_agent = 'owner' AND payload_json->>'$.said.words' = 'four lanes'
+        AND kind = 'queue.limited'";
     assert_eq!(chat.count(owners), 1);
 }
 
@@ -807,13 +808,9 @@ impl Chat {
         assert!(out.status.success(), "{out:?}");
     }
 
-    fn with(&self, command: &[&str], id: &str) -> (bool, String) {
-        self.lane(&[command, &["--asked", id]].concat())
-    }
-
-    fn opens_nothing(&self, command: &[&str], id: &str, why: &str) {
+    fn opens_nothing(&self, command: &[&str], why: &str) {
         let before = self.count("1");
-        let (ok, said) = self.with(command, id);
+        let (ok, said) = self.lane(command);
         assert!(!ok && said.contains(why), "{command:?}: {said}");
         assert_eq!(self.count("1"), before, "{command:?}");
     }
@@ -824,21 +821,23 @@ impl Chat {
         for id in [&other, &id] {
             self.owner_answers(id, "Yes, do it");
         }
-        self.opens_nothing(
-            command,
-            &other,
-            "asked for something else: `queue limit 77`",
-        );
-        let (ok, out) = self.with(command, &id);
+        let (ok, out) = self.lane(command);
         assert!(ok, "{command:?}: {out}");
         let theirs = format!("payload_json->>'$.said.question' = {id}");
         let owner = format!("{theirs} AND actor_agent = 'owner' AND actor_session = 'cli'");
         assert!(self.count(&owner) > 0, "{command:?}: {out}");
         assert_eq!(self.count(&owner), self.count(&theirs), "{command:?}");
-        self.ok("lane", &["queue", "limit", "5"]);
+        assert_eq!(self.used(&id), 1, "{command:?}");
+        assert_eq!(self.used(&other), 0, "{command:?}");
+        self.ok("lane", &["queue", "limit", "77"]);
+    }
+
+    fn used(&self, id: &str) -> i64 {
+        self.count(&format!("idempotency_key = 'yes_used:{id}'"))
     }
 }
 
+/// (cases gates-stay, refused-keeps-yes)
 #[test]
 fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
     let chat = Chat::new();
@@ -876,7 +875,7 @@ fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
     let second = [&["check", "waive"], &second[..]].concat();
     let before = chat.count("1");
     let (ok, why) = chat.run_with("other", &second, &WORK);
-    assert!(!ok && why.to_string().contains("--asked"), "{why}");
+    assert!(!ok && why.to_string().contains("--said"), "{why}");
     assert_eq!(chat.count("1"), before);
     chat.takes_an_answer(&second);
     chat.takes_an_answer(&[&["check", "overturn"], &size[..]].concat());
@@ -927,18 +926,16 @@ fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
     chat.takes_an_answer(&["work", "go-on", "1"]);
 
     // These two are refused later, by the merge's own rules and for want of a gh.
-    let other = chat.asked(&["merge", "--work", "2"]);
-    chat.owner_answers(&other, "yes");
     for command in [
         &["merge", "--work", "1"][..],
         &["work", "merged", "1", "--pr", "o/r#11"],
     ] {
         let id = chat.asked(command);
         chat.owner_answers(&id, "yes");
-        chat.opens_nothing(command, &other, "asked for something else");
-        let (ok, out) = chat.with(command, &id);
+        let (ok, out) = chat.lane(command);
         let later = ["the verdict is not YES", "no test reaches the network"];
         assert!(!ok && later.iter().any(|why| out.contains(why)), "{out}");
+        assert_eq!(chat.used(&id), 0, "a refused command leaves the yes");
     }
 
     let merged = json!({"pr": "o/r#11", "head_sha": SHA, "merge_sha": SHA, "merged_at": OLD});
@@ -950,11 +947,12 @@ fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
 fn only_an_answer_the_owner_gave_themselves_opens_a_command() {
     let mut chat = Chat::new();
     let ready = ["work", "ready", "1", "--yes"];
+    let unsure = "chaperone can tell the owner gave";
     for who in ["owner", "orchestrator"] {
         let id = chat.asked(&ready);
         let why: &[&str] = if who == "owner" { &[] } else { &["--why", "w"] };
         chat.ok(who, &[&["answer", &id, "yes"], why].concat());
-        chat.opens_nothing(&ready, &id, "cannot tell that the owner answered");
+        chat.opens_nothing(&ready, unsure);
     }
     let id = chat.asked(&ready);
     let typed = json!({"type": "prompted", "by": "owner", "body": "yes"});
@@ -962,41 +960,210 @@ fn only_an_answer_the_owner_gave_themselves_opens_a_command() {
     let mut closes = vec!["attention", "record", "--work", "1", "--type", "answered"];
     closes.extend(["--by", "owner", "--answers", &id, "--note", "yes"]);
     chat.ok("lane", &closes);
-    chat.opens_nothing(&ready, &id, "cannot tell that the owner answered");
+    chat.opens_nothing(&ready, unsure);
 
-    let id = chat.asked(&["queue", "limit", "4"]);
-    chat.types("yes to the limit", AT);
-    chat.said(&["answer", &id, "yes"], "yes to the limit");
-    let (ok, out) = chat.with(&["queue", "limit", "4"], &id);
+    let tabs = adding("tabs", "o/r");
+    let id = chat.asked(&tabs);
+    chat.types("yes to the tabs", AT);
+    chat.said(&["answer", &id, "yes"], "yes to the tabs");
+    let (ok, out) = chat.lane(&tabs);
     assert!(ok, "{out}");
 }
 
+/// (cases question-gone, relayed-words)
 #[test]
-fn a_question_opens_its_command_to_the_lane_that_asked_alone() {
-    let chat = Chat::new();
-    let limit = ["queue", "limit", "4"];
-    let id = chat.asked(&limit);
-    chat.owner_answers(&id, "yes");
-    let args = [&limit[..], &["--asked", &id]].concat();
-    let before = chat.count("1");
-    let not_its_own = |who: &str| {
-        let (ok, out) = chat.run_with(who, &args, &WORK);
-        let out = out.to_string();
-        assert!(!ok && out.contains("not one this session asked"), "{out}");
+fn a_yes_typed_in_one_chat_lets_any_session_run_it_and_ends_the_question() {
+    let mut chat = Chat::new();
+    let merged = ["work", "merged", "1", "--pr", "o/r#11"];
+    let id = chat.asked(&merged);
+    let open = |chat: &Chat| {
+        let inbox = chat.ok("owner", &["inbox", "--json"])["items"].clone();
+        let rows = inbox.as_array().unwrap().iter();
+        rows.filter(|r| r["group"] == "question" && r["state"] == "open")
+            .count()
     };
-    for who in ["fresh", "orchestrator", "owner"] {
-        not_its_own(who);
+    assert_eq!(open(&chat), 1);
+    let relayed = "Orchestrator: the owner said yes";
+    chat.types(relayed, AT);
+    chat.refused(&merged, "the owner said yes", "put that message there");
+    assert_eq!(
+        (open(&chat), chat.count("payload_json->>'$.type' = 'yes'")),
+        (1, 0)
+    );
+
+    // Refused later, for want of a gh: the yes stays, for whoever runs it next.
+    chat.types("yes merged", LATER);
+    let words = [&merged[..], &["--said", "yes merged"]].concat();
+    let (ok, why) = chat.run("orchestrator", &words);
+    assert!(
+        !ok && why.to_string().contains("reaches the network"),
+        "{why}"
+    );
+    assert_eq!(open(&chat), 0);
+    let answers =
+        format!("payload_json->>'$.answers' = {id} AND payload_json->>'$.type' = 'answered'");
+    assert_eq!(chat.count(&answers), 1);
+    for who in ["lane", "fresh"] {
+        let (ok, why) = chat.run_with(who, &merged, &WORK);
+        assert!(
+            !ok && why.to_string().contains("reaches the network"),
+            "{why}"
+        );
     }
-    assert_eq!(chat.count("1"), before);
-    chat.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
-    not_its_own("lane");
+    let (ok, why) = chat.asks_to("question.scope", &YES_OR_NO, &merged);
+    let why = why.to_string();
+    assert!(
+        !ok && why.contains("nothing to ask") && why.contains("orchestrator's chat"),
+        "{why}"
+    );
+}
+
+/// (cases other-agent, spent-once, yes-before-question)
+#[test]
+fn the_record_says_where_a_yes_was_typed_and_who_used_it() {
+    let chat = Chat::new();
+    let tabs = adding("tabs", "o/r");
+    let id = chat.asked(&tabs);
+    chat.owner_answers(&id, "yes");
+    let (ok, out) = chat.run_with("fresh", &tabs, &WORK);
+    assert!(ok, "{out}");
+    let said = &out["payload"]["said"];
+    assert_eq!(
+        (&said["words"], &said["from"]),
+        (&json!("yes"), &json!("terminal"))
+    );
+    let by = format!("idempotency_key = 'yes_used:{id}' AND payload_json->>'$.agent' = 'fresh'");
+    assert_eq!(chat.count(&by), 1);
+    for who in ["fresh", "lane"] {
+        let (ok, why) = chat.run_with(who, &tabs, &WORK);
+        assert!(!ok && why.to_string().contains("was already used"), "{why}");
+    }
+}
+
+/// (case close-plan-refused)
+#[test]
+fn a_question_that_decides_a_plan_is_not_closed() {
+    let chat = Chat::new();
+    chat.ok("lane", &["queue", "add", "o/r#5"]);
+    let create = ["work", "create", "--title", "t", "--source", "github"];
+    chat.ok("lane", &[&create[..], &["--source-id", "o/r#5"]].concat());
+    let ask = ["ask", "--work", "3", "--to", "owner", "--reason"];
+    let rest = ["question.one_way", "Build it so?", "--recommend", "yes"];
+    let last = ["--checked=c", "--blocks", "all"];
+    let id = chat.ok("lane", &[&ask[..], &rest, &last].concat())["event_id"].to_string();
+    let (ok, why) = chat.run("lane", &["close", &id, "--why", "it settled"]);
+    assert!(
+        !ok && why.to_string().contains("whether a plan is built"),
+        "{why}"
+    );
+}
+
+/// (case two-at-once)
+#[test]
+fn of_two_agents_at_once_one_uses_the_yes() {
+    let chat = Chat::new();
+    for round in 0..4 {
+        let what = format!("tabs {round}");
+        let tabs = adding(&what, "o/r");
+        let id = chat.asked(&tabs);
+        chat.owner_answers(&id, "yes");
+        let ran = std::thread::scope(|s| {
+            let run = |who: &'static str| {
+                let (chat, tabs) = (&chat, &tabs);
+                s.spawn(move || chat.run_with(who, tabs, &WORK).0)
+            };
+            let both = [run("fresh"), run("lane")];
+            both.map(|b| b.join().unwrap())
+        });
+        assert_eq!(ran.iter().filter(|ok| **ok).count(), 1);
+        let made = format!("kind = 'decision.recorded' AND payload_json LIKE '%{what}%'");
+        assert_eq!(chat.count(&made), 1);
+    }
+}
+
+/// (cases withdrawn, later-no)
+#[test]
+fn a_yes_ends_when_the_owner_takes_it_back() {
+    let mut chat = Chat::new();
+    let back = |chat: &Chat, command: &[&str]| {
+        let args = [&["withdraw", "--why", "no, wait", "--"], command].concat();
+        chat.ok("fresh", &args);
+    };
+    let ended = "took their yes back";
+    let tabs = adding("tabs", "o/r");
+    let id = chat.asked(&tabs);
+    chat.owner_answers(&id, "yes");
+    back(&chat, &tabs);
+    chat.opens_nothing(&tabs, ended);
+    let id = chat.asked(&tabs);
+    chat.owner_answers(&id, "yes");
+    let (ok, out) = chat.lane(&tabs);
+    assert!(ok, "a newer yes counts: {out}");
+
+    let wide = adding("wide", "o/r");
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let at = chat.later();
+    chat.types("ok wide", &at);
+    back(&chat, &wide);
+    chat.refused(&wide, "ok wide", ended);
+
+    let id = chat.asked(&APPROVE);
+    chat.owner_answers(&id, "yes");
+    assert!(chat.lane(&APPROVE).0);
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    assert!(ledger.merge_approved(1, "o/r#11", SHA).unwrap());
+    back(&chat, &APPROVE);
+    assert!(!ledger.merge_approved(1, "o/r#11", SHA).unwrap());
+    chat.opens_nothing(&APPROVE, ended);
+}
+
+/// (cases close-asker-only, close-is-no-yes, close-then-answer, close-lets-go)
+#[test]
+fn a_question_that_settled_itself_is_closed_by_its_asker_and_is_no_yes() {
+    let chat = Chat::new();
+    let tabs = adding("tabs", "o/r");
+    let id = chat.asked(&tabs);
+    let close = ["close", &id, "--why", "CI ran after all"];
+    for who in ["fresh", "orchestrator", "owner"] {
+        let (ok, why) = chat.run(who, &close);
+        assert!(
+            !ok && why.to_string().contains("only the session that asked"),
+            "{why}"
+        );
+    }
+    let (ok, why) = chat.run("lane", &["close", &id, "--why", " "]);
+    assert!(!ok && why.to_string().contains("--why is one"), "{why}");
+    chat.ok("lane", &close);
+    assert_eq!(chat.ok("lane", &close)["replayed"], true);
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    assert!(ledger.questions(None).unwrap().is_empty());
+    chat.opens_nothing(&tabs, "is the owner's");
+
+    let inbox = chat.ok("owner", &["inbox", "--json"])["items"].clone();
+    let row = inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["state"] == "closed");
+    assert_eq!(row.unwrap()["settled"], "CI ran after all");
+    chat.owner_answers(&id, "yes");
+    let answered = ledger.questions(None).unwrap();
+    assert!(answered[0].answer.as_ref().unwrap().unread);
+    let (ok, why) = chat.run("lane", &["close", &id, "--why", "again"]);
+    assert!(!ok && why.to_string().contains("already answered"), "{why}");
+    let (ok, out) = chat.lane(&tabs);
+    assert!(ok, "{out}");
+    let id = chat.asked(&adding("b", "o/r"));
+    chat.owner_answers(&id, "no");
+    let (ok, why) = chat.run("lane", &["close", &id, "--why", "w"]);
+    assert!(!ok && why.to_string().contains("already answered"), "{why}");
 }
 
 /// (case word-edge)
 #[test]
 fn of_the_options_only_the_yes_opens_the_command() {
     let chat = Chat::new();
-    for (lanes, text, opens) in [
+    for (what, text, opens) in [
         ("4", "No", false),
         ("5", "yes,  do it", true),
         ("6", "fine by me", false),
@@ -1007,19 +1174,19 @@ fn of_the_options_only_the_yes_opens_the_command() {
         ("11", "not now", false),
         ("12", "yesterday", false),
     ] {
-        let limit = ["queue", "limit", lanes];
-        let id = chat.asked(&limit);
+        let add = adding(what, "o/r");
+        let id = chat.asked(&add);
         chat.owner_answers(&id, text);
         match opens {
-            true => assert!(chat.with(&limit, &id).0, "{text}"),
-            false => chat.opens_nothing(&limit, &id, "starts with yes or ok or approved"),
+            true => assert!(chat.lane(&add).0, "{text}"),
+            false => chat.opens_nothing(&add, "starts with yes or ok or approved"),
         }
     }
-    let limit = ["queue", "limit", "13"];
-    let (_, out) = chat.asks_to("question.scope", &["yes", "ok, but later"], &limit);
+    let add = adding("13", "o/r");
+    let (_, out) = chat.asks_to("question.scope", &["yes", "ok, but later"], &add);
     let id = out["event_id"].to_string();
     chat.owner_answers(&id, "ok, but later");
-    chat.opens_nothing(&limit, &id, "only its yes option");
+    chat.opens_nothing(&add, "only its yes option");
     let before = chat.count("1");
     for options in [&["no", "later"][..], &["yes", "yes, later"]] {
         let (ok, out) = chat.asks_to("question.scope", options, &["queue", "limit", "7"]);
@@ -1031,22 +1198,24 @@ fn of_the_options_only_the_yes_opens_the_command() {
     assert_eq!(chat.count("1"), before);
 }
 
+/// (cases changed-commit, changed-arguments)
 #[test]
 fn an_answer_opens_nothing_that_came_after_it_and_nothing_twice() {
     let chat = Chat::new();
-    let limit = ["queue", "limit", "4"];
-    let id = chat.asked(&limit);
+    let tabs = adding("tabs", "o/r");
+    let id = chat.asked(&tabs);
     chat.owner_answers(&id, "yes");
-    assert!(chat.with(&limit, &id).0);
-    chat.opens_nothing(&limit, &id, "was already used");
+    assert!(chat.lane(&tabs).0);
+    chat.opens_nothing(&tabs, "was already used");
 
     let id = chat.asked(&APPROVE);
     chat.owner_answers(&id, "yes");
-    assert!(chat.with(&APPROVE, &id).0);
-    let (ok, again) = chat.with(&APPROVE, &id);
+    assert!(chat.lane(&APPROVE).0);
+    let (ok, again) = chat.lane(&APPROVE);
     assert!(ok && again.contains("\"replayed\":true"), "{again}");
     chat.hand_off("1", "o/r#11", &"2".repeat(40));
-    chat.opens_nothing(&APPROVE, &id, "asked for something else");
+    chat.opens_nothing(&APPROVE, "was to something else");
+    chat.opens_nothing(&APPROVE, &format!("at {SHA}"));
 
     let event = chat.raise("review", &[("a", "blocker")]);
     let of = [&event, "a", "--reason", "r"];
@@ -1055,22 +1224,23 @@ fn an_answer_opens_nothing_that_came_after_it_and_nothing_twice() {
     chat.owner_answers(&id, "yes");
     let mut other = waive.clone();
     other[7] = "scope";
-    chat.opens_nothing(&other, &id, "--kind accepted");
-    chat.ok("fresh", &waive);
-    chat.ok("fresh", &[&["finding", "overturn"], &of[..]].concat());
-    chat.opens_nothing(&waive, &id, "before there was this to approve");
+    chat.opens_nothing(&other, "--kind accepted");
+    chat.ok(
+        "orchestrator",
+        &["finding", "dispute", &event, "a", "--reason", "r"],
+    );
+    chat.opens_nothing(&waive, "before there was this to approve");
 }
 
 #[test]
 fn a_question_without_the_command_or_the_answer_opens_nothing() {
     let chat = Chat::new();
-    let limit = ["queue", "limit", "4"];
+    let tabs = adding("tabs", "o/r");
     let plain = chat.ask("question.scope");
     chat.owner_answers(&plain, "yes");
-    chat.opens_nothing(&limit, &plain, "without a command");
-    chat.opens_nothing(&limit, "9999", "not one this session asked");
-    let open = chat.asked(&limit);
-    chat.opens_nothing(&limit, &open, "is not answered yet");
+    chat.opens_nothing(&tabs, "is the owner's");
+    chat.asked(&tabs);
+    chat.opens_nothing(&tabs, "is the owner's");
 
     let before = chat.count("1");
     for (command, why) in [
@@ -1083,29 +1253,31 @@ fn a_question_without_the_command_or_the_answer_opens_nothing() {
     assert_eq!(chat.count("1"), before);
 }
 
+/// (case one-way-two)
 #[test]
 fn a_one_way_act_takes_a_second_answer_or_words_after_the_first() {
     let mut chat = Chat::new();
-    let limit = ["queue", "limit", "4"];
+    let tabs = adding("tabs", "o/r");
     let one_way = |chat: &Chat| {
-        let (ok, out) = chat.asks_to("question.one_way", &YES_OR_NO, &limit);
+        let (ok, out) = chat.asks_to("question.one_way", &YES_OR_NO, &tabs);
         assert!(ok, "{out}");
         out["event_id"].to_string()
     };
     let first = one_way(&chat);
     chat.owner_answers(&first, "yes");
-    chat.opens_nothing(&limit, &first, "takes a second yes");
+    chat.opens_nothing(&tabs, "takes a second yes");
     let second = one_way(&chat);
     assert_ne!(first, second);
+    chat.ok("lane", &["close", &second, "--why", "w"]);
+    chat.opens_nothing(&tabs, "takes a second yes");
     chat.owner_answers(&second, "yes");
-    chat.opens_nothing(&limit, &first, "takes a second yes");
-    assert!(chat.with(&limit, &second).0);
+    assert!(chat.lane(&tabs).0);
+    assert_eq!((chat.used(&first), chat.used(&second)), (1, 1));
 
     let question = chat.ask("question.one_way");
     let answer = ["answer", &question, "yes"];
     let id = chat.asked(&answer);
     chat.owner_answers(&id, "yes");
-    chat.opens_nothing(&answer, &id, "takes a second yes");
     chat.types("sure", AT);
     let words = [&answer[..], &["--said", "sure"]].concat();
     let (ok, why) = chat.lane(&words);
@@ -1175,7 +1347,6 @@ fn a_decision_of_the_owners_approves_nothing() {
     let merge = ["merge", "--work", "1"];
     chat.refused(&merge, "merge it", older);
     for command in [&APPROVE[..], &merge] {
-        chat.opens_nothing(command, &id, "is not one this session asked");
         let (ok, why) = chat.lane(command);
         assert!(!ok && why.contains("--said"), "{why}");
     }
@@ -1220,7 +1391,8 @@ fn words_from_before_a_decision_ended_do_not_add_it_again() {
     for on in ["o/r", "O/R", "all"] {
         chat.refused(&adding("a again", on), "ok", ended);
     }
-    chat.opens_nothing(&adding("e", "o/r"), &question, ended);
+    assert!(!question.is_empty());
+    chat.opens_nothing(&adding("e", "o/r"), ended);
     chat.said(&adding("a", "o/s"), "ok");
     let replace = ["decision", "replace", &theirs, "c now", "--why", "y"];
     chat.ok("", &replace);
@@ -1310,10 +1482,9 @@ fn a_repos_yes_to_a_commit_ends_with_an_overrule_its_use_or_another_commit() {
     let choice = ["answer", &question, "Cut it.", "--why", "nobody uses it"];
     let choice = run(&choice)["event_id"].to_string();
     let ask = [&ask[..], &rest, &APPROVE].concat();
-    let refused = |id: &str, why: &str| {
+    let refused = |why: &str| {
         let before = chat.approvals();
-        let args = [&APPROVE[..], &["--asked", id]].concat();
-        let (ok, said) = chat.run_with("orchestrator", &args, &envs);
+        let (ok, said) = chat.run_with("orchestrator", &APPROVE, &envs);
         assert!(!ok && said.to_string().contains(why), "{said}");
         assert_eq!(chat.approvals(), before);
     };
@@ -1322,13 +1493,13 @@ fn a_repos_yes_to_a_commit_ends_with_an_overrule_its_use_or_another_commit() {
         chat.owner_answers(&id, "yes");
         id
     };
-    let id = yes();
+    yes();
     chat.ok("owner", &["overrule", &choice, "Keep it."]);
-    refused(&id, "before there was this");
-    let newer = yes();
-    run(&[&APPROVE[..], &["--asked", &newer]].concat());
-    refused(&newer, "was already used");
-    let last = yes();
+    refused("before there was this");
+    yes();
+    run(&APPROVE);
+    assert_eq!(run(&APPROVE)["replayed"], true);
+    assert_eq!(chat.approvals(), 1);
     chat.hand_off("1", "o/r#11", &SHA.replace('1', "2"));
-    refused(&last, "asked for something else");
+    refused("was to something else");
 }

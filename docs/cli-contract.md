@@ -1,9 +1,9 @@
 # CLI contract
 
-What a caller of the `chaperone` binary relies on and its `--help` does not say. Here is what every command
-shares; what is one command's own is in [cli-contract/](cli-contract), one file per command group (#717). What a
-command does, takes and refuses is in its `--help`, and why is a comment beside the code. The size is capped by a
-test (#633). The events each command writes are in [events.md](events.md).
+What a caller of `chaperone` relies on and its `--help` does not say. Here is what all
+share; one command's own is in [cli-contract/](cli-contract), a file per group. What a
+command does, takes and refuses is in its `--help`, why in a comment beside the code. The
+size is capped (#633). The events are in [events.md](events.md).
 
 Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([CONTRIBUTING.md](../CONTRIBUTING.md)
 "Versions"). The argv, the envelope and the exit codes are those of `daisy-cli` 0.2.0
@@ -17,9 +17,9 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | `--format json\|jsonl` | `json` (default) is one object. `jsonl` is one item per line, then a trailer. |
 | `--agent`, `DAISY_AGENT` | `[a-z0-9._-]{1,40}`. Required by every write. |
 | `--session`, `DAISY_SESSION` | `[A-Za-z0-9._:-]{1,120}`. Required by every write. |
-| `CHAPERONE_WORK`, `CHAPERONE_ORCHESTRATOR` | Set in a lane's and an orchestrator's session, which are never the owner by default (Who may run what, below). |
+| `CHAPERONE_WORK`, `CHAPERONE_ORCHESTRATOR` | Set in a lane's and an orchestrator's session, never the owner by default (below). |
 | `CHAPERONE_LOCAL=1` | Reads no other machine. Set for the chaperone that is run over ssh. |
-| `SSH_CONNECTION` | With it set, a command that acts as the owner by default is refused with no name and no terminal (Who may run what, below). |
+| `SSH_CONNECTION` | With it set, no name and no terminal is refused where the default is the owner (below). |
 | `DAISY_CLI_READONLY=1` | Refuses every command that is not a read, `--dry-run` included (`read_only`). |
 | `--dry-run` | On the writes marked with it. Validates and prints what would be written. Writes nothing. |
 
@@ -116,11 +116,11 @@ This guards honest agents: names and sessions are read as declared, and a proces
 
 - **The owner by default.** With no agent and no session given, a command marked so acts as `owner`, session `cli`. With only
   one of the two, or with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, it is refused. So is it over ssh (`SSH_CONNECTION`)
-  with no terminal on its input, as `invalid_input` before anything is written or sent (#682, #691), unless `--said` or
-  `--asked` found the owner's words or another machine's chaperone makes the call (`CHAPERONE_LOCAL`).
+  with no terminal on its input, as `invalid_input` before anything is written or sent (#682, #691), unless `--said`
+  found the owner's words or another machine's chaperone makes the call (`CHAPERONE_LOCAL`).
 - **The owner's yes.** The commands with `--said` in their help are the owner's, whole or in part. An agent runs one on their
-  yes: `--said` with their words as typed in its chat ([ADR 0577](decisions/0577-the-owners-yes-in-chat.md)), or `--asked`
-  with the question that had the command, when the answer starts with yes, ok or approved and is no option but its yes. It then runs as `owner`, with every gate as it is. For another machine only
+  yes: `--said` with their words as typed in its chat ([ADR 0577](decisions/0577-the-owners-yes-in-chat.md)), or as it is, once, on
+  a yes to exactly that from elsewhere here: a chat, or an answer to its question that starts with yes, ok or approved and is no other option. It runs as `owner`, with every gate as it is. For another machine only
   `answer <machine>:<id>`, `step`, `merge` and `approve` with `--machine`, and a `decision` it keeps take `--said`: checked here,
   then there against its own ledger.
 - **A held lane.** `work update`, `work handoff` and its other writes take the pair with its live lease, else `conflict`.
