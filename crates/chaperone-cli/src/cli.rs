@@ -216,7 +216,10 @@ pub enum Cmd {
     ///
     /// `card`, on a row of the group `ready` and in `merge_page` of `lane --format json`:
     /// `{problem, solution, effects, steps}`, as `work words --help` has them, a part nobody wrote as
-    /// `not known: <why>`. A row of an older chaperone has `no_card` instead, which says so
+    /// `not known: <why>`, and `captures`: null, or `shows` (the lane's commit they are of), `commit`
+    /// and `branch` (what holds the files), `files` [{`path`, `url`, `kind`, `side`, `label`, `moves`}]
+    /// or a `reason` why there are none, `out_of_date`, and `gone`: whether the branch lost them, null
+    /// but in `lane --merge --format json`, which asks GitHub. A row of an older chaperone has `no_card` instead, which says so
     ///
     /// A step by hand after a merge (`steps` of the card the PR merged with) is a row of the group
     /// `step` until `chaperone step` says it is done or not needed: `pr`, `merged_at`, `step`,
@@ -789,6 +792,7 @@ impl Cmd {
             Cmd::Work(WorkCmd::Cancel { .. }) => Some("work cancel"),
             Cmd::Work(WorkCmd::Handoff { .. }) => Some("work handoff"),
             Cmd::Work(WorkCmd::Words { .. }) => Some("work words"),
+            Cmd::Work(WorkCmd::Captures { .. }) => Some("work captures"),
             Cmd::Work(WorkCmd::Ready { .. }) => Some("work ready"),
             Cmd::Work(WorkCmd::Merged { .. }) => Some("work merged"),
             Cmd::Work(WorkCmd::SweepMerged { .. }) => Some("work sweep-merged"),

@@ -107,6 +107,9 @@ fn lane(create: &[&str], pr: &str) -> Lane {
              repos/*/pulls\\?*) [ -e {moves:?} ] && git -C {wt:?} update-ref refs/remotes/origin/main feat\n\
              b=${{2##*%3A}}; f={base:?}; [ $b = feat ] || f=$f-$b\n\
              if [ -e $f ]; then cat $f; grep -qx fail $f && exit 1; elif [ $b = feat ]; then echo main; fi;;\n\
+             repos/*/compare/*) [ -e {offline:?} ] && {{ echo no route >&2; exit 1; }}\n\
+             c=${{2##*/compare/}}; git -C {origin:?} merge-base --is-ancestor ${{c%%...*}} ${{c#*...}} \\\n\
+             && echo identical || echo diverged;;\n\
              repos/*/pulls/7) cat > {patch:?};;\n\
              create) cat > {body:?}; echo https://github.com/o/r/pull/7 > {opened:?}; exit 1;;\n\
              edit) cat > {body:?};;\nuser) echo me;;\nview) cat {title:?};;\nesac\nexit 0\n"
@@ -1417,4 +1420,235 @@ fn the_size_past_the_cap_is_a_line_with_no_reason_asked() {
     );
     let past = size(400);
     assert!(past.ends_with("in 2 files, over the cap of 400"), "{past}");
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nmade up";
+const MP4: &[u8] = b"\0\0\0\x20ftypisommade up";
+
+/// `verify` as far as the captures decide: why it stopped at the diff, None when it went on.
+fn at_diff(lane: &Lane) -> Option<String> {
+    let (code, out) = lane.run("lane", &["verify", "--work", "1"]);
+    assert_eq!(code, 0, "{out}");
+    let stopped = &out["stopped"];
+    (stopped["check"] == "diff").then(|| stopped["why"].as_str().unwrap().into())
+}
+
+fn ui_lane(pr: &str) -> Lane {
+    let lane = lane(&["--repo", "o/r"], pr);
+    // `lean8` starts a session before it measures the diff.
+    let sql = "UPDATE lanes SET pipeline_id = 'lean9'";
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    for (key, value) in [("user.name", "t"), ("user.email", "t@t")] {
+        git(&lane.wt, &["config", key, value], &[]);
+    }
+    std::fs::create_dir(lane.wt.join("ui")).unwrap();
+    git(&lane.wt, &["add", "."], &[("ui/home.html", b"a\n")]);
+    git(&lane.wt, &["commit", "-qm", "ui"], &[]);
+    std::fs::write(lane.dir.path().join("a.png"), PNG).unwrap();
+    std::fs::write(lane.dir.path().join("a.mp4"), MP4).unwrap();
+    std::fs::write(lane.dir.path().join("key.png"), "a private key").unwrap();
+    lane
+}
+
+fn capture(lane: &Lane, screens: Value) -> (i32, Value) {
+    let file = lane.dir.path().join("screens.json");
+    std::fs::write(&file, json!({ "screens": screens }).to_string()).unwrap();
+    lane.run("lane", &["work", "captures", "1", file.to_str().unwrap()])
+}
+
+fn capture_tip(lane: &Lane) -> String {
+    let args = [
+        "for-each-ref",
+        "--format=%(objectname)",
+        "refs/heads/captures/feat",
+    ];
+    git(&lane.dir.path().join("origin.git"), &args, &[])
+}
+
+const UI: &str = "[ui]\npaths = [\"ui/**\"]\n";
+
+#[test]
+fn a_ui_change_needs_captures_that_still_show_it() {
+    let lane = ui_lane(UI);
+    let path = |name: &str| lane.dir.path().join(name).display().to_string();
+    let (png, mp4) = (path("a.png"), path("a.mp4"));
+    let why = at_diff(&lane).unwrap();
+    assert!(why.contains("no captures and no reason"), "{why}");
+
+    for (screen, says) in [
+        (
+            json!({"label": "Home", "after": png}),
+            "a changed screen has",
+        ),
+        (
+            json!({"label": "Home", "after": png, "before": png, "new": true}),
+            "a changed screen has",
+        ),
+        (
+            json!({"label": "Home", "after": mp4, "new": true}),
+            "a video needs `moves`",
+        ),
+        (
+            json!({"label": "Home", "after": path("key.png"), "new": true}),
+            "neither a png",
+        ),
+        (
+            json!({"label": " ", "after": png, "new": true}),
+            "a label must be",
+        ),
+    ] {
+        let (code, err) = capture(&lane, json!([screen]));
+        assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
+        assert!(err["message"].as_str().unwrap().contains(says), "{err}");
+    }
+    assert_eq!(capture_tip(&lane), "");
+
+    let shot = json!([{"label": "Home", "before": png, "after": png}]);
+    let (code, out) = capture(&lane, shot.clone());
+    assert_eq!(code, 0, "{out}");
+    let first = capture_tip(&lane);
+    assert_eq!(out["captures"]["commit"], json!(first));
+    let origin = lane.dir.path().join("origin.git");
+    let held = git(&origin, &["ls-tree", "-r", "--name-only", &first], &[]);
+    assert_eq!(
+        held,
+        "1-before.png\n1-after.png"
+            .split('\n')
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert_eq!(lane.pushed(), "", "only the captures are pushed");
+    assert_eq!(at_diff(&lane), None);
+
+    // No UI file of the lane's own: another file, then a merge of a base that changed the UI.
+    git(
+        &lane.wt,
+        &["commit", "-qam", "code"],
+        &[("lib.rs", b"a\nb\nc\n")],
+    );
+    assert_eq!(at_diff(&lane), None);
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    std::fs::create_dir_all(lane.wt.join("ui")).unwrap();
+    git(&lane.wt, &["add", "."], &[("ui/other.html", b"b\n")]);
+    git(&lane.wt, &["commit", "-qm", "base ui"], &[]);
+    git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+    assert_eq!(at_diff(&lane), None);
+
+    git(
+        &lane.wt,
+        &["commit", "-qam", "ui again"],
+        &[("ui/home.html", b"c\n")],
+    );
+    let why = at_diff(&lane).unwrap();
+    assert!(why.contains("out of date"), "{why}");
+    assert_eq!(capture(&lane, shot).0, 0);
+    let origin_args = ["merge-base", "--is-ancestor", &first, &capture_tip(&lane)];
+    git(&origin, &origin_args, &[]);
+    assert_eq!(at_diff(&lane), None);
+
+    git(
+        &origin,
+        &["update-ref", "refs/heads/captures/feat", "main"],
+        &[],
+    );
+    let why = at_diff(&lane).unwrap();
+    assert!(why.contains("are gone"), "{why}");
+
+    let none = ["work", "captures", "1", "--none", "only a comment changed"];
+    assert_eq!(lane.run("lane", &none).0, 0);
+    assert_eq!(at_diff(&lane), None);
+}
+
+#[test]
+fn pr_open_and_the_merge_page_show_the_captures() {
+    let lane = ui_lane(UI);
+    let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
+    let [png, mp4] = ["a.png", "a.mp4"].map(|n| lane.dir.path().join(n).display().to_string());
+    let screens = json!([{"label": "Home", "before": png, "after": png},
+        {"label": "Menu", "after": mp4, "new": true, "moves": "it slides in"}]);
+    let (code, out) = capture(&lane, screens);
+    assert_eq!(code, 0, "{out}");
+    let commit = capture_tip(&lane);
+    let url = |file: &str| format!("https://github.com/o/r/blob/{commit}/{file}");
+    let picture = |side: &str| {
+        let url = url(&format!("1-{side}.png"));
+        format!("- Home, {side}: [picture]({url})\n\n  ![]({url}?raw=true)\n")
+    };
+    let section = format!(
+        "\nCaptures of {}:\n{}{}- Menu, after (it slides in): [video]({})\n",
+        &head[..7],
+        picture("before"),
+        picture("after"),
+        url("2-after.mp4")
+    );
+    let open = ["pr", "open", "--work", "1"];
+    for _ in 0..3 {
+        lane.run("lane", &open);
+        let body = lane.file("body.md");
+        assert!(body.contains(&section), "{body}");
+    }
+
+    let handoff = lane.dir.path().join("handoff.json");
+    let said = json!({"summary": "s", "status": "active", "commit": head});
+    std::fs::write(&handoff, said.to_string()).unwrap();
+    let handed = lane.run("lane", &["work", "handoff", "1", handoff.to_str().unwrap()]);
+    assert_eq!(handed.0, 0, "{}", handed.1);
+    let page = || {
+        let path = format!(
+            "{}:{}",
+            lane.dir.path().join("bin").display(),
+            common::path()
+        );
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(&lane.db)
+            .args(["lane", "1", "--merge", "--format=json"])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        let page: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let captures = page["data"]["card"]["captures"].clone();
+        (captures, page["data"]["sections"][0]["rows"].to_string())
+    };
+    let (captures, rows) = page();
+    assert_eq!(
+        (&captures["gone"], &captures["commit"]),
+        (&json!(false), &json!(commit))
+    );
+    assert_eq!(captures["files"][2]["kind"], "video");
+    assert!(rows.contains(&url("2-after.mp4")), "{rows}");
+
+    std::fs::write(lane.dir.path().join("offline"), "").unwrap();
+    let (captures, rows) = page();
+    assert_eq!(captures["gone"], Value::Null);
+    assert!(
+        rows.contains("not checked that their branch still has them"),
+        "{rows}"
+    );
+    std::fs::remove_file(lane.dir.path().join("offline")).unwrap();
+
+    let origin = lane.dir.path().join("origin.git");
+    git(
+        &origin,
+        &["update-ref", "refs/heads/captures/feat", "main"],
+        &[],
+    );
+    let (captures, rows) = page();
+    assert_eq!(captures["gone"], true);
+    assert!(
+        rows.contains("are gone") && !rows.contains("2-after.mp4"),
+        "{rows}"
+    );
+}
+
+#[test]
+fn a_repo_that_names_no_ui_asks_for_no_captures() {
+    let lane = ui_lane("");
+    assert_eq!(at_diff(&lane), None);
+    let (code, err) = lane.run("lane", &["work", "captures", "1", "--none", "why"]);
+    assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
 }

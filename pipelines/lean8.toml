@@ -275,6 +275,13 @@ id = "wording_settled"
 fn = "eq"
 args = { field = "findings.open_wording", value = 0 }
 
+# The lane changes files the base profile's `[ui]` names, and has neither captures nor a reason for
+# none that hold for the commit (#897).
+[[gate]]
+id = "captures_or_no_ui"
+fn = "eq"
+args = { field = "captures.due", value = false }
+
 [[gate]]
 id = "pr_merged"
 fn = "eq"
@@ -293,7 +300,7 @@ to = "ready"
 requires = [
   "stamp_ok", "no_uncounted_files", "review_complete", "fixed_or_spent", "no_open_risks", "second_review",
   "smoke_or_no_code", "tests_or_no_code", "yes_or_spent", "verdict_on_head", "pr_review_labelled",
-  "wording_settled",
+  "wording_settled", "captures_or_no_ui",
 ]
 
 [[transition]]

@@ -3,6 +3,7 @@
 
 mod blockers;
 mod bots;
+mod captured;
 mod checks;
 mod cleanup;
 mod cli;

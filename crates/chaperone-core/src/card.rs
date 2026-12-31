@@ -2,11 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::captures::Shown;
 use crate::decide::not_known;
 use crate::ledger::{Ledger, LedgerError};
 use crate::pipeline::sha_prefix_eq;
 use crate::steps::one_spaced;
-use crate::work::{Effects, Step, When};
+use crate::work::{Effects, Mark, Point, Step, When};
 use crate::{cases, review};
 
 pub const NO_CARD: &str = "no card: the chaperone that wrote this is older, update it there";
@@ -20,6 +21,9 @@ pub struct Card {
     /// None from a chaperone older than #882.
     #[serde(default)]
     pub choices: Vec<Chosen>,
+    /// None too from a chaperone older than #897.
+    #[serde(default)]
+    pub captures: Option<Shown>,
 }
 
 /// A choice of the orchestrator's that the owner can overrule by its `id`.
@@ -101,6 +105,7 @@ impl Card {
             },
             steps,
             choices: choices.collect(),
+            captures: Shown::on(ledger, work, &at)?,
         })
     }
 
@@ -108,7 +113,7 @@ impl Card {
         self.steps.iter().map(Step::said).collect()
     }
 
-    pub(crate) fn rows(&self) -> Vec<String> {
+    pub fn rows(&self) -> Vec<Point> {
         let e = &self.effects;
         let parts = [
             ("problem", &self.problem),
@@ -121,6 +126,9 @@ impl Card {
         ];
         let parts = parts.map(|(part, text)| format!("{part}: {text}"));
         let choices = self.choices.iter().map(Chosen::said);
-        parts.into_iter().chain(choices).collect()
+        let said = parts.into_iter().chain(choices);
+        let said = said.map(|text| Point::new(Mark::Note, text));
+        let captures = self.captures.iter().flat_map(Shown::rows);
+        said.chain(captures).collect()
     }
 }

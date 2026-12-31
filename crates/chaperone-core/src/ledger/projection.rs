@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::LedgerError;
 use super::event::{Event, EventKind, Payload};
 use super::write::{EVENT_COLUMNS, event_from_row, plan_waiver};
+use crate::captures::{self, UI_FILES};
 use crate::checks::{
     COMPLETE_REVIEWS, NEWEST_PR_REVIEW, SMALL_CHANGE, SMOKE_SKIP_LINES, blocking, findings_where,
     is_review,
@@ -79,11 +80,21 @@ pub(crate) fn project(
     let mut tests_on: BTreeMap<String, Payload> = BTreeMap::new();
     // The newest size waiver's raised limit, on any commit of the lane.
     let mut waived_to = None;
+    // The commit the lane's newest captures, or its reason for none, are of.
+    let mut captured = None;
     while let Some(row) = rows.next()? {
         let e: Event = event_from_row(row)?;
         let p = &e.payload;
         let producer = p.rest.get("producer").and_then(|v| v.get("kind"));
         let harness = producer == Some(&json!("harness"));
+        match e.kind {
+            EventKind::LaneReopened => captured = None,
+            EventKind::LaneUpdated => {
+                let shows = p.rest.get("captures").and_then(|c| c["shows"].as_str());
+                captured = shows.map(String::from).or(captured);
+            }
+            _ => {}
+        }
         if e.kind == EventKind::CheckFinished {
             let check = p.check.clone().unwrap_or_default();
             if harness && is_review(&check) && p.rest.get("complete") == Some(&json!(true)) {
@@ -235,6 +246,13 @@ pub(crate) fn project(
         let open = field("tidy", "open").and_then(Value::as_array);
         let open = open.map_or(Fact::Absent, |o| Fact::Int(o.len() as i64));
         f.set("tidy.open", open);
+        let due = on_head.get("diff").map(|diff| {
+            let ui = field("diff", UI_FILES).and_then(Value::as_i64);
+            let shown = captured.as_deref().zip(head);
+            ui.is_some_and(|n| n > 0)
+                && !shown.is_some_and(|(shows, head)| captures::current(shows, head, Some(diff)))
+        });
+        f.set("captures.due", due.map_or(Fact::Absent, Fact::Bool));
         let code = field("diff", "changes_code").and_then(Value::as_bool);
         f.set("commit.changes_code", code.map_or(Fact::Absent, Fact::Bool));
         let tier = |d: &Payload| Some(d.rest.get("risk")?["tier"].as_str()?.to_string());
