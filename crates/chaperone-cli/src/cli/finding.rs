@@ -64,19 +64,18 @@ pub struct WaiveArgs {
     #[command(flatten)]
     pub finding: FindingArgs,
     /// fixed and disproved need --ref. scope, deferred and accepted are
-    /// countersigned: written by a fresh session, one with no event on the
-    /// lane but its own such waivers, or the orchestrator while full send is on
-    /// or of a fix no review is left to read
+    /// countersigned: written by the repo's orchestrator, or by a fresh session, one with no
+    /// event on the lane but its own such waivers
     #[arg(long, value_parser = PossibleValuesParser::new(WAIVER_KINDS))]
     pub kind: String,
     /// The commit and test, the file:line, the owner text or the follow-up
     /// issue; one line of at most 500 characters
     #[arg(long = "ref", value_name = "REF")]
     pub reference: Option<String>,
-    /// Who you act as. A review's risk from lean7 on needs `owner` or
-    /// `orchestrator` here; on a high-risk lane any session but the lane's own
-    /// needs `owner`, as an `owner:` finding does on any lane, and --agent orchestrator is refused with it too,
-    /// but on a `cut:` finding of a lane that gave its own size reason, with full send on, or of a fix no review is left to read
+    /// Who you act as. The session that runs the repo's orchestrator settles any finding, at any
+    /// risk, but an `owner:` one and one whose waiver the owner took back. Any session but that
+    /// and the lane's own needs `owner` for a review's risk from lean7 on, for an `owner:`
+    /// finding, and for each on a high-risk lane
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub by: Option<String>,
 }

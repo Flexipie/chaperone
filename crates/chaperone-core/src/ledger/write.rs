@@ -17,10 +17,11 @@ use crate::checks::{
     sha_ok,
 };
 use crate::engine;
-use crate::full_send::{self, UNREAD_FIX, Waived};
 use crate::orchestrators;
 use crate::pipeline::{REQUIRED_TRANSITIONS, Route};
 use crate::queue;
+use crate::risk::orchestrates;
+use crate::settle::{self, Waived};
 use crate::work::{OWNER_UI, PAUSED_BY_OWNER, SPEC_BY_KEY};
 
 pub(crate) const MIN_LEASE_SECS: i64 = 30;
@@ -1002,8 +1003,8 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             // reviews unfixed.
             if held && reviewed && matches!(to, "disputed" | "waived") {
                 refuse!(invalid(&format!(
-                    "the lane fixes a review finding or leaves it open for the owner; finding \
-                     {check}/{key} goes {to} only by the owner"
+                    "the lane fixes a review finding or asks the repo's orchestrator about it; \
+                     finding {check}/{key} goes {to} only by the orchestrator or the owner"
                 )));
             }
             match by {
@@ -1050,6 +1051,16 @@ fn waiver(tx: &Connection, lane_id: i64, actor: &Actor, p: &Payload, to: &str) -
         }
         return Ok(Ok(()));
     }
+    // The owner's words countersign it (#631), and the orchestrator settles it by one rule (#882).
+    let said = p.rest.contains_key("said");
+    let orchestrator = !said && orchestrates(actor, None);
+    if orchestrator {
+        let key = p.finding_key.as_deref().unwrap_or_default();
+        let finding = Waived::Finding(p.check_event_id.unwrap_or_default(), key);
+        if let Some(why) = settle::refusal(tx, actor, lane_id, finding)? {
+            refuse!(invalid(&why));
+        }
+    }
     let text = |k: &str| w.and_then(|w| w.get(k)).and_then(Value::as_str);
     let Some(kind) = text("kind").filter(|k| WAIVER_KINDS.contains(k)) else {
         refuse!(invalid(&format!(
@@ -1070,16 +1081,7 @@ fn waiver(tx: &Connection, lane_id: i64, actor: &Actor, p: &Payload, to: &str) -
         }
         return Ok(Ok(()));
     }
-    // The owner's words countersign it (#631).
-    if p.rest.contains_key("said") {
-        return Ok(Ok(()));
-    }
-    // The orchestrator wants the lane through, so it is never the only judge (#235), unless the
-    // owner turned full send on (#792) or no review is left to read the fix (#832).
-    let key = p.finding_key.as_deref().unwrap_or_default();
-    let finding = Waived::Finding(p.check_event_id.unwrap_or_default(), key);
-    let fix = p.rest.get(UNREAD_FIX);
-    if full_send::countersigned(tx, actor, lane_id, finding, fix)? {
+    if said || orchestrator {
         return Ok(Ok(()));
     }
     let session = actor.session.as_deref().unwrap_or_default();

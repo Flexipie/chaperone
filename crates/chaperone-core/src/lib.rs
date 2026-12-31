@@ -34,6 +34,7 @@ pub mod risk;
 pub mod room;
 pub mod runner;
 pub mod said;
+pub mod settle;
 pub mod slot;
 pub mod spec;
 pub mod standing;

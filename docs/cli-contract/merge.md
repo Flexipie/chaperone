@@ -9,7 +9,7 @@ tier, a commit the owner approved, a lane with full send on, or one under `[stan
 
 `approve`: write. No actor. The approval holds for a later commit when the lane only merged the base since and each
 resolved conflict keeps every line of each side (in any order), the PR targets the repo's default branch and the risk tier is not
-higher. An overrule after it ends it. An orchestrator's `merge` on it waits for the high-risk review of the new commit, an hour at most.
+higher. An overrule or an orchestrator's waiver of a finding after it ends it. An orchestrator's `merge` on it waits for the high-risk review of the new commit, an hour at most.
 
 `reviews record`: write.
 

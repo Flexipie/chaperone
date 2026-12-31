@@ -514,8 +514,17 @@ impl Job {
                 let machines = Machines::load(db).map_err(said)?;
                 let (id, from) = ((machine, id), typed_from("ui"));
                 let from = from.as_deref();
-                let out = inbox::answer(&ledger, &machines, id, &text, None, None, from, owner)
-                    .map_err(said)?;
+                let out = inbox::answer(
+                    &ledger,
+                    &machines,
+                    id,
+                    &text,
+                    None,
+                    (None, false),
+                    from,
+                    owner,
+                )
+                .map_err(said)?;
                 Ok(match one(out)["tell_error"].as_str() {
                     None => "Answered, and the lane was told".into(),
                     Some(why) => format!("Answered, not yet read: {why}"),

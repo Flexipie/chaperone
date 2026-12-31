@@ -824,7 +824,8 @@ impl App {
         };
         let selected = self.selected_row().filter(|_| self.page.is_none());
         let selected = selected.map(|(_, row)| row);
-        let of_lane = self.at().into_iter().flat_map(|l| self.asks_of(l));
+        let inbox = self.all(Tab::Inbox).iter();
+        let of_lane = inbox.filter(|r| self.at().is_some_and(|l| lane_id(r) == Some(l)));
         (selected.into_iter().chain(of_lane)).find(|r| {
             r["group"] == group && r["state"] == state && (act != Act::Merge || self.may_merge(r))
         })

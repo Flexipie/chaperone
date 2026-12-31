@@ -271,10 +271,14 @@ pub enum Cmd {
         /// passes on the owner's with --said
         #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
         by: Option<String>,
-        /// An orchestrator's: this is a choice made for the owner, for this
-        /// reason. `brief` and `inbox` list it, and `overrule` changes it
+        /// An orchestrator's own answer needs this or --changes-nothing: the reason for a choice
+        /// that changes what gets built. The PR's card, `brief` and `inbox` show it, and
+        /// `overrule` changes it
         #[arg(long, value_name = "REASON")]
         why: Option<String>,
+        /// The answer changes nothing that gets built, so it is on no card. Not sure: --why
+        #[arg(long, conflicts_with = "why")]
+        changes_nothing: bool,
         #[arg(long, hide = true)]
         said_stdin: bool,
         #[command(flatten)]
@@ -351,9 +355,14 @@ pub enum Cmd {
         /// One line, at most 500 characters. Redacted at write
         #[arg(long)]
         why: String,
-        /// Tell the lane this first, once, as an answer reaches it: one line
+        /// Tell the lane this first, once: one line. The PR's card shows it with --why, and the
+        /// owner can overrule it
         #[arg(long)]
         tell: Option<String>,
+        /// What --tell says changes nothing that gets built, so it is on no card. Not sure: leave
+        /// it out
+        #[arg(long, requires = "tell")]
+        changes_nothing: bool,
         /// Put these queued keys first among the repo's items, in this order;
         /// other repos' items keep their places
         #[arg(long, value_name = "KEY", value_delimiter = ',')]
@@ -942,9 +951,9 @@ pub struct AskArgs {
     /// the work item its lane will claim, made here when there is none
     #[arg(long, group = "on")]
     pub key: Option<String>,
-    /// Who it goes to. One with a command or --reason question.one_way is always the owner's. A
-    /// lane's question.product or question.scope, and any with full send on, is the orchestrator's
-    /// while one not paused is on
+    /// Who it goes to. One with a command or --reason question.one_way is always the owner's. Any other
+    /// question.verdict_no of a lane is the orchestrator's, and so is its question.product or
+    /// question.scope, and any with full send on, while one not paused is on
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub to: String,
     /// R12's reason id

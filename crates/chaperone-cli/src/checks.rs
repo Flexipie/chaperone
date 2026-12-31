@@ -25,9 +25,8 @@ use chaperone_core::checks::{
     sha_ok,
 };
 use chaperone_core::child;
-use chaperone_core::comments::{code_lines, only_comments};
+use chaperone_core::comments::only_comments;
 use chaperone_core::extra::{self, Reviewer};
-use chaperone_core::full_send::{Under, UnreadFix, Waived};
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::github;
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
@@ -38,6 +37,7 @@ use chaperone_core::review::{self, Facts, HighRisk, Planned, Since};
 use chaperone_core::risk::{Tier, orchestrates};
 use chaperone_core::room::Login;
 use chaperone_core::runner::{Agent, codex_login, session_var};
+use chaperone_core::settle::Waived;
 use chaperone_core::slot::{Entry, Held, Rule};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
 use chaperone_core::test_changes::{self, TestChange};
@@ -229,28 +229,22 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             }
             let head = lane_head(&item)?;
             let (actor, by) = (actor.resolve(), by.resolve());
+            let settles = orchestrates(&actor, by) && !matches!(kind, WaiveKind::SecondReview);
             let what = Waived::Limit(waiver.0);
-            if let Some(why) = ledger.taken_back_refusal(&actor, by, work, what)? {
+            if let Some(why) = settles
+                .then(|| ledger.settle_refusal(&actor, work, what))
+                .transpose()?
+                .flatten()
+            {
                 return Err(refuse(why));
             }
-            let under = settles_under(ledger, &actor, work, what)?;
-            let refused = match kind {
-                WaiveKind::Recheck => {
-                    let plan = review::plan(lane_pipeline(&item)?).map_err(refuse)?;
-                    ledger.recheck_refusal(
-                        work,
-                        &plan,
-                        orchestrates(&actor, by) && under.is_none(),
-                    )?
+            if let WaiveKind::Recheck = kind {
+                let plan = review::plan(lane_pipeline(&item)?).map_err(refuse)?;
+                if let Some(why) = ledger.recheck_refusal(work, &plan)? {
+                    return Err(refuse(why));
                 }
-                WaiveKind::Size if under.is_some() || ledger.size_reason(work)? => None,
-                _ => ledger.risk_refusal(&actor, by, work, &head, "waives its checks")?,
-            };
-            if let Some(why) = refused {
-                return Err(refuse(why));
             }
-            let under = under.as_ref();
-            one(ledger.limit_waive_under(&actor, work, &head, waiver, limit, &reason, under)??)
+            one(ledger.limit_waive(&actor, work, &head, waiver, limit, &reason)??)
         }
         CheckCmd::Overturn {
             kind: OverturnKind::Size,
@@ -1113,110 +1107,6 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
     ))
 }
 
-/// What lets `actor` settle `what` on lane `work` for the owner: full send, or a fix no review is
-/// left to read.
-fn settles_under(
-    ledger: &Ledger,
-    actor: &Actor,
-    work: i64,
-    what: Waived<'_>,
-) -> Result<Option<Under>, CliError> {
-    if let Some(on) = ledger.full_send_lets(actor, work, what)? {
-        return Ok(Some(on));
-    }
-    Ok(match ledger.unread_fix_lets(actor, work, what)? {
-        Some(fix) if has_fix(ledger, work, &fix)? => Some(Under::UnreadFix(fix)),
-        _ => None,
-    })
-}
-
-/// Whether the lane is on the commit `fix` names, and its code of the file each finding names is
-/// neither what the review read nor what merging the base alone makes of that: read from git, never
-/// the lane's word. What git cannot tell is no fix.
-fn has_fix(ledger: &Ledger, work: i64, fix: &UnreadFix) -> Result<bool, CliError> {
-    let item = ledger.work_get(work, &ledger.now()?)??;
-    let (wt, branch) = (item.worktree_path.as_deref(), item.branch.as_deref());
-    if observed_head(wt, branch)?.as_deref() != Some(&*fix.head) {
-        return Ok(false);
-    }
-    let wt = Path::new(wt.unwrap_or_default());
-    let Some(merged) = only_merged(wt, &fix.read, &fix.head) else {
-        return Ok(false);
-    };
-    let since = |from: &str| code_changed(wt, from, &fix.head, &fix.paths);
-    let (Some(read), Some(own)) = (since(&fix.read), since(&merged)) else {
-        return Ok(false);
-    };
-    let fixed: BTreeSet<_> = read.intersection(&own).collect();
-    let answers = |path: &Option<String>| match path {
-        Some(path) => fixed.contains(path),
-        None => !fixed.is_empty(),
-    };
-    Ok(fix.paths.iter().all(answers))
-}
-
-/// What `read` is with only the merges up to `head` in it: `read` itself with none. None when one
-/// conflicts, or `read` is not on the lane's own line of commits.
-fn only_merged(wt: &Path, read: &str, head: &str) -> Option<String> {
-    let git = |args: &[&str]| harness_git(wt, args, Instant::now() + RUN_TIMEOUT).ok();
-    let range = format!("{read}..{head}");
-    let (commits, cut) = git(&["rev-list", "--first-parent", "--parents", &range])?;
-    let commits: Vec<Vec<&str>> = commits.lines().map(|l| l.split(' ').collect()).collect();
-    if cut || commits.last()?.get(1) != Some(&read) {
-        return None;
-    }
-    let mut merges = commits.iter().flat_map(|c| c.iter().skip(2));
-    let Some(last) = merges.next() else {
-        return Some(read.to_string());
-    };
-    if !merges.all(|earlier| ancestor(wt, earlier, last)) {
-        return None;
-    }
-    let (tree, _) = git(&["merge-tree", "--write-tree", read, last])?;
-    Some(tree.trim().to_string())
-}
-
-/// The files whose code differs between `from` and `to`: of `paths` only, unless one names none. A
-/// file too large to read is left out.
-fn code_changed(
-    wt: &Path,
-    from: &str,
-    to: &str,
-    paths: &[Option<String>],
-) -> Option<BTreeSet<String>> {
-    let args = [
-        "diff",
-        "--name-status",
-        "--no-renames",
-        "-z",
-        from,
-        to,
-        "--",
-    ];
-    let mut args: Vec<_> = args.map(String::from).into();
-    if let Some(paths) = paths.iter().cloned().collect::<Option<Vec<_>>>() {
-        args.extend(paths.iter().map(|path| format!(":(top,literal){path}")));
-    }
-    let args: Vec<_> = args.iter().map(|arg| &**arg).collect();
-    let (listed, cut) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT).ok()?;
-    if cut {
-        return None;
-    }
-    let listed: Vec<_> = listed.split_terminator('\0').collect();
-    let differs = |status: &str, path: &str| {
-        let text = |none: &str, sha: &str| match status == none {
-            true => Some(String::new()),
-            false => text_at(wt, sha, path),
-        };
-        let (before, after) = (text("A", from), text("D", to));
-        before
-            .zip(after)
-            .is_some_and(|(before, after)| code_lines(path, &before) != code_lines(path, &after))
-    };
-    let changed = listed.chunks_exact(2).filter(|f| differs(f[0], f[1]));
-    Some(changed.map(|f| f[1].to_string()).collect())
-}
-
 fn risks_left(
     ledger: &Ledger,
     pipeline: &Pipeline,
@@ -1231,9 +1121,9 @@ fn risks_left(
     let n = left.len();
     let plan = review::plan(pipeline).map_err(refuse)?;
     let high_risk = HighRisk::on(ledger, work, head)?;
-    let (next, used_up) = match left.iter().any(|f| f.check != HIGH_RISK) {
-        true => (review::rechecks_next(ledger, work, &plan)?, true),
-        false => (high_risk.rechecks_next(&plan), high_risk.used_up(&plan)),
+    let next = match left.iter().any(|f| f.check != HIGH_RISK) {
+        true => review::rechecks_next(ledger, work, &plan)?,
+        false => high_risk.rechecks_next(&plan),
     };
     if next {
         return Ok(format!(
@@ -1241,47 +1131,35 @@ fn risks_left(
              after that waits for a decision"
         ));
     }
-    let mut owners = left.iter().any(|f| f.owners());
-    for f in &left {
-        owners |= ledger.taken_back(work, Waived::Finding(f.check_event_id, &f.finding_key))?;
-    }
-    let risk = ledger.risk(work, head)?;
-    let high = risk.tier == Tier::High;
-    let sent = high && !owners && ledger.waives_high(work, &risk)?;
-    let mut fixed = high && !owners && !sent;
+    let (mut owners, mut others) = (0, 0);
     for f in &left {
         let what = Waived::Finding(f.check_event_id, &f.finding_key);
-        fixed = fixed
-            && match ledger.unread_fix(work, what)? {
-                Some(fix) => has_fix(ledger, work, &fix)?,
-                None => false,
-            };
-    }
-    // Under full send asked of the owner, so that it is theirs again once that is off.
-    let (who, to, act) = match owners || high {
-        true if sent => ("orchestrator", "owner", ""),
-        true if fixed => ("orchestrator", "orchestrator", ""),
-        true => (
-            "owner",
-            "owner",
-            " --option \"yes, leave it\" --option \"no\" -- chaperone finding waive <event> <key> \
-             --kind accepted --reason \"<why>\"",
-        ),
-        false => ("orchestrator", "orchestrator", ""),
-    };
-    let theirs = owners || sent || fixed || risk.orchestrator == Tier::None;
-    let first = match high && used_up && !theirs && ledger.orchestrator_on(work)? {
-        true => {
-            "If one holds, commit its fix and verify again before you ask: a fix no review is left \
-             to read is the orchestrator's to decide. "
+        match f.owners() || ledger.taken_back(work, what)? {
+            true => owners += 1,
+            false => others += 1,
         }
-        false => "",
-    };
+    }
+    let mut asks = String::new();
+    if others > 0 {
+        asks += &format!(
+            " The repo's orchestrator settles {others}, never the lane. If one holds, commit its fix \
+             first: it can grant a recheck. Ask once for each: `chaperone ask --work {work} --to \
+             orchestrator --reason question.verdict_no \"<the risk, and may it stay?>\" --recommend \
+             \"<your answer and why>\" --blocks ready`."
+        );
+    }
+    if owners > 0 {
+        asks += &format!(
+            " {owners} hold a choice of the owner's (an `owner:` finding, or one they took back). Ask \
+             them that choice, in the product's words and not as a finding: `chaperone ask --work \
+             {work} --to owner --reason question.one_way \"<the choice?>\" --recommend \"<your answer \
+             and why>\" --checked \"<what you checked>\" --option \"yes, <what then happens>\" \
+             --option \"no, <what instead>\" --blocks ready -- chaperone finding waive <event> <key> \
+             --kind accepted --reason \"<why>\"`. Their yes runs it; on a no, build what they chose."
+        );
+    }
     Ok(format!(
-        "{n} risk(s) are still open and no recheck is left. A lane leaves none by itself: the {who} \
-         decides. {first}Ask once for each: `chaperone ask --work {work} --to {to} --reason \
-         question.verdict_no \"<the risk, and may it stay?>\" --recommend \"<your answer and why>\" \
-         --checked \"<what you checked>\" --blocks ready{act}`; once it is waived, verify again"
+        "{n} risk(s) are still open and no recheck is left.{asks} Once they are settled, verify again"
     ))
 }
 
@@ -4551,18 +4429,13 @@ pub fn scan_reverts(ledger: &Ledger, actor: &Actor, merges: Vec<Merge>) -> Resul
 }
 
 pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outcome, CliError> {
-    let mut under = None;
     let (status, args, waiver) = match cmd {
         FindingCmd::Dispute(args) => ("disputed", args, None),
         FindingCmd::Waive(w) => {
             let (actor, by) = (w.finding.actor.resolve(), said::by(w.by.as_deref()));
             if let Some(lane) = ledger.finding_lane(w.finding.event, &w.finding.key)? {
                 let finding = (w.finding.event, w.finding.key.as_str());
-                let what = Waived::Finding(finding.0, finding.1);
-                under = settles_under(ledger, &actor, lane, what)?;
-                if !matches!(under, Some(Under::UnreadFix(_)))
-                    && let Some(why) = ledger.finding_waive_refusal(&actor, by, lane, finding)?
-                {
+                if let Some(why) = ledger.finding_waive_refusal(&actor, by, lane, finding)? {
                     return Err(refuse(why));
                 }
             }
@@ -4600,7 +4473,6 @@ pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outc
         head_sha: None,
         waiver_kind,
         waiver_ref: waiver_ref.flatten(),
-        under,
     };
     one(ledger.finding_update(&args.actor.resolve(), &input, args.dry_run)??)
 }
