@@ -495,6 +495,16 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
             check!(orchestrators::guard(tx, event));
         }
         SessionHeld | BotAsked | DecisionRecorded | DecisionWithdrawn => {}
+        // A repo's question, its answer or its use (#879).
+        AttentionRecorded if event.lane_id.is_none() => {
+            let kind = p.rest.get("type").and_then(Value::as_str);
+            let known = matches!(kind, Some("asked" | "answered" | "read"));
+            if p.repo.is_none() || event.spec_id.is_some() || !known {
+                refuse!(invalid(
+                    "attention.recorded names a lane, or a repo whose question it is of"
+                ));
+            }
+        }
         FullSendSwitched if event.lane_id.is_none() => check!(queue::guard(tx, event)),
         _ => {
             if event.spec_id.is_some() {
@@ -1680,6 +1690,50 @@ mod tests {
                     Some(1),
                     Payload {
                         version: Some(1),
+                        ..Payload::default()
+                    },
+                ),
+            ),
+            (
+                "attention.recorded names a lane, or a repo whose question it is of",
+                AT,
+                None,
+                ev(
+                    EventKind::AttentionRecorded,
+                    None,
+                    None,
+                    Payload {
+                        repo: Some("o/r".into()),
+                        rest: serde_json::Map::from_iter([("type".into(), json!("prompted"))]),
+                        ..Payload::default()
+                    },
+                ),
+            ),
+            (
+                "attention.recorded names a lane, or a repo whose question it is of",
+                AT,
+                None,
+                ev(
+                    EventKind::AttentionRecorded,
+                    None,
+                    None,
+                    Payload {
+                        rest: serde_json::Map::from_iter([("type".into(), json!("asked"))]),
+                        ..Payload::default()
+                    },
+                ),
+            ),
+            (
+                "attention.recorded names a lane, or a repo whose question it is of",
+                AT,
+                None,
+                ev(
+                    EventKind::AttentionRecorded,
+                    None,
+                    Some(1),
+                    Payload {
+                        repo: Some("o/r".into()),
+                        rest: serde_json::Map::from_iter([("type".into(), json!("asked"))]),
                         ..Payload::default()
                     },
                 ),

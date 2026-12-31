@@ -88,7 +88,7 @@ An older Chaperone shows the item as one its orchestrator must plan first, so it
 
 `bots numbers` gives a bot what it compares: per machine and for every repo the lanes merged in the last `--days` (30) with their times, tokens,
 rounds, reverts and what judged them (`judged_by`: each Chaperone build, with the profile it read), those not merged, the silent ones,
-the questions with who asked them (`asked_by`, an orchestrator's own too), and the last `runs` of the bots that read every repo.
+the questions, of a lane or (with no `work_id`) of a repo, with who asked them (`asked_by`, an orchestrator's own too), and the last `runs` of the bots that read every repo.
 
 - **Ready** is the first time a lane was handed off ready: what came after it, a fix, a high-risk review or a Mac's suite, is in `ready_to_merged_min`.
 - **The machine with a `machines.toml`** asks the others. One that does not answer is in `not_read`, and its last numbers stay, with their `age_secs`.

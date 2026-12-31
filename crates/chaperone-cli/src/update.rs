@@ -46,7 +46,9 @@ pub struct Turns {
 impl Turns {
     pub fn read(ledger: &Ledger) -> Result<Turns, CliError> {
         let asked = ledger.questions(None)?.into_iter();
-        let asked = asked.filter(|q| q.answer.is_none()).map(|q| q.work_id);
+        let asked = asked
+            .filter(|q| q.answer.is_none())
+            .filter_map(|q| q.work_id);
         let held = holds::on(ledger)?.into_iter().filter_map(|h| h.work);
         let held: HashSet<i64> = asked.chain(held).collect();
         let (mut lanes, mut go_on) = (Vec::new(), HashSet::new());

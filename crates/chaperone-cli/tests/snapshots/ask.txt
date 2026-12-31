@@ -2,7 +2,7 @@ Ask the owner or the orchestrator a question on a lane
 
 Ask the owner or the orchestrator a question on a lane, or with --key on a queued item that has none yet: `inbox` lists it until `chaperone answer <event_id>` answers it, the lane ends, or the item leaves the queue without one. One to the owner is one question, with one `?`: ask each by itself. Every text is one line of at most 500 characters, redacted at write. The same question again with nothing new on the lane replays
 
-Usage: chaperone ask [OPTIONS] --to <TO> --reason <REASON> --recommend <RECOMMEND> --blocks <BLOCKS> <--work <WORK>|--key <KEY>> <QUESTION> [-- <COMMAND>...]
+Usage: chaperone ask [OPTIONS] --to <TO> --reason <REASON> --recommend <RECOMMEND> --blocks <BLOCKS> <--work <WORK>|--key <KEY>|--repo <REPO>> <QUESTION> [-- <COMMAND>...]
 
 Arguments:
   <QUESTION>
@@ -26,6 +26,9 @@ Options:
 
       --key <KEY>
           A planned issue in the queue, before it has a lane: the question is on the work item its lane will claim, made here when there is none
+
+      --repo <REPO>
+          For the repo's running orchestrator, to ask for a yes to a command: the question is on no lane. The answer wakes the repo's orchestrator, and whichever session is that then may run the command on it
 
       --to <TO>
           Who it goes to. One with a command or --reason question.one_way is always the owner's. Any other question.verdict_no of a lane is the orchestrator's, and so is its question.product or question.scope, and any with full send on, while one not paused is on

@@ -956,6 +956,11 @@ pub struct AskArgs {
     /// the work item its lane will claim, made here when there is none
     #[arg(long, group = "on")]
     pub key: Option<String>,
+    /// For the repo's running orchestrator, to ask for a yes to a command: the question is on no
+    /// lane. The answer wakes the repo's orchestrator, and whichever session is that then may run
+    /// the command on it
+    #[arg(long, group = "on")]
+    pub repo: Option<String>,
     /// Who it goes to. One with a command or --reason question.one_way is always the owner's. Any other
     /// question.verdict_no of a lane is the orchestrator's, and so is its question.product or
     /// question.scope, and any with full send on, while one not paused is on

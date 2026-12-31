@@ -32,8 +32,24 @@ pub fn not_known(why: &str) -> String {
 }
 
 impl Decide {
-    pub fn question(ledger: &Ledger, q: &Question, item: &WorkItem) -> Result<Decide, LedgerError> {
-        let mut place = format!("{}, \"{}\"", key(item), item.title);
+    /// `item` is the lane's, None for a repo's question.
+    pub fn question(
+        ledger: &Ledger,
+        q: &Question,
+        item: Option<&WorkItem>,
+    ) -> Result<Decide, LedgerError> {
+        let repo = q.repo.as_deref().unwrap_or_default();
+        let asker = format!("the orchestrator of {repo}");
+        let (mut place, why, runner) = match item {
+            Some(item) => {
+                let place = format!("{}, \"{}\"", key(item), item.title);
+                (place, why::line(ledger, item)?, "the lane")
+            }
+            None => {
+                let why = not_known(&format!("no lane asks this, {asker} does"));
+                (format!("{repo}, no lane"), why, &*asker)
+            }
+        };
         if let Some(link) = &q.link {
             place += &format!("; more at {link}");
         }
@@ -43,11 +59,11 @@ impl Decide {
         );
         let runs = q.act.as_ref().map(|act| {
             format!(
-                "lets the lane run: {act}; an answer that does not start with {} runs nothing",
+                "lets {runner} run: {act}; an answer that does not start with {} runs nothing",
                 approving()
             )
         });
-        let plan = item.status == "queued" && ledger.decides_plan(q)?;
+        let plan = item.is_some_and(|i| i.status == "queued") && ledger.decides_plan(q)?;
         let approves = plan.then(|| {
             format!(
                 "approves the plan, and the queue starts the lane once it is released; an answer \
@@ -67,7 +83,7 @@ impl Decide {
         Ok(Decide {
             asks: q.question.clone(),
             place,
-            why: why::line(ledger, item)?,
+            why,
             checked: said(&q.checked, "was checked"),
             yes,
             plan,

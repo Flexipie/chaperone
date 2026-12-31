@@ -191,7 +191,8 @@ fn changed(item: &WorkItem, only: &[&str]) -> Result<String, CliError> {
 /// One with no answer, or whose answer the lane has not read.
 fn open_question(ledger: &Ledger, work: i64, actor: &Actor) -> Result<Option<i64>, CliError> {
     let mut asked = ledger.questions(Some((work, actor)))?.into_iter();
-    let open = asked.find(|q| q.work_id == work && q.answer.as_ref().is_none_or(|a| a.unread));
+    let open =
+        asked.find(|q| q.work_id == Some(work) && q.answer.as_ref().is_none_or(|a| a.unread));
     Ok(open.map(|q| q.id))
 }
 

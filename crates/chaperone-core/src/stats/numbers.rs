@@ -67,11 +67,11 @@ impl Ledger {
         )?;
         let questions = self.rows(
             &format!(
-                "SELECT json_object('work_id', l.id, 'key', l.source_id, 'repo', {LANE_REPO},
-                   'asked_at', q.at, 'asked_by', q.actor_agent, 'to', q.payload_json ->> 'by',
+                "SELECT json_object('work_id', l.id, 'key', l.source_id,
+                   'repo', coalesce({LANE_REPO}, q.payload_json ->> 'repo'), 'asked_at', q.at, 'asked_by', q.actor_agent, 'to', q.payload_json ->> 'by',
                    'reason', q.payload_json ->> 'reason', 'question', q.payload_json ->> 'note',
                    'answered_at', a.at, 'answered_by', a.payload_json ->> 'by')
-                 FROM events q JOIN lanes l ON l.id = q.lane_id LEFT JOIN events a ON a.id = {ANSWER}
+                 FROM events q LEFT JOIN lanes l ON l.id = q.lane_id LEFT JOIN events a ON a.id = {ANSWER}
                  WHERE {ASKED} AND q.at >= ?1 ORDER BY q.id"
             ),
             &since,

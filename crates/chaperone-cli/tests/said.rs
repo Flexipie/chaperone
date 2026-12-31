@@ -1279,3 +1279,56 @@ fn a_message_that_ends_one_decision_does_not_bring_back_one_that_ended_after_it(
     let ended = "before a decision there was replaced or withdrawn";
     chat.refused(&adding("a again", "o/r"), "ok", ended);
 }
+
+#[test]
+fn a_repos_yes_to_a_commit_ends_with_an_overrule_its_use_or_another_commit() {
+    let chat = Chat::new();
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let on = ledger.level_set(&owner, "o/r", Level::Watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&owner, "o/r", None, "w").unwrap();
+    let session = json!(started.unwrap())["payload"]["session"].take();
+    let envs = [("DAISY_SESSION", session.as_str().unwrap())];
+    let run = |args: &[&str]| {
+        let (ok, out) = chat.run_with("orchestrator", args, &envs);
+        assert!(ok, "{args:?}: {out}");
+        out
+    };
+    let ask = ["ask", "--repo=o/r", "--to=owner", "--reason=question.scope"];
+    let rest = [
+        "May I?",
+        "--recommend=yes",
+        "--checked=c",
+        "--blocks=all",
+        "--",
+    ];
+    let question = chat.ask("question.product");
+    let choice = ["answer", &question, "Cut it.", "--why", "nobody uses it"];
+    let choice = run(&choice)["event_id"].to_string();
+    let ask = [&ask[..], &rest, &APPROVE].concat();
+    let refused = |id: &str, why: &str| {
+        let before = chat.approvals();
+        let args = [&APPROVE[..], &["--asked", id]].concat();
+        let (ok, said) = chat.run_with("orchestrator", &args, &envs);
+        assert!(!ok && said.to_string().contains(why), "{said}");
+        assert_eq!(chat.approvals(), before);
+    };
+    let yes = || {
+        let id = run(&ask)["event_id"].to_string();
+        chat.owner_answers(&id, "yes");
+        id
+    };
+    let id = yes();
+    chat.ok("owner", &["overrule", &choice, "Keep it."]);
+    refused(&id, "before there was this");
+    let newer = yes();
+    run(&[&APPROVE[..], &["--asked", &newer]].concat());
+    refused(&newer, "was already used");
+    let last = yes();
+    chat.hand_off("1", "o/r#11", &SHA.replace('1', "2"));
+    refused(&last, "asked for something else");
+}

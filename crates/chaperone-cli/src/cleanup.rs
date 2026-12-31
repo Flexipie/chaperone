@@ -340,7 +340,7 @@ pub fn builds(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
 
 fn waiting(ledger: &Ledger) -> Result<Vec<WorkItem>, CliError> {
     let questions = ledger.questions(None)?;
-    let asks = |id| (questions.iter()).any(|q| q.work_id == id && q.answer.is_none());
+    let asks = |id| (questions.iter()).any(|q| q.work_id == Some(id) && q.answer.is_none());
     let mut lanes = ledger.lanes(&ledger.now()?, false, None)?;
     lanes.retain(|l| {
         let (w, p) = (&l.item, &l.progress);

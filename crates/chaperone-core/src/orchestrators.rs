@@ -12,7 +12,8 @@ use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists,
 };
 use crate::overlap::{self, MergeOrder, merge_orders};
-use crate::questions::{ASKED, CLOSED, unanswerable};
+use crate::pipeline::canonical_string;
+use crate::questions::{ASKED, CLOSED, OF_REPO, attention, unanswerable};
 use crate::queue::{LANE_REPO, circular, levels, queued, reorder};
 use crate::risk::orchestrates;
 use crate::spec::slice::KEY_LANES;
@@ -335,6 +336,33 @@ impl Ledger {
         self.orchestrator_write(actor, kind, repo, Some(&key), fields, dry_run)
     }
 
+    /// The question `asked` with a command, of `repo` and no lane (#879).
+    pub(crate) fn repo_ask(&self, actor: &Actor, repo: &str, asked: Payload) -> Checked<Recorded> {
+        if !asked.rest.contains_key("act") {
+            return Ok(Err(Refusal::InvalidInput(
+                "a question of a repo asks for a yes to a command: end with `-- <command>`".into(),
+            )));
+        }
+        let newest = self.repo_asks_anew(repo)?;
+        let canonical = canonical_string(&json!({"repo": repo, "asked": asked, "after": newest}));
+        let key = format!("{OF_REPO}{:x}", Sha256::digest(canonical));
+        let plan = |conn: &Connection, _: &str| {
+            let sql = "SELECT repo, session FROM orchestrators WHERE repo = ?1 COLLATE NOCASE";
+            let on = conn.query_row(sql, [repo], |r| Ok((r.get(0)?, r.get(1)?)));
+            let on: Option<(String, Option<String>)> = on.optional()?;
+            let Some((repo, holder)) = on else {
+                return Ok(Err(is_off(repo)));
+            };
+            if holder.is_none() || holder != actor.session || !orchestrates(actor, None) {
+                return Ok(Err(held(&repo, holder.as_deref())));
+            }
+            Ok(Ok(attention(None, Some(repo), asked.rest)))
+        };
+        let (applied, _) =
+            self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, None))
+    }
+
     /// The owner typed into the actor's session: when, never what.
     pub fn orchestrator_prompted(&self, actor: &Actor, repo: &str) -> Checked<Recorded> {
         let kind = EventKind::OrchestratorPrompted;
@@ -650,7 +678,7 @@ impl Ledger {
 
     /// The newest event that ends an approval the owner gave lane `work` before it: a choice
     /// overruled, or a finding the orchestrator waived, which else it could merge on that approval.
-    pub(crate) fn approval_ended(&self, work: i64) -> Result<Option<i64>, LedgerError> {
+    pub fn approval_ended(&self, work: i64) -> Result<Option<i64>, LedgerError> {
         let sql = format!(
             "SELECT max(id) FROM events WHERE {OVERRULE_OF} OR lane_id = ?1
                AND idempotency_key >= '{WAIVED}finding:' AND idempotency_key < '{WAIVED}finding;'"

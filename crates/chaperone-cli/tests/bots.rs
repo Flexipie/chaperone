@@ -1090,3 +1090,29 @@ fn a_revert_is_in_the_numbers_once_scanned_for_and_not_known_before() {
         "after the one that failed"
     );
 }
+
+#[test]
+fn a_question_of_a_repo_is_in_the_numbers_with_its_answer() {
+    let s = Setup::new();
+    merged(&s, "laptop", "me/diary", "DIARY-7");
+    let db = rusqlite::Connection::open(s.path("laptop/ledger.db")).unwrap();
+    let now = s.ledger().now().unwrap();
+    let add = |payload: Value| {
+        let sql = "INSERT INTO events (kind, actor_agent, payload_json, at)
+            VALUES ('attention.recorded', 'orch-o-r', ?1, ?2)";
+        db.execute(sql, [&payload.to_string(), &now]).unwrap();
+        db.last_insert_rowid()
+    };
+    let asked = json!({"type": "asked", "by": "owner", "repo": "o/r", "note": "merge it?"});
+    let id = add(asked);
+    add(json!({"type": "answered", "by": "owner", "repo": "o/r", "answers": id}));
+    let all = numbers(&s, "laptop");
+    let questions = all["machines"][0]["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 2, "beside the one of a lane");
+    let of_repo = questions.iter().find(|q| q["repo"] == "o/r").unwrap();
+    assert_eq!(of_repo["work_id"], Value::Null);
+    assert_eq!(
+        (&of_repo["question"], &of_repo["answered_at"]),
+        (&json!("merge it?"), &json!(now))
+    );
+}

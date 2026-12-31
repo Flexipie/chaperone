@@ -3846,3 +3846,218 @@ fn a_lanes_questions_are_the_orchestrators_while_full_send_is_on() {
     let chosen = rows(&inbox, "choice");
     assert_eq!((chosen.len(), &chosen[0]["id"]), (1, &choice));
 }
+
+const LIMIT: [&str; 3] = ["queue", "limit", "4"];
+
+impl Setup {
+    fn asks(&self, on: &[&str], reason: &str, command: &[&str]) -> Vec<String> {
+        let reason = format!("--reason=question.{reason}");
+        let more = ["--to=owner", &reason, "Four?", "--recommend=yes"];
+        let rest = ["--checked=c", "--blocks=all", "--"];
+        let args = [&["ask"], on, &more, &rest, command].concat();
+        args.into_iter().map(String::from).collect()
+    }
+
+    fn repo_ask(&self, reason: &str) -> String {
+        let args = self.asks(&["--repo", "o/r"], reason, &LIMIT);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.ok(&self.holder(), &args)["event_id"].to_string()
+    }
+
+    /// From the owner's own terminal, which wakes the orchestrator.
+    fn owner_types(&self, id: &str, text: &str) {
+        let db = self.path("ledger.db").display().to_string();
+        let args = ["--db", &db, "answer", id, text];
+        let like = self.command("owner", &[]);
+        let mut cmd = common::in_terminal(env!("CARGO_BIN_EXE_chaperone"), &args);
+        for (name, value) in like.get_envs() {
+            match value {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
+        for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+            cmd.env_remove(var);
+        }
+        self.passes(1, || {
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        });
+    }
+
+    fn uses(&self, id: &str) -> [String; 5] {
+        let [a, b, c] = LIMIT;
+        [a, b, c, "--asked", id].map(String::from)
+    }
+
+    fn ran(&self, who: &str, id: &str) {
+        let args = self.uses(id);
+        self.ok(who, &args.each_ref().map(String::as_str));
+    }
+
+    fn not_run(&self, who: &str, id: &str, why: &str) {
+        let (before, args) = (self.events("%"), self.uses(id));
+        let said = self.refused(who, &args.each_ref().map(String::as_str));
+        assert!(said.contains(why), "{said}");
+        assert_eq!(self.events("%"), before);
+    }
+}
+
+/// (cases replaced-orchestrator, not-the-orchestrator, asked-again-after-use, older-reader-shows-it,
+/// lane-readers-skip-it)
+#[test]
+fn a_repos_orchestrator_runs_the_command_of_its_question_once() {
+    let s = Setup::new(1);
+    s.on();
+    let asked = s.holder();
+    let id = s.repo_ask("scope");
+    let lanes = "SELECT count(*) FROM events WHERE lane_id IS NOT NULL";
+    let on_lanes = || s.db().query_row(lanes, [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = on_lanes();
+    let shown = || {
+        let inbox = s.ok("owner", &["inbox", "--json"]);
+        rows(&inbox, "question").first().map(|r| (*r).clone())
+    };
+    let row = shown().unwrap();
+    assert_eq!(
+        (&row["key"], &row["work_id"]),
+        (&json!("o/r"), &Value::Null)
+    );
+    assert_eq!(
+        (&row["state"], &row["to"]),
+        (&json!("open"), &json!("owner"))
+    );
+    assert!(s.brief()["owner"][0].as_str().unwrap().contains(&id));
+    assert!(s.judge().is_empty());
+    s.not_run(&asked, &id, "is not answered yet");
+
+    s.owner_types(&id, "yes");
+    let thing = format!("answered:{id}");
+    assert_eq!(s.judge(), [thing.as_str()]);
+    let woken = s.lines("prompts").join("\n");
+    assert!(
+        woken.contains(&thing) && woken.contains("`queue limit 4`"),
+        "{woken}"
+    );
+    assert!(!woken.contains("Chaperone (answer"), "{woken}");
+    assert_eq!(shown().unwrap()["state"], "answered, not yet read");
+
+    s.unset("status");
+    assert_eq!(s.did(), "started");
+    let now = s.holder();
+    assert_ne!(asked, now);
+    for other in [&asked, "lane", "orchestrator/another"] {
+        s.not_run(other, &id, "is not one this session asked");
+    }
+    s.ran(&now, &id);
+    assert_eq!((s.judge().len(), shown()), (0, None));
+    s.not_run(&now, &id, "was already used");
+    assert_eq!(on_lanes(), before);
+
+    assert_ne!(s.repo_ask("scope"), id);
+}
+
+/// (cases owner-says-no, one-way-second-yes, only-the-owner-answers)
+#[test]
+fn a_no_or_one_yes_to_a_one_way_command_runs_nothing_for_an_orchestrator() {
+    let s = Setup::new(1);
+    s.on();
+    let who = s.holder();
+    let no = s.repo_ask("scope");
+    let own = s.refused(&who, &["answer", &no, "yes", "--why", "w"]);
+    assert!(own.contains("the owner's to answer"), "{own}");
+    s.owner_types(&no, "no");
+    s.not_run(&who, &no, "only its yes option");
+    let about = format!("answered:{no}");
+    s.ok(&who, &["decide", &about, "--why", "they said no"]);
+    assert!(s.judge().is_empty());
+
+    let aside = s.repo_ask("scope");
+    s.owner_types(&aside, "yes");
+    let about = format!("answered:{aside}");
+    s.ok(&who, &["decide", &about, "--why", "not needed now"]);
+    s.not_run(&who, &aside, "was put aside");
+
+    let first = s.repo_ask("one_way");
+    s.owner_types(&first, "yes");
+    s.not_run(&who, &first, "takes a second yes");
+    let second = s.repo_ask("one_way");
+    s.owner_types(&second, "yes");
+    s.ran(&who, &second);
+    assert!(s.judge().is_empty(), "nor does the first yes wait");
+}
+
+#[test]
+fn a_repos_question_ends_when_the_repo_is_switched_off() {
+    let s = Setup::new(1);
+    s.on();
+    let (answered, open) = (s.repo_ask("scope"), s.repo_ask("product"));
+    s.owner_types(&answered, "yes");
+    s.level(Level::Off);
+    let inbox = s.ok("owner", &["inbox", "--json"]);
+    assert!(rows(&inbox, "question").is_empty());
+    let late = s.refused("owner", &["answer", &open, "yes"]);
+    assert!(
+        late.contains("closed when its repo was switched off"),
+        "{late}"
+    );
+
+    s.on();
+    let who = s.holder();
+    assert!(s.judge().is_empty());
+    s.not_run(&who, &answered, "is not one this session asked");
+    let anew = s.repo_ask("product");
+    assert_ne!(anew, open);
+    s.ok("owner", &PAUSE);
+    let told = s.ok("owner", &["answer", &anew, "yes"]);
+    assert!(told["tell_error"].as_str().unwrap().contains("is paused"));
+}
+
+/// (case one-command-once)
+#[test]
+fn a_yes_is_used_up_by_a_command_that_changed_nothing() {
+    let s = Setup::new(1);
+    s.on();
+    let who = s.holder();
+    let level = ["queue", "level", "auto", "o/r"];
+    let ask = s.asks(&["--repo", "o/r"], "scope", &level);
+    let ask: Vec<&str> = ask.iter().map(String::as_str).collect();
+    let id = s.ok(&who, &ask)["event_id"].to_string();
+    s.owner_types(&id, "yes");
+    let run = [&level[..], &["--asked", &id]].concat();
+    s.ok(&who, &run);
+    let said = "SELECT count(*) FROM events WHERE payload_json->>'$.said.question' IS NOT NULL";
+    let said: i64 = s.db().query_row(said, [], |r| r.get(0)).unwrap();
+    assert_eq!(said, 0, "it wrote no event with the yes");
+    s.level(Level::Watch);
+    let again = s.refused(&who, &run);
+    assert!(again.contains("was already used"), "{again}");
+}
+
+/// (cases not-the-orchestrator, refused-on-a-lane)
+#[test]
+fn only_the_running_orchestrator_asks_for_its_repo_and_with_a_command() {
+    let s = Setup::new(1);
+    s.on();
+    s.add("o/r#5");
+    let who = s.holder();
+    let refused = |who: &str, on: &[&str], command: &[&str], why: &str| {
+        let args = s.asks(on, "scope", command);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let said = s.refused(who, &args);
+        assert!(said.contains(why), "{said}");
+    };
+    let repo = ["--repo", "o/r"];
+    refused("lane", &repo, &LIMIT, "is o/r's orchestrator now");
+    refused(
+        "orchestrator/another",
+        &repo,
+        &LIMIT,
+        "is o/r's orchestrator now",
+    );
+    refused(&who, &["--repo", "o/other"], &LIMIT, "o/other is off");
+    refused(&who, &repo, &[], "a yes to a command");
+    for on in [["--work", "1"], ["--key", "o/r#5"]] {
+        refused(&who, &on, &LIMIT, "ask --repo <repo>");
+    }
+}

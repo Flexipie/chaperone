@@ -10,8 +10,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::child::{self, Failed};
-use chaperone_core::ledger::Refusal;
 pub(crate) use chaperone_core::ledger::replace;
+use chaperone_core::ledger::{Ledger, Refusal};
 use chaperone_core::queue::SourceText;
 use chaperone_core::said::Said;
 use serde::Deserialize;
@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::inbox::span;
 use crate::merge::{FROM, LOCAL, SESSION_MARKERS, from_another};
+use crate::orchestrate;
 use crate::output::{CODES, CliError, ErrorBody};
 use crate::worktree::system;
 
@@ -246,6 +247,10 @@ impl Machines {
     pub fn version(&self) -> Option<SystemTime> {
         let dir = std::fs::metadata(self.file.with_file_name("machines-last"));
         dir.and_then(|d| d.modified()).ok()
+    }
+
+    pub fn wake(&self, ledger: &Ledger, repo: &str) {
+        orchestrate::wake_soon(ledger, &self.db, repo, false);
     }
 
     /// Starts [`Machines::reread`] in a process of its own, which outlives
