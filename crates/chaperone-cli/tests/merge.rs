@@ -1660,6 +1660,10 @@ fn an_orchestrator_overrides_up_to_the_repos_tier_and_grants_rounds_at_any() {
         let (ok, out) = lane.run("orchestrator", &args);
         assert!(ok, "{args:?}: {out}");
     }
+    let overturned = "payload_json->>'$.reason' = 'overturned'";
+    let choice = "idempotency_key LIKE 'full_send:waived:%'";
+    assert_eq!(lane.count(overturned), 1);
+    assert_eq!(lane.count(&format!("{overturned} AND {choice}")), 0);
 }
 
 #[test]

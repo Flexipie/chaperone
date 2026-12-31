@@ -1086,10 +1086,41 @@ fn a_lane_is_told_once_and_only_open_things_are_decided() {
     assert!(told.contains("from the orchestrator: Use b."), "{told}");
     assert_eq!(of("read"), 1);
     assert!(!stop().contains("Use b."));
+    let page = s.command("lane", &["lane", "1"]).output().unwrap().stdout;
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("Use b."), "after a compaction: {page}");
     let id = choice["id"].to_string();
     let done = s.ok("owner", &["overrule", &id, "Use c."]);
     assert_eq!(done["payload"]["what"], "Use b.");
     assert!(stop().contains("from the owner: Use c."));
+}
+
+/// An idle lane gets it as its next prompt, and not again when that turn ends.
+#[test]
+fn what_an_idle_lane_was_told_in_its_prompt_is_read() {
+    let s = Setup::new(1);
+    let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
+    let update = ["work", "update", "1", "--expected-updated-at"];
+    let blocked = [
+        at.as_str().unwrap(),
+        "--status",
+        "blocked",
+        "--blocker",
+        "no key",
+    ];
+    s.ok("lane", &[&update[..], &blocked].concat());
+    s.on();
+    let thing = s.judge().remove(0);
+    s.ok(
+        &s.holder(),
+        &["decide", &thing, "--why", "w", "--tell", "Use b."],
+    );
+    let prompt = s.lines("prompts").pop().unwrap();
+    assert!(prompt.starts_with("Chaperone (told "), "{prompt}");
+    let work = [("CHAPERONE_WORK", "1")];
+    s.hook_in(&work, "lane", "prompt", &json!({"prompt": prompt}));
+    let stopped = s.hook_in(&work, "lane", "stop", &json!({}));
+    assert!(!stopped.contains("Use b."), "{stopped}");
 }
 
 /// (cases answer-shown, answer-hidden)

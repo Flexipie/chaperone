@@ -1152,7 +1152,7 @@ fn risks_left(
         asks += &format!(
             " {owners} hold a choice of the owner's (an `owner:` finding, or one they took back). Ask \
              them that choice, in the product's words and not as a finding: `chaperone ask --work \
-             {work} --to owner --reason question.one_way \"<the choice?>\" --recommend \"<your answer \
+             {work} --to owner --reason question.product \"<the choice?>\" --recommend \"<your answer \
              and why>\" --checked \"<what you checked>\" --option \"yes, <what then happens>\" \
              --option \"no, <what instead>\" --blocks ready -- chaperone finding waive <event> <key> \
              --kind accepted --reason \"<why>\"`. Their yes runs it; on a no, build what they chose."

@@ -2411,7 +2411,7 @@ fn a_risk_no_recheck_is_left_for_waits_for_who_may_decide() {
         let out = lane.verify();
         let who = if one_way { "owner" } else { "orchestrator" };
         let why = out["stopped"]["why"].as_str().unwrap();
-        let reason = if one_way { "one_way" } else { "verdict_no" };
+        let reason = if one_way { "product" } else { "verdict_no" };
         let asks = why.contains(&format!("--to {who} --reason question.{reason}"));
         assert!(asks && why.contains("finding waive") == one_way, "{why}");
         assert_eq!(lane.sessions(), sessions);
@@ -6713,6 +6713,21 @@ fn what_the_lane_is_told_while_verify_runs_stops_the_hand_off() {
     lane.hands_off();
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     assert_eq!(lane.queue_run(), "", "told while the PR opened");
+
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    let told =
+        "INSERT INTO events (lane_id, kind, payload_json, at) VALUES (1, 'attention.recorded',
+         '{\"type\": \"told\", \"by\": \"orchestrator\"}', '2099-01-01T00:00:00.000Z')";
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    db.execute(told, []).unwrap();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(
+        lane.queue_run(),
+        "",
+        "told by the orchestrator while it waits"
+    );
     assert_eq!(lane.events("kind = 'phase.entered'"), 0);
 }
 
@@ -8127,7 +8142,7 @@ fn an_owner_finding_is_asked_of_the_owner_as_the_choice_it_holds() {
     assert_eq!(lane.asks(), ["owner"]);
     let why = lane.verify()["stopped"]["why"].to_string();
     assert!(
-        why.contains("--reason question.one_way") && why.contains("not as a finding"),
+        why.contains("--reason question.product") && why.contains("not as a finding"),
         "{why}"
     );
     lane.refused(&f, "is an `owner:` one");

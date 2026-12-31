@@ -172,7 +172,7 @@ pub fn may_wait_for_ci(status: &str) -> bool {
 const ENDS_WAIT: &str = "(kind IN ('lane.handed_off', 'phase.entered', 'lane.cancelled',
       'lane.reopened', 'pr.merged')
     OR (kind = 'attention.recorded'
-      AND payload_json->>'$.type' IN ('answered', 'prompted', 'sent_back')))";
+      AND payload_json->>'$.type' IN ('answered', 'told', 'prompted', 'sent_back')))";
 
 pub(super) fn ends_ci_wait(conn: &Connection, work: i64, from: i64) -> Result<bool, LedgerError> {
     let sql = format!("SELECT 1 FROM events WHERE lane_id = ?1 AND id > ?2 AND {ENDS_WAIT}");

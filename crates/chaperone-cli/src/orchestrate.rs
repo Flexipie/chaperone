@@ -1597,7 +1597,7 @@ pub fn overrule(
     if let Some(done) = there(
         machines,
         machine,
-        "overrule",
+        &["overrule"],
         &[&id.to_string(), instead],
         &[],
         None,

@@ -48,7 +48,7 @@ pub(crate) const ASKED: &str =
 
 /// What an orchestrator told a lane by itself (`decide --tell`, #882): read as an answer is, with no
 /// question before it.
-const TOLD: &str =
+pub(crate) const TOLD: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'told'";
 
 /// What an orchestrator says of its answer or `--tell`.

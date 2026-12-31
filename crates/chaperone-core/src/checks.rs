@@ -711,7 +711,8 @@ impl Ledger {
         let canonical =
             canonical_string(&json!({"work": work, "payload": stored, "after": latest}));
         // The size is what gets built, so the orchestrator's is a choice the owner can overrule.
-        let size = payload.check.as_deref() == Some(SIZE_WAIVER.0);
+        let size = payload.check.as_deref() == Some(SIZE_WAIVER.0)
+            && payload.outcome.as_deref() == Some("ran");
         let of = if size && orchestrates(actor, None) {
             WAIVED
         } else {

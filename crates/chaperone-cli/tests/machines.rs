@@ -216,6 +216,11 @@ fn an_answer_goes_to_the_ledger_that_asked() {
     assert_eq!((exit, code.as_str()), (4, "conflict"));
     assert!(why.starts_with("server: ") && why.contains("it's $HOME"));
     assert_eq!(s.refused(&["answer", "moon:1", "x"]).1, "invalid_input");
+
+    // Only an orchestrator says so: the refusal shows that the flag got there.
+    let other = format!("server:{}", s.ask("server", "Which file?"));
+    let (.., why) = s.refused(&["answer", &other, "Any.", "--changes-nothing"]);
+    assert!(why.starts_with("server: "), "{why}");
 }
 
 #[test]

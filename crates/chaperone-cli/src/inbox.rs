@@ -93,7 +93,11 @@ pub fn answer(
 ) -> Result<Outcome, CliError> {
     let flags = [("--by", by), ("--why", why)];
     let given = [&id.to_string(), text];
-    match there(machines, machine, "answer", &given, &flags, from, actor)? {
+    let command = match changes_nothing {
+        true => &["answer", "--changes-nothing"][..],
+        false => &["answer"],
+    };
+    match there(machines, machine, command, &given, &flags, from, actor)? {
         Some(answered) => Ok(answered),
         None => {
             let nothing = changes_nothing.then_some(Builds::Nothing);
@@ -106,7 +110,7 @@ pub fn answer(
 pub fn there(
     machines: &Machines,
     machine: Option<String>,
-    command: &str,
+    command: &[&str],
     given: &[&str],
     flags: &[(&str, Option<&str>)],
     from: Option<&str>,
@@ -120,7 +124,7 @@ pub fn there(
         ("--agent", actor.agent.as_deref()),
         ("--session", actor.session.as_deref()),
     ];
-    let mut args = vec![command.to_string()];
+    let mut args: Vec<String> = command.iter().map(|c| c.to_string()).collect();
     for (flag, value) in who.iter().chain(flags) {
         args.extend(value.map(|v| format!("{flag}={v}")));
     }
@@ -140,7 +144,7 @@ pub fn step(
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
     let given = [outcome, &pr, step];
-    match there(machines, machine, "step", &given, &[], None, actor)? {
+    match there(machines, machine, &["step"], &given, &[], None, actor)? {
         Some(answered) => Ok(answered),
         None => one(ledger.step_answer(&actor.or_owner()?, &pr, step, outcome)??),
     }
