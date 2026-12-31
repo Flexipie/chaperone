@@ -337,6 +337,8 @@ pub fn rows(
                 let nobody =
                     "no orchestrator runs for its repo: the lane waits for one, or for you";
                 row["nobody"] = json!(nobody);
+                // Every reader lists by `to` what needs the owner. Who may answer stays as it is.
+                row["to"] = json!("owner");
             }
             rows.push(row);
         }

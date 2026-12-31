@@ -1143,9 +1143,9 @@ fn an_answer_of_the_orchestrators_is_a_choice_unless_it_changes_nothing() {
 
 /// (case no-orchestrator)
 #[test]
-fn a_question_about_a_review_waits_for_an_orchestrator_and_the_inbox_says_so_in_one_row() {
+fn a_question_about_a_review_needs_the_owner_only_while_no_orchestrator_is_on() {
     let s = Setup::new(1);
-    s.ask("1", "owner", "verdict_no");
+    let id = s.ask("1", "orchestrator", "verdict_no");
     let row = || {
         let inbox = s.ok("owner", &["inbox", "--json"])["items"].take();
         let mut rows = inbox.as_array().unwrap().clone();
@@ -1153,12 +1153,43 @@ fn a_question_about_a_review_waits_for_an_orchestrator_and_the_inbox_says_so_in_
         assert_eq!(rows.len(), 1, "{rows:?}");
         rows.remove(0)
     };
-    let waits = row();
-    assert_eq!(waits["to"], "orchestrator");
-    let why = waits["nobody"].as_str().unwrap();
-    assert!(why.contains("no orchestrator runs for its repo"), "{why}");
+    let owners = |when: &str| {
+        let row = row();
+        assert_eq!(row["to"], "owner", "{when}");
+        let why = row["nobody"].as_str().unwrap();
+        assert!(why.contains("no orchestrator runs for its repo"), "{why}");
+    };
+    let orchestrators = |when: &str| {
+        let row = row();
+        assert_eq!(row["to"], "orchestrator", "{when}");
+        assert_eq!(row["nobody"], Value::Null, "{when}");
+    };
+    let answer = ["answer", &id, "It may stay.", "--why", "rare"];
+    owners("never on");
     s.on();
-    assert_eq!(row()["nobody"], Value::Null);
+    orchestrators("on");
+    s.ok("owner", &PAUSE);
+    owners("paused");
+    s.ok("owner", &RESUME);
+    orchestrators("resumed");
+    let before = s.holder();
+    s.level(Level::Off);
+    owners("level off");
+    let why = s.refused(&before, &answer);
+    assert!(why.contains("o/r is off"), "{why}");
+    s.on();
+    orchestrators("on again");
+    s.ok(&s.holder(), &answer);
+}
+
+/// The owner answers one that waits, as they always may.
+#[test]
+fn the_owner_answers_a_question_about_a_review_no_orchestrator_is_on_for() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "orchestrator", "verdict_no");
+    s.ok("owner", &["answer", &id, "Fix it."]);
+    let row = s.ok("owner", &["inbox", "--json"])["items"][0].take();
+    assert_eq!(row["answer"]["by"], "owner");
 }
 
 #[test]

@@ -9,7 +9,7 @@ A question's row has `cause`, why the work exists: `stored: "..."`, `from the is
 A question's row and the row of a PR ready to merge have `decide`: `asks`, `where`, `why`, `checked`, `yes` (what a yes does),
 `advice` and `by_hand`, each text to read, and `plan`, true when the answer approves or holds a plan. A part
 nobody knows starts `not known: `. A row of an older chaperone has no `decide`.
-A question no orchestrator is on to answer has `nobody`, which says so. The `card` of a ready PR has `choices`: what the
+A question of the orchestrator's while none is on, or it is paused, has `to` `owner`, and `nobody`, which says so. The `card` of a ready PR has `choices`: what the
 orchestrator chose on the lane, each with its `id` for `overrule` and its `why`.
 Without `--json` each part has a line of its own, indented under its item.
 
