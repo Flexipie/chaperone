@@ -1225,10 +1225,8 @@ fn an_answer_opens_nothing_that_came_after_it_and_nothing_twice() {
     let mut other = waive.clone();
     other[7] = "scope";
     chat.opens_nothing(&other, "--kind accepted");
-    chat.ok(
-        "orchestrator",
-        &["finding", "dispute", &event, "a", "--reason", "r"],
-    );
+    chat.ok("fresh", &other);
+    chat.ok("fresh", &[&["finding", "overturn"], &of[..]].concat());
     chat.opens_nothing(&waive, "before there was this to approve");
 }
 
