@@ -563,7 +563,9 @@ fn a_due_bot_waits_for_its_last_run_and_its_pr() {
     s.days_pass(8);
     let waits = |says: &str| {
         assert_eq!(s.tick().0, 0, "{says}");
-        let why = s.row()["waits"].to_string();
+        let row = s.row();
+        assert!(row["unread"].is_null(), "{says}: {row}");
+        let why = row["waits"].to_string();
         assert!(why.contains(says), "{says}: {why}");
     };
     waits("is not over: being built");
