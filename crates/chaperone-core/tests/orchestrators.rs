@@ -118,12 +118,13 @@ fn a_repos_question_is_on_no_lane_and_waits_until_its_command_ran() {
     let again = ledger.question_answer(&owner, None, id, "no", None, None);
     assert!(matches!(again.unwrap(), Err(Refusal::Conflict { .. })));
 
-    ledger.repo_answer_used(&owner, id).unwrap().unwrap();
+    ledger.repo_answer_used(&owner, id).unwrap();
     assert!(open().is_empty());
-    assert_eq!(ledger.asked_by(&orchestrator).unwrap().len(), 1);
+    let used = ledger.asked_by(&orchestrator).unwrap().remove(0);
+    assert!(!used.answer.unwrap().unread);
     assert!(!ask().replayed, "the next is asked anew");
-    let other = ledger.repo_answer_used(&owner, 1).unwrap();
-    assert!(matches!(other, Err(Refusal::NotFound { .. })));
+    ledger.repo_answer_used(&owner, 1).unwrap();
+    assert_eq!(open().len(), 1, "a question of no repo marks nothing");
     ledger.rebuild().unwrap();
     assert_consistent(&path);
 }

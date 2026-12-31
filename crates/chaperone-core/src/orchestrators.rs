@@ -343,7 +343,7 @@ impl Ledger {
                 "a question of a repo asks for a yes to a command: end with `-- <command>`".into(),
             )));
         }
-        let newest = self.newest_repo_answer(repo)?;
+        let newest = self.repo_asks_anew(repo)?;
         let canonical = canonical_string(&json!({"repo": repo, "asked": asked, "after": newest}));
         let key = format!("{OF_REPO}{:x}", Sha256::digest(canonical));
         let plan = |conn: &Connection, _: &str| {

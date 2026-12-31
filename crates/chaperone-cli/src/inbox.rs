@@ -179,7 +179,17 @@ pub fn answer_as(
     let answered = ledger.question_answer(actor, by, id, text, builds, from)??;
     let told = match answered.work_id {
         Some(work) => tell(ledger, id, work),
-        None => Err("its repo's orchestrator is woken for it".into()),
+        None => {
+            let repo = answered.payload.repo.as_deref();
+            let mut on = ledger.orchestrators()?.into_iter();
+            Err(
+                match on.any(|o| Some(&*o.repo) == repo && o.paused_at.is_some()) {
+                    true => "its repo's orchestrator is paused: it is told once you resume it",
+                    false => "its repo's orchestrator is woken for it",
+                }
+                .into(),
+            )
+        }
     };
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());

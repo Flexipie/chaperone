@@ -248,12 +248,12 @@ impl Machines {
         dir.and_then(|d| d.modified()).ok()
     }
 
-    /// Starts [`Machines::reread`] in a process of its own, which outlives
-    /// this one.
     pub fn wake(&self, ledger: &Ledger, repo: &str) {
         orchestrate::wake_soon(ledger, &self.db, repo, false);
     }
 
+    /// Starts [`Machines::reread`] in a process of its own, which outlives
+    /// this one.
     pub fn refresh(&self, (view, args): View) -> std::io::Result<()> {
         if self.remote.is_empty() {
             return Ok(());

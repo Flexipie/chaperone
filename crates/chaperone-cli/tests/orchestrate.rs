@@ -3978,6 +3978,54 @@ fn a_no_or_one_yes_to_a_one_way_command_runs_nothing_for_an_orchestrator() {
     let second = s.repo_ask("one_way");
     s.owner_types(&second, "yes");
     s.ran(&who, &second);
+    assert!(s.judge().is_empty(), "nor does the first yes wait");
+}
+
+#[test]
+fn a_repos_question_ends_when_the_repo_is_switched_off() {
+    let s = Setup::new(1);
+    s.on();
+    let (answered, open) = (s.repo_ask("scope"), s.repo_ask("product"));
+    s.owner_types(&answered, "yes");
+    s.level(Level::Off);
+    let inbox = s.ok("owner", &["inbox", "--json"]);
+    assert!(rows(&inbox, "question").is_empty());
+    let late = s.refused("owner", &["answer", &open, "yes"]);
+    assert!(
+        late.contains("closed when its repo was switched off"),
+        "{late}"
+    );
+
+    s.on();
+    let who = s.holder();
+    assert!(s.judge().is_empty());
+    s.not_run(&who, &answered, "is not one this session asked");
+    let anew = s.repo_ask("product");
+    assert_ne!(anew, open);
+    s.ok("owner", &PAUSE);
+    let told = s.ok("owner", &["answer", &anew, "yes"]);
+    assert!(told["tell_error"].as_str().unwrap().contains("is paused"));
+}
+
+/// (case one-command-once)
+#[test]
+fn a_yes_is_used_up_by_a_command_that_changed_nothing() {
+    let s = Setup::new(1);
+    s.on();
+    let who = s.holder();
+    let level = ["queue", "level", "auto", "o/r"];
+    let ask = s.asks(&["--repo", "o/r"], "scope", &level);
+    let ask: Vec<&str> = ask.iter().map(String::as_str).collect();
+    let id = s.ok(&who, &ask)["event_id"].to_string();
+    s.owner_types(&id, "yes");
+    let run = [&level[..], &["--asked", &id]].concat();
+    s.ok(&who, &run);
+    let said = "SELECT count(*) FROM events WHERE payload_json->>'$.said.question' IS NOT NULL";
+    let said: i64 = s.db().query_row(said, [], |r| r.get(0)).unwrap();
+    assert_eq!(said, 0, "it wrote no event with the yes");
+    s.level(Level::Watch);
+    let again = s.refused(&who, &run);
+    assert!(again.contains("was already used"), "{again}");
 }
 
 /// (cases not-the-orchestrator, refused-on-a-lane)

@@ -41,11 +41,16 @@ static OWNERS: LazyLock<String> = LazyLock::new(|| {
         settles("q.lane_id")
     )
 });
-/// `q` is a question, or a handoff that lists some. A reopened lane keeps its old ones closed.
+/// `q` is a question, or a handoff that lists some. A reopened lane keeps its old ones closed, and so
+/// does a repo that was switched off.
 pub(crate) const CLOSED: &str = "(EXISTS (SELECT 1 FROM lanes WHERE id = q.lane_id
       AND status IN ('done', 'cancelled'))
     OR EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > q.id
-      AND kind = 'lane.reopened'))";
+      AND kind = 'lane.reopened')
+    OR q.lane_id IS NULL AND EXISTS (SELECT 1 FROM events WHERE lane_id IS NULL AND id > q.id
+      AND kind = 'orchestrator.switched' AND NOT json_extract(payload_json, '$.on')
+      AND json_extract(payload_json, '$.repo') = json_extract(q.payload_json, '$.repo')
+        COLLATE NOCASE))";
 pub(crate) const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
 
@@ -169,7 +174,7 @@ impl Ledger {
             "FROM events q LEFT JOIN lanes l ON l.id = q.lane_id
              LEFT JOIN events a ON a.idempotency_key >= 'attention:answer:' || q.id || ':'
                AND a.idempotency_key < 'attention:answer:' || q.id || ';'
-             WHERE {REPO_ASKED} AND {which} ORDER BY +q.id"
+             WHERE {REPO_ASKED} AND {which} AND NOT {CLOSED} ORDER BY +q.id"
         );
         self.questions_from(&of_repos, of)
     }
@@ -186,7 +191,9 @@ impl Ledger {
                     EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
                       AND kind = 'attention.recorded'
                       AND json_extract(payload_json, '$.type') = 'read'
-                      AND json_extract(payload_json, '$.answers') = q.id), {}, a.id,
+                      AND json_extract(payload_json, '$.answers') = q.id)
+                    OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'repo_read:' || q.id),
+                    {}, a.id,
                     q.actor_agent, q.actor_session
              {from}",
             *OWNERS
@@ -206,8 +213,8 @@ impl Ledger {
                         by: text(&a, "by").unwrap_or_default(),
                         at: r.get(6)?,
                         owners: a["by"] == "owner" && !(a["from"].is_null() && a["said"].is_null()),
-                        unread: r.get::<_, Option<i64>>(1)?.is_none()
-                            || a["to_lane"] == true && !r.get::<_, bool>(8)?,
+                        unread: (a["to_lane"] == true || r.get::<_, Option<i64>>(1)?.is_none())
+                            && !r.get::<_, bool>(8)?,
                     })
                 }
                 None => None,
@@ -263,40 +270,38 @@ impl Ledger {
         Ok(asked)
     }
 
-    pub(crate) fn newest_repo_answer(&self, repo: &str) -> Result<Option<i64>, LedgerError> {
-        let theirs = "json_extract(q.payload_json, '$.repo') = ?1 COLLATE NOCASE";
-        let asked = self.repo_questions(theirs, params![repo])?;
-        Ok(asked
-            .iter()
-            .filter_map(|q| Some(q.answer.as_ref()?.id))
-            .max())
+    /// The newest event after which `repo`'s orchestrator asks the same question anew: an answer, or
+    /// a switch of the repo, which closed the ones before it.
+    pub(crate) fn repo_asks_anew(&self, repo: &str) -> Result<Option<i64>, LedgerError> {
+        let sql = "SELECT max(id) FROM events WHERE lane_id IS NULL
+             AND (kind = 'orchestrator.switched' OR kind = 'attention.recorded'
+               AND json_extract(payload_json, '$.type') = 'answered')
+             AND json_extract(payload_json, '$.repo') = ?1 COLLATE NOCASE";
+        Ok(self.conn().query_row(sql, [repo], |r| r.get(0))?)
     }
 
-    /// The command of repo question `id` ran on its answer: it waits for nobody now.
-    pub fn repo_answer_used(&self, actor: &Actor, id: i64) -> Checked<()> {
-        let plan = |conn: &Connection, _: &str| {
-            let sql = format!(
-                "SELECT json_extract(q.payload_json, '$.repo') FROM events q
-                 WHERE q.id = ?1 AND {REPO_ASKED}"
-            );
-            let repo = conn.query_row(&sql, [id], |r| r.get(0)).optional()?;
-            let Some(repo) = repo else {
-                return Ok(Err(Refusal::NotFound {
-                    entity: "question of a repo",
-                    id,
-                }));
-            };
-            let fields = [("type", json!("read")), ("by", json!("orchestrator"))];
-            let fields = fields.into_iter().chain([("answers", json!(id))]);
-            Ok(Ok(attention(None, Some(repo), fields)))
+    /// The command of repo question `id` ran on its answer: that one waits for nobody now, nor does
+    /// an earlier yes to the same command, as the first of a one-way one is.
+    pub fn repo_answer_used(&self, actor: &Actor, id: i64) -> Result<(), LedgerError> {
+        let asked = self.repo_questions("true", params![])?;
+        let Some(used) = asked.iter().find(|q| q.id == id) else {
+            return Ok(());
         };
-        let key = format!("repo_read:{id}");
-        let (applied, _) =
+        let same = |q: &&Question| {
+            (&q.repo, &q.act) == (&used.repo, &used.act) && q.id <= id && q.answer.is_some()
+        };
+        for q in asked.iter().filter(same) {
+            let fields = [
+                ("type", json!("read")),
+                ("by", json!("orchestrator")),
+                ("answers", json!(q.id)),
+            ];
+            let read = attention(None, q.repo.clone(), fields);
+            let key = format!("repo_read:{}", q.id);
+            let plan = |_: &Connection, _: &str| Ok(Ok(read));
             self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
-        Ok(match applied {
-            Applied::Refused(refused) => Err(refused),
-            _ => Ok(()),
-        })
+        }
+        Ok(())
     }
 
     pub fn answered_in_chat(&self, work: i64) -> Result<Vec<String>, LedgerError> {
@@ -406,13 +411,15 @@ impl Ledger {
                         id,
                     }));
                 };
+                if closed {
+                    let end = match of {
+                        Some(work) => format!("its lane, work item {work}, ended"),
+                        None => "its repo was switched off".into(),
+                    };
+                    return invalid(format!("question {id} closed when {end}"));
+                }
                 let theirs = || invalid(format!("question {id} is the owner's to answer"));
                 if let Some(work) = of {
-                    if closed {
-                        return invalid(format!(
-                            "question {id} closed when its lane, work item {work}, ended"
-                        ));
-                    }
                     if has_held(conn, work, actor.session.as_deref().unwrap_or_default())? {
                         return invalid("a lane does not answer its own question".into());
                     }

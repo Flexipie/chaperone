@@ -504,7 +504,8 @@ fn yes<'a>(
         ));
     }
     let older = |than: &Option<String>| than.as_ref().is_some_and(|at| answer.at <= *at);
-    if older(used) {
+    // The command of a repo's may have changed nothing, and so written no event with the yes.
+    if older(used) || q.work_id.is_none() && !answer.unread {
         return Err(format!("the answer to question {id} was already used"));
     }
     if let Some(why) = act.too_old(&answer.at, None) {
