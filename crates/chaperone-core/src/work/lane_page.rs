@@ -15,7 +15,7 @@ use crate::backend;
 use crate::checks::{LaneCheck, LaneFinding};
 use crate::ledger::{Checked, Evidence, Ledger, LedgerError, Refusal, check_schema};
 use crate::pipeline::{Phase, Route, by_id};
-use crate::questions::{ASKED, CLOSED};
+use crate::questions::{ASKED, CLOSED, TOLD};
 use crate::said::Said;
 use crate::spec::slice::KEY_LANES;
 use crate::stats::Cohort;
@@ -313,7 +313,7 @@ fn plan(conn: &Connection, id: i64, store: &Evidence) -> Result<Option<Plan>, Le
     }))
 }
 
-/// The lane's questions, oldest first. A handoff's is answered by the
+/// The lane's questions and what its orchestrator told it, oldest first. A handoff's is answered by the
 /// `resolved: <answer>` next action of the first later handoff without it.
 fn questions(
     conn: &Connection,
@@ -321,16 +321,16 @@ fn questions(
     handoffs: &[Handoff],
 ) -> Result<Vec<Question>, LedgerError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT coalesce(q.payload_json->>'note', q.payload_json->>'reason'), q.at,
-                (SELECT json_group_array(a.payload_json->>'note' ORDER BY a.id) FROM events a
+        "SELECT coalesce(q.payload_json->>'about', q.payload_json->>'note', q.payload_json->>'reason'), q.at,
+                iif({TOLD}, json_array(q.payload_json->>'note'), (SELECT json_group_array(a.payload_json->>'note' ORDER BY a.id) FROM events a
                   WHERE a.lane_id = ?1 AND a.kind = 'attention.recorded'
                     AND a.payload_json->>'type' = 'answered'
-                    AND a.payload_json->>'answers' = q.id), {CLOSED},
+                    AND a.payload_json->>'answers' = q.id)), {CLOSED},
                 (SELECT a.payload_json->'$.said' FROM events a
                   WHERE a.lane_id = ?1 AND a.kind = 'attention.recorded'
                     AND a.payload_json->>'type' = 'answered'
                     AND a.payload_json->>'answers' = q.id ORDER BY a.id LIMIT 1)
-           FROM events q WHERE q.lane_id = ?1 AND {ASKED} ORDER BY q.id"
+           FROM events q WHERE q.lane_id = ?1 AND ({ASKED} OR {TOLD}) ORDER BY q.id"
     ))?;
     let asked = stmt.query_map([id], |r| {
         let (answers, said): (String, Option<String>) = (r.get(2)?, r.get(4)?);

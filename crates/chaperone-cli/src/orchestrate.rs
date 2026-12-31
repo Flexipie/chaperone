@@ -18,6 +18,7 @@ use chaperone_core::merge::{prompt_agent, runs_agent, short};
 use chaperone_core::orchestrators::{Before, Choice, Orchestrator, Order, is_off};
 use chaperone_core::overlap;
 use chaperone_core::pipeline;
+use chaperone_core::questions::Builds;
 use chaperone_core::queue::{Elsewhere, Level, Mark, QueueItem, refused_plan};
 use chaperone_core::review::cut_cap;
 use chaperone_core::stats::{RECENT_LANES, measured_per_estimate};
@@ -32,7 +33,7 @@ use crate::high_risk;
 use crate::holds;
 use crate::inbox::{
     OPEN_RISK, answer_as, choice_row, lane_row, line, merged_row, open_risk, open_risk_or_waits,
-    question_row, span, there, unbroken,
+    question_row, span, tell as tell_agent, there, unbroken,
 };
 use crate::issues;
 use crate::lanes::herdr_agents;
@@ -168,11 +169,14 @@ fn read(
         .extract_if(.., |q| q.answer.is_some())
         .filter_map(|q| {
             let a = q.answer?;
-            let (id, asked) = (q.id, q.question);
-            Some(format!(
-                "{}  question:{id}  the {}: {}  (asked: {asked})",
-                a.at, a.by, a.text
-            ))
+            let (id, about) = (q.id, q.question);
+            Some(match q.told {
+                true => format!("{}  told its lane: {}  (about: {about})", a.at, a.text),
+                false => format!(
+                    "{}  question:{id}  the {}: {}  (asked: {about})",
+                    a.at, a.by, a.text
+                ),
+            })
         })
         .collect();
     for q in &questions {
@@ -1483,7 +1487,7 @@ pub fn decide(
     ledger: &Ledger,
     about: &str,
     why: &str,
-    tell: Option<String>,
+    (tell, changes_nothing): (Option<String>, bool),
     order: Vec<String>,
     (after, before): (&[String], &[String]),
     actor: &ActorArgs,
@@ -1547,45 +1551,18 @@ pub fn decide(
             .or_else(|| about.strip_prefix("stuck:"))
             .and_then(|rest| rest.split_once(':')?.0.parse().ok())
             .ok_or_else(|| refuse(format!("--tell goes with a lane, not {about}")))?;
-        let what = open.map_or(about, |t| &t.line);
-        tell_lane(ledger, &who, work, about, what, &tell)?;
+        let line = open.map_or(about, |t| &t.line);
+        let builds = match changes_nothing {
+            true => Builds::Nothing,
+            false => Builds::Other(why),
+        };
+        let told = ledger.orchestrator_tell(&who, work, (about, line), &tell, builds)??;
+        // A busy lane gets it by its hook.
+        let _ = tell_agent(ledger, told.event_id, work);
     }
     one(ledger.orchestrator_decide(&who, &o.repo, about, why, &order, false)??)
 }
 
-/// A busy lane gets the answer by its hook.
-fn tell_lane(
-    ledger: &Ledger,
-    who: &Actor,
-    work: i64,
-    key: &str,
-    what: &str,
-    tell: &str,
-) -> Result<(i64, Value), CliError> {
-    let asked = AttentionInput {
-        work,
-        kind: "asked".into(),
-        by: "orchestrator".into(),
-        reason: Some("question.done_ambiguous".into()),
-        note: Some(what.chars().take(NOTE_CHARS).collect()),
-        ask: Some(AskInput {
-            recommendation: "what the answer says".into(),
-            checked: None,
-            options: Vec::new(),
-            blocks: "the lane".into(),
-            link: None,
-        }),
-        idempotency_key: Some(key.into()),
-        ..AttentionInput::default()
-    };
-    let id = ledger.attention_record(who, &asked)??.event_id;
-    match answer_as(ledger, id, tell, None, None, None, who)? {
-        Outcome::One(answer) => Ok((id, answer)),
-        _ => Ok((id, Value::Null)),
-    }
-}
-
-/// A recheck stays granted: it may have run.
 fn take_back(ledger: &Ledger, who: &Actor, choice: &Choice, why: &str) -> Result<(), CliError> {
     if !ledger.waiver_stands(choice)? {
         return Ok(());
@@ -1620,7 +1597,7 @@ pub fn overrule(
     if let Some(done) = there(
         machines,
         machine,
-        "overrule",
+        &["overrule"],
         &[&id.to_string(), instead],
         &[],
         None,
@@ -1647,15 +1624,27 @@ pub fn overrule(
                 .collect::<Vec<_>>()
                 .join(" ")
         );
-        let (id, answer) = tell_lane(
-            ledger,
-            &who,
+        let asked = AttentionInput {
             work,
-            &format!("overruled:{id}"),
-            &what,
-            instead,
-        )?;
-        (question, told) = (Some(id), answer);
+            kind: "asked".into(),
+            by: "orchestrator".into(),
+            reason: Some("question.done_ambiguous".into()),
+            note: Some(what.chars().take(NOTE_CHARS).collect()),
+            ask: Some(AskInput {
+                recommendation: "what the answer says".into(),
+                checked: None,
+                options: Vec::new(),
+                blocks: "the lane".into(),
+                link: None,
+            }),
+            idempotency_key: Some(format!("overruled:{id}")),
+            ..AttentionInput::default()
+        };
+        let asked = ledger.attention_record(&who, &asked)??.event_id;
+        if let Outcome::One(answer) = answer_as(ledger, asked, instead, None, None, None, &who)? {
+            told = answer;
+        }
+        question = Some(asked);
     }
     let done = ledger.orchestrator_overrule(&who, &choice, instead, question, false)??;
     wake_soon(ledger, db, &choice.repo, false);

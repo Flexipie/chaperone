@@ -9,9 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use chaperone_core::checks::{FindingMove, RECHECK_WAIVER};
-use chaperone_core::full_send::{Under, UnreadFix, Waived};
-use chaperone_core::ledger::{Actor, Applied, EventKind, Mutation, lock_lane};
+use chaperone_core::ledger::{Actor, lock_lane};
 use chaperone_core::review;
 use common::boxes;
 use common::git_with as git;
@@ -2179,7 +2177,7 @@ fn a_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
         let args = [&args[..], &["--ref", "recheck", "--reason", "r"]].concat();
         let (code, out) = lane.run("lane", &args);
         assert_eq!(code, 1, "{out}");
-        let says = "the lane fixes a review finding or leaves it open for the owner";
+        let says = "the lane fixes a review finding or asks the repo's orchestrator about it";
         assert!(out.to_string().contains(says), "{out}");
     };
     refused(&r);
@@ -2411,13 +2409,11 @@ fn a_risk_no_recheck_is_left_for_waits_for_who_may_decide() {
         }
         let sessions = lane.sessions();
         let out = lane.verify();
-        let owners = high || one_way;
-        let who = if owners { "owner" } else { "orchestrator" };
+        let who = if one_way { "owner" } else { "orchestrator" };
         let why = out["stopped"]["why"].as_str().unwrap();
-        let asks = why.contains(&format!(
-            "ask --work 1 --to {who} --reason question.verdict_no"
-        ));
-        assert!(asks && why.contains("finding waive") == owners, "{why}");
+        let reason = if one_way { "product" } else { "verdict_no" };
+        let asks = why.contains(&format!("--to {who} --reason question.{reason}"));
+        assert!(asks && why.contains("finding waive") == one_way, "{why}");
         assert_eq!(lane.sessions(), sessions);
         let denied = lane.handoff().1.to_string();
         assert!(denied.contains("no_open_risks"), "{denied}");
@@ -2448,8 +2444,10 @@ fn a_risk_no_recheck_is_left_for_waits_for_who_may_decide() {
         let (code, refused) = lane.run("other", &other);
         assert_eq!(code, 1, "{refused}");
         assert!(refused.to_string().contains("only the owner"), "{refused}");
-        assert_eq!(waive("orchestrator").0, i32::from(owners), "{title} {high}");
-        if owners {
+        assert_eq!(waive("orchestrator").0, 1, "none is on");
+        lane.orchestrated();
+        assert_eq!(waive("orchestrator").0, i32::from(one_way), "{title}");
+        if one_way {
             assert_eq!(waive("owner").0, 0);
         }
         let stopped = lane.verify()["stopped"].clone();
@@ -2487,7 +2485,7 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
             out["message"].as_str().unwrap_or_default().to_string(),
         )
     };
-    let early = grant("orchestrator");
+    let early = grant("owner");
     assert!(early.1.contains("used 0 of its 3 rechecks"), "{early:?}");
     for n in 1..=2 {
         fix(n);
@@ -2537,7 +2535,8 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
         format!("check record --work 1 --check recheck_waiver --head {fourth} --outcome ran");
     let record: Vec<_> = record.split(' ').collect();
     assert_eq!(lane.run("orchestrator", &record).0, 2, "only `check waive`");
-    assert_eq!(grant("orchestrator").0, 0);
+    lane.orchestrated();
+    assert_eq!(grant("orchestrator"), (0, String::new()));
     let again = grant("owner");
     assert!(again.1.contains("used 3 of its 4 rechecks"), "{again:?}");
     script(&lane, &runs);
@@ -2552,8 +2551,6 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
     );
     let since = format!("the diff from {third} to {fourth}");
     assert!(lane.prompts("# Recheck the fix")[failed].contains(&since));
-    let second = grant("orchestrator");
-    assert!(second.1.contains("another is the owner's"), "{second:?}");
     assert_eq!(grant("owner").0, 0);
     fix(5);
     recheck(&lane, &runs, std::slice::from_ref(&r), "fixed", "yes");
@@ -4842,6 +4839,7 @@ fn a_required_rerun_and_a_last_recheck_do_not_count_against_each_other() {
     assert!(why(&out).ends_with(&said), "{out}");
     assert_eq!(lane.handoff().0, 0);
 
+    lane.orchestrated();
     let (code, out) = grant("orchestrator");
     assert_eq!(code, 0, "the rerun used no recheck: {out}");
     script(&lane, &runs);
@@ -4855,8 +4853,8 @@ fn a_required_rerun_and_a_last_recheck_do_not_count_against_each_other() {
         "the rerun is no attempt: {out}"
     );
     assert!(!why(&out).contains("nobody judged"), "{out}");
-    let again = grant("orchestrator").1.to_string();
-    assert!(again.contains("another is the owner's"), "{again}");
+    let (_, again) = grant("orchestrator");
+    assert_eq!(again["replayed"], true, "one for one commit and reason");
 
     // What the required review raises on a commit is no reason to recheck that commit.
     let runs = with(tidied(json!([]), json!([]), json!([])), json!([]));
@@ -6715,6 +6713,21 @@ fn what_the_lane_is_told_while_verify_runs_stops_the_hand_off() {
     lane.hands_off();
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     assert_eq!(lane.queue_run(), "", "told while the PR opened");
+
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    let told =
+        "INSERT INTO events (lane_id, kind, payload_json, at) VALUES (1, 'attention.recorded',
+         '{\"type\": \"told\", \"by\": \"orchestrator\"}', '2099-01-01T00:00:00.000Z')";
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    db.execute(told, []).unwrap();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(
+        lane.queue_run(),
+        "",
+        "told by the orchestrator while it waits"
+    );
     assert_eq!(lane.events("kind = 'phase.entered'"), 0);
 }
 
@@ -7687,8 +7700,8 @@ fn nobody_starts_a_high_risk_review_by_hand_on_a_commit_not_handed_off() {
 }
 
 #[test]
-fn a_high_risk_recheck_with_no_answer_says_so_and_then_waits_for_the_owner() {
-    let (lane, f) = with_a_risk();
+fn a_high_risk_recheck_with_no_answer_says_so_and_then_waits_for_the_orchestrator() {
+    let (lane, _) = with_a_risk();
     lane.orchestrated();
     commit_lib(&lane, "a\nb\nfixed\n");
     lane.smoke();
@@ -7701,12 +7714,9 @@ fn a_high_risk_recheck_with_no_answer_says_so_and_then_waits_for_the_owner() {
     let out = lane.verify();
     let why = out["stopped"]["why"].to_string();
     assert!(
-        why.contains("no recheck is left") && why.contains("the owner decides"),
+        why.contains("no recheck is left") && why.contains("--to orchestrator"),
         "{out}"
     );
-    assert!(!why.contains("commit its fix"), "{why}");
-    let (code, out) = lane.stands(&f, "it is fixed");
-    assert_ne!(code, 0, "rechecks are left: {out}");
     assert_eq!(lane.high("x")["status"], "open");
 }
 
@@ -7744,7 +7754,10 @@ fn a_granted_recheck_counts_for_the_high_risk_review() {
         why
     };
     let why = none_left(&fix(4, "open"));
-    assert!(why.contains("--to owner"), "{why}");
+    assert!(
+        why.contains("--to orchestrator") && !why.contains("--to owner"),
+        "{why}"
+    );
     assert_eq!(lane.prompts(RECHECK).len(), 3);
     let (code, out) = lane.run("owner", &grant);
     assert_eq!(code, 0, "{out}");
@@ -7752,26 +7765,7 @@ fn a_granted_recheck_counts_for_the_high_risk_review() {
     assert_eq!(lane.prompts(RECHECK).len(), 4);
 
     none_left(&fix(5, "fixed"));
-    let (_, err) = lane.run("orchestrator", &grant);
-    assert!(err.to_string().contains("another is the owner's"), "{err}");
-    let on = ["queue", "full-send", "on", "1"];
-    assert_eq!(lane.run("owner", &on).0, 0);
-    let theirs = |why: String| {
-        assert!(
-            why.contains("the owner decides") && why.contains("finding waive"),
-            "{why}"
-        );
-    };
-    theirs(none_left(&lane.verify()));
     lane.orchestrated();
-    lane.paused(true);
-    theirs(none_left(&lane.verify()));
-    lane.paused(false);
-    let why = none_left(&lane.verify());
-    let asks = why.contains("the orchestrator decides")
-        && why.contains("--to owner")
-        && !why.contains("finding waive");
-    assert!(asks, "{why}");
     let (code, out) = lane.run("orchestrator", &grant);
     assert_eq!(code, 0, "{out}");
     assert_eq!(lane.verify()["stopped"], Value::Null);
@@ -7982,7 +7976,7 @@ impl Lane {
         )
         .unwrap();
         let gh = self.dir.path().join("bin/gh");
-        let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+        let was = std::fs::read_to_string(gh.with_extension("body")).unwrap_or_default();
         let tip = format!(
             "case \"$*\" in *defaultBranchRef*|*qualifiedName*) \
              echo main $(git -C {wt:?} rev-parse refs/remotes/origin/main); exit;; esac\n",
@@ -7997,15 +7991,14 @@ impl Lane {
         done.unwrap().unwrap();
     }
 
-    /// `verify` with no recheck left: who decides.
-    fn decides(&self) -> &'static str {
+    /// `verify` with no recheck left: whom the lane asks.
+    fn asks(&self) -> Vec<&'static str> {
         let out = self.verify();
         let why = out["stopped"]["why"].to_string();
         assert!(why.contains("no recheck is left"), "{out}");
-        let orchestrators = why.contains("the orchestrator decides");
-        let to = ["--to owner", "--to orchestrator"][usize::from(orchestrators)];
-        assert!(why.contains(to), "{why}");
-        ["owner", "orchestrator"][usize::from(orchestrators)]
+        let mut whom = vec!["owner", "orchestrator"];
+        whom.retain(|who| why.contains(&format!("--to {who} ")));
+        whom
     }
 
     /// Commits `files` with a smoke of the commit.
@@ -8036,14 +8029,12 @@ impl Lane {
         self.run("orchestrator", &args)
     }
 
-    fn refused(&self, f: &Value) {
-        // An overrule wakes the orchestrator beside this, which writes events of the repo.
-        let waived = "payload_json->>'$.status' = 'waived'
-            OR payload_json->>'$.check' = 'recheck_waiver'";
+    /// The orchestrator's waiver of `f`, refused for `why`.
+    fn refused(&self, f: &Value, why: &str) {
+        let waived = "payload_json->>'$.status' = 'waived'";
         let before = self.events(waived);
-        for (code, out) in [self.stands(f, "it is fixed"), self.grant()] {
-            assert_ne!(code, 0, "{out}");
-        }
+        let (code, out) = self.stands(f, "it is fixed");
+        assert!(code == 1 && out.to_string().contains(why), "{out}");
         assert_eq!(self.events(waived), before, "a refusal waives nothing");
     }
 }
@@ -8080,242 +8071,79 @@ fn out_of_rechecks(title: &str, rules: &str) -> (Lane, Value) {
     (lane, f)
 }
 
-const FIX: &[(&str, &[u8])] = &[("lib.rs", b"a\nb\nfixed\n")];
-
-/// (cases recheck-granted, overrule-recheck, not-orchestrated)
+/// (cases recheck-again, lane-itself)
 #[test]
-fn the_orchestrator_grants_a_recheck_of_a_fix_no_review_is_left_to_read() {
-    let (lane, f) = out_of_rechecks("x", HIGH);
-    lane.next(FIX);
-    assert_eq!(lane.decides(), "orchestrator");
+fn the_orchestrator_grants_a_recheck_each_time_the_lane_has_none_left() {
+    let (lane, _) = out_of_rechecks("x", HIGH);
+    assert_eq!(lane.asks(), ["orchestrator"]);
     lane.paused(true);
-    assert_eq!(lane.decides(), "owner");
-    lane.paused(false);
-    let (code, granted) = lane.grant();
-    assert_eq!(code, 0, "{granted}");
-    assert_eq!(granted["payload"]["unread_fix"]["head"], lane.head());
-    let again = lane.grant();
-    assert!(again.1.to_string().contains("needs no grant"), "{again:?}");
-    lane.verify();
-    assert_eq!(lane.prompts(RECHECK).len(), 5);
-    lane.refused(&f);
-
-    let id = granted["event_id"].to_string();
-    let (code, out) = lane.run("owner", &["overrule", &id, "No more."]);
-    assert_eq!(code, 0, "{out}");
-    lane.next(&[("lib.rs", b"a\nb\nfixed again\n")]);
-    lane.verify();
-    assert_eq!(lane.prompts(RECHECK).len(), 5, "the one that ran is used");
     let (code, out) = lane.grant();
-    assert!(
-        code == 1 && out.to_string().contains("the owner's now"),
-        "{out}"
-    );
-}
-
-/// (cases fix-stands, overrule-stand, lane-itself, moved-meanwhile)
-#[test]
-fn the_orchestrator_lets_a_fix_no_review_read_stand_until_the_owner_overrules_it() {
-    let (lane, f) = out_of_rechecks("x", HIGH);
-    lane.next(FIX);
-    assert_eq!(lane.decides(), "orchestrator");
-    let ledger = ledger_of(&lane);
-    let event = f["check_event_id"].as_i64().unwrap();
-    let key = f["finding_key"].as_str().unwrap();
-    let what = Waived::Finding(event, key);
-    let lets = |session: &str| {
-        let who = actor("orchestrator", session);
-        ledger.unread_fix_lets(&who, 1, what).unwrap()
-    };
-    assert_eq!((lets("lane"), lets("other")), (None, None));
-    let read = lets("orchestrator").unwrap();
-    let moved = UnreadFix {
-        read: "0".repeat(40),
-        ..read
-    };
-    let input = FindingMove {
-        check_event_id: event,
-        finding_key: key.into(),
-        status: "waived".into(),
-        reason: Some("r".into()),
-        waiver_kind: Some("accepted".into()),
-        under: Some(Under::UnreadFix(moved)),
-        ..FindingMove::default()
-    };
-    let late = ledger.finding_update(&actor("orchestrator", "orchestrator"), &input, false);
-    let late = late.unwrap().unwrap_err().to_string();
-    assert!(late.contains("changed meanwhile"), "{late}");
-    let orchestrator = actor("orchestrator", "orchestrator");
-    let recheck = Waived::Limit(RECHECK_WAIVER.0);
-    let granted = ledger.unread_fix_lets(&orchestrator, 1, recheck).unwrap();
-    let granted = granted.map(Under::UnreadFix);
-    lane.paused(true);
-    let paused = ledger.limit_waive_under(
-        &orchestrator,
-        1,
-        &lane.head(),
-        RECHECK_WAIVER,
-        None,
-        "r",
-        granted.as_ref(),
-    );
-    let paused = paused.unwrap().map(|_| ()).unwrap_err().to_string();
-    assert!(paused.contains("changed meanwhile"), "{paused}");
+    assert_eq!(code, 1, "{out}");
     lane.paused(false);
-
-    let (code, waived) = lane.stands(&f, "the new line answers it");
-    assert_eq!(code, 0, "{waived}");
-    assert_eq!(titled(&lane, "x")["blocks"], false);
-    let mut inbox = Command::new(BIN);
-    let path = format!(
-        "{}:{}",
-        lane.dir.path().join("bin").display(),
-        common::path()
-    );
-    let inbox = inbox.arg("--db").arg(&lane.db).env("PATH", path);
-    let inbox = inbox.args(["inbox", "--json"]).output().unwrap();
-    let inbox: Value = serde_json::from_slice(&inbox.stdout).unwrap();
-    let rows = inbox["data"]["items"].as_array().unwrap();
-    let row = rows.iter().find(|r| r["group"] == "choice").unwrap();
-    assert_eq!(row["why"], "the new line answers it");
-    assert_eq!(row["id"], waived["event_id"]);
-    assert_eq!(lane.verify()["stopped"]["check"], "verdict");
-    let (code, out) = lane.handoff();
-    assert_eq!(code, 0, "{out}");
-
-    let id = waived["event_id"].to_string();
-    let (code, out) = lane.run("owner", &["overrule", &id, "Take the line out."]);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(titled(&lane, "x")["blocks"], true);
-    assert_eq!(lane.decides(), "owner");
-    lane.refused(&f);
-}
-
-/// (cases no-fix, words-only, base-merge-only, failed-git)
-#[test]
-fn a_finding_with_no_fix_committed_stays_the_owners() {
-    let (lane, f) = out_of_rechecks("x", HIGH);
-    let ask = [
-        "ask",
-        "--work",
-        "1",
-        "--to",
-        "orchestrator",
-        "--reason",
-        "question.verdict_no",
-        "The fix is committed and the owner agreed, may it stay?",
-        "--recommend",
-        "yes, waive it",
-        "--blocks",
-        "ready",
-    ];
-    let (code, out) = lane.run("lane", &ask);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(lane.decides(), "owner");
-    lane.refused(&f);
-    lane.next(&[("other.rs", b"o\n")]);
-    assert_eq!(lane.decides(), "owner", "another file");
-    lane.refused(&f);
-    lane.next(&[("lib.rs", b"a\nb\n4\n/// done\n/*\ndone\n*/\n")]);
-    assert_eq!(lane.decides(), "owner", "only comments");
-    lane.refused(&f);
-    lane.next(FIX);
-    lane.next(&[("lib.rs", b"a\nb\n4\n")]);
-    assert_eq!(lane.decides(), "owner", "taken out again");
-    lane.refused(&f);
-    merge_main(&lane, "lib2.rs");
-    lane.smoke();
-    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
-    assert_eq!(lane.decides(), "owner", "a merge of the base");
-    lane.refused(&f);
-    let big = "x\n".repeat(3 << 20);
-    lane.next(&[FIX[0], ("big.lock", big.as_bytes())]);
-    assert_eq!(lane.decides(), "orchestrator", "beside a large file");
-    git(&lane.wt, &["reset", "-q", "--hard", "HEAD^"], &[]);
-    lane.refused(&f);
-    git(&lane.wt, &["reset", "-q", "--hard", "ORIG_HEAD"], &[]);
-    let still = lane.head();
-    lane.next(&[("lib.rs", b"a\nb\n4\n")]);
-    git(&lane.wt, &["checkout", "-q", "main"], &[]);
-    git(
-        &lane.wt,
-        &["commit", "-qam", "m"],
-        &[("lib.rs", b"top\na\n")],
-    );
-    git(
-        &lane.wt,
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        &[],
-    );
-    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
-    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
-    lane.smoke();
-    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
-    assert_eq!(
-        lane.decides(),
-        "owner",
-        "the base changed the file, the fix is out"
-    );
-    lane.refused(&f);
-    git(
-        &lane.wt,
-        &["update-ref", "refs/remotes/origin/main", "HEAD~3"],
-        &[],
-    );
-    lane.refused(&f);
-    git(&lane.wt, &["reset", "-q", "--hard", &still], &[]);
-    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
-    lane.smoke();
-    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
-    assert_eq!(
-        lane.decides(),
-        "orchestrator",
-        "the fix beside the base's change"
-    );
-    std::fs::rename(&lane.wt, lane.dir.path().join("gone")).unwrap();
-    lane.refused(&f);
-}
-
-/// (cases owner-finding, none-tier, failing-tests)
-#[test]
-fn what_stays_the_owners_does_so_with_a_fix_no_review_read() {
-    let none = "[risk]\nhigh = [\"lib.rs\"]\norchestrator = \"none\"\n";
-    for (title, rules) in [("Owner: drops a table", HIGH), ("x", none)] {
-        let (lane, f) = out_of_rechecks(title, rules);
-        lane.next(FIX);
-        assert_eq!(lane.decides(), "owner", "{title}");
-        lane.refused(&f);
+    for ran in [5, 6] {
+        lane.next(&[("lib.rs", format!("a\nb\nfix {ran}\n").as_bytes())]);
+        let (code, granted) = lane.grant();
+        assert_eq!(code, 0, "{granted}");
+        let again = lane.grant();
+        assert!(again.1.to_string().contains("needs no grant"), "{again:?}");
+        lane.verify();
+        assert_eq!(lane.prompts(RECHECK).len(), ran);
     }
-    let (lane, f) = out_of_rechecks("x", HIGH);
-    lane.next(FIX);
-    assert_eq!(lane.decides(), "orchestrator");
-    let ledger = ledger_of(&lane);
-    let apply = |payload: Value| {
-        let event = Mutation::Event {
-            kind: EventKind::CheckFinished,
-            lane_id: Some(1),
-            spec_id: None,
-            payload: serde_json::from_value(payload).unwrap(),
+}
+
+/// (cases waive-high, overrule-from-card, taken-back, lane-itself)
+#[test]
+fn a_finding_the_orchestrator_waives_is_on_the_card_until_the_owner_overrules_it() {
+    let none = "[risk]\nhigh = [\"lib.rs\"]\norchestrator = \"none\"\n";
+    for rules in [HIGH, none] {
+        let (lane, f) = out_of_rechecks("x", rules);
+        lane.paused(true);
+        lane.refused(&f, "only the session that runs the orchestrator");
+        lane.paused(false);
+        let (code, waived) = lane.stands(&f, "rare, and a retry heals it");
+        assert_eq!(code, 0, "{waived}");
+        assert_eq!(titled(&lane, "x")["blocks"], false);
+        assert_eq!(lane.verify()["stopped"]["check"], "verdict");
+        let (code, out) = lane.handoff();
+        assert_eq!(code, 0, "{out}");
+        let page = || {
+            let page = Command::new(BIN)
+                .arg("--db")
+                .arg(&lane.db)
+                .args(["lane", "1", "--merge"])
+                .env("PATH", lane.dir.path().join("bin"))
+                .output();
+            String::from_utf8(page.unwrap().stdout).unwrap()
         };
-        let at = ledger.now().unwrap();
-        let applied = ledger.apply(&actor("h", "h"), None, &at, event);
-        assert!(matches!(applied.unwrap(), Applied::Committed(_)));
-        ledger.newest_event().unwrap()
-    };
-    let unread = |event: i64, key: &str| {
-        let fix = ledger.unread_fix(1, Waived::Finding(event, key));
-        fix.unwrap().is_some()
-    };
-    let here = json!({"finding_key": "y", "severity": "risk", "title": "y", "body": "b", "path": "lib.rs"});
-    let raised = apply(
-        json!({"check": "review", "outcome": "ran", "head_sha": lane.head(),
-        "complete": true, "verdict_from": 1, "producer": {"kind": "harness"}, "findings": [here]}),
+        let id = waived["event_id"].to_string();
+        let row = format!(
+            "chosen for you: waived the finding: x (why: rare, and a retry heals it; to change \
+             it: `chaperone overrule {id} "
+        );
+        assert!(page().contains(&row), "{}", page());
+
+        let (code, out) = lane.run("owner", &["overrule", &id, "Take the line out."]);
+        assert_eq!(code, 0, "{out}");
+        assert!(!page().contains("chosen for you"), "{}", page());
+        assert_eq!(titled(&lane, "x")["blocks"], true);
+        assert_eq!(lane.asks(), ["owner"]);
+        // The overrule started the next session.
+        let db = rusqlite::Connection::open(&lane.db).unwrap();
+        let ours = "UPDATE orchestrators SET session = 'orchestrator'";
+        db.execute(ours, []).unwrap();
+        lane.refused(&f, "the owner's now");
+    }
+}
+
+/// (case owner-finding)
+#[test]
+fn an_owner_finding_is_asked_of_the_owner_as_the_choice_it_holds() {
+    let (lane, f) = out_of_rechecks("Owner: drops a table", HIGH);
+    assert_eq!(lane.asks(), ["owner"]);
+    let why = lane.verify()["stopped"]["why"].to_string();
+    assert!(
+        why.contains("--reason question.product") && why.contains("not as a finding"),
+        "{why}"
     );
-    assert!(!unread(raised, "y"), "raised on this very commit");
-    let x = f["check_event_id"].as_i64().unwrap();
-    assert!(unread(x, f["finding_key"].as_str().unwrap()));
-    let failed = json!({"check": "tests", "outcome": "ran", "head_sha": lane.head(),
-        "result": "fail", "producer": {"kind": "harness"}});
-    apply(failed);
-    lane.refused(&f);
+    lane.refused(&f, "is an `owner:` one");
 }

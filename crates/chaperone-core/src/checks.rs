@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::full_send::{self, Under, Waived};
+use crate::full_send;
 use crate::ledger::projection::{UNSETTLED, project};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
@@ -21,6 +21,8 @@ use crate::orchestrators::WAIVED;
 use crate::pipeline::{Fact, Pipeline, canonical_string};
 use crate::questions::{ASKED, CLOSED, chat_answer, unanswerable};
 use crate::review;
+use crate::risk::orchestrates;
+use crate::settle::{self, Waived};
 use crate::standing;
 
 const ENTITY: &str = "work item";
@@ -241,12 +243,10 @@ pub struct FindingMove {
     /// What backs a waiver: the commit and test, the file:line, the owner
     /// text or the follow-up issue. Required for `fixed` and `disproved`.
     pub waiver_ref: Option<String>,
-    /// What an orchestrator's waiver was allowed under.
-    pub under: Option<Under>,
 }
 
 /// Why a finding is waived. `fixed` and `disproved` name their proof;
-/// the rest are countersigned: written by a session fresh to the lane.
+/// the rest are countersigned: written by a session fresh to the lane, or the repo's orchestrator.
 pub const WAIVER_KINDS: &[&str] = &["fixed", "disproved", "scope", "deferred", "accepted"];
 
 /// The outcome a lane gives a finding it leaves unsettled (#326), as
@@ -530,21 +530,6 @@ impl Ledger {
         to: Option<i64>,
         note: &str,
     ) -> Checked<Recorded> {
-        self.limit_waive_under(actor, work, head, (check, field), to, note, None)
-    }
-
-    /// [`Ledger::limit_waive`] by an orchestrator, `under` what lets it.
-    #[allow(clippy::too_many_arguments)]
-    pub fn limit_waive_under(
-        &self,
-        actor: &Actor,
-        work: i64,
-        head: &str,
-        (check, field): (&str, &str),
-        to: Option<i64>,
-        note: &str,
-        under: Option<&Under>,
-    ) -> Checked<Recorded> {
         if !one_line(note) {
             return invalid(format!(
                 "the reason is one non-blank line of at most {NOTE_CHARS} characters"
@@ -563,8 +548,7 @@ impl Ledger {
         if let Some(to) = to {
             payload.rest.insert(field.into(), json!(to));
         }
-        payload.rest.extend(under.map(Under::field));
-        self.session_check_under(actor, work, payload, under, false)
+        self.session_check(actor, work, payload, false)
     }
 
     /// The owner's overturn (#340) of lane `work`'s size reason: one
@@ -700,18 +684,7 @@ impl Ledger {
         &self,
         actor: &Actor,
         work: i64,
-        payload: Payload,
-        dry_run: bool,
-    ) -> Checked<Recorded> {
-        self.session_check_under(actor, work, payload, None, dry_run)
-    }
-
-    fn session_check_under(
-        &self,
-        actor: &Actor,
-        work: i64,
         mut payload: Payload,
-        under: Option<&Under>,
         dry_run: bool,
     ) -> Checked<Recorded> {
         payload.rest.insert(
@@ -737,9 +710,16 @@ impl Ledger {
         )?;
         let canonical =
             canonical_string(&json!({"work": work, "payload": stored, "after": latest}));
-        let of = under.map_or("", |_| WAIVED);
+        // The size is what gets built, so the orchestrator's is a choice the owner can overrule.
+        let size = payload.check.as_deref() == Some(SIZE_WAIVER.0)
+            && payload.outcome.as_deref() == Some("ran");
+        let of = if size && orchestrates(actor, None) {
+            WAIVED
+        } else {
+            ""
+        };
         let key = format!("{of}check:{:x}", Sha256::digest(canonical));
-        self.finish_check(actor, &key, work, payload, under, dry_run)
+        self.finish_check(actor, &key, work, payload, dry_run)
     }
 
     /// One `check.finished` the harness produced (`check run`), `ran`, with
@@ -786,7 +766,7 @@ impl Ledger {
         if let Some(ms) = input.checkout_ms {
             payload.rest.insert("checkout_ms".into(), json!(ms));
         }
-        self.finish_check(actor, key, input.work, payload, None, false)
+        self.finish_check(actor, key, input.work, payload, false)
     }
 
     /// Called after all the check writes, as a later fact ends a stop.
@@ -1036,7 +1016,6 @@ impl Ledger {
         key: &str,
         work: i64,
         payload: Payload,
-        under: Option<&Under>,
         dry_run: bool,
     ) -> Checked<Recorded> {
         let (applied, _) = self.apply_planned(
@@ -1051,11 +1030,13 @@ impl Ledger {
                         id: work,
                     }));
                 }
-                let limit = Waived::Limit(payload.check.as_deref().unwrap_or_default());
-                if under.is_some()
-                    && let Err(refused) = full_send::unchanged(conn, actor, work, limit, under)?
+                let check = payload.check.as_deref().unwrap_or_default();
+                if check.ends_with("_waiver")
+                    && payload.outcome.as_deref() == Some("ran")
+                    && orchestrates(actor, None)
+                    && let Some(why) = settle::refusal(conn, actor, work, Waived::Limit(check))?
                 {
-                    return Ok(Err(refused));
+                    return invalid(why);
                 }
                 Ok(Ok(check_event(EventKind::CheckFinished, work, payload)))
             },
@@ -1795,15 +1776,13 @@ impl Ledger {
         if let Some((field, value)) = extra {
             payload.rest.insert(field.into(), value.clone());
         }
-        let under = input.under.as_ref();
         // A retry is refused as waived already, so the time only tells one waiver from the next.
-        let key = match under {
-            Some(under) => {
-                payload.rest.extend([under.field()]);
+        let key = match input.status == "waived" && orchestrates(actor, None) {
+            true => {
                 let (event, finding) = (input.check_event_id, &input.finding_key);
                 Some(format!("{WAIVED}finding:{event}:{finding}:{}", self.now()?))
             }
-            None => None,
+            false => None,
         };
         let mut lane = None;
         let (applied, _) = self.apply_planned(
@@ -1825,12 +1804,6 @@ impl Ledger {
                         reference: format!("{}/{}", input.check_event_id, input.finding_key),
                     }));
                 };
-                let finding = Waived::Finding(input.check_event_id, &input.finding_key);
-                if input.status == "waived"
-                    && let Err(refused) = full_send::unchanged(conn, actor, id, finding, under)?
-                {
-                    return Ok(Err(refused));
-                }
                 Ok(Ok(check_event(EventKind::FindingUpdated, id, payload)))
             },
             |_, _, _| Ok(()),

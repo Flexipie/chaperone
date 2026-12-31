@@ -952,7 +952,8 @@ fn only_an_answer_the_owner_gave_themselves_opens_a_command() {
     let ready = ["work", "ready", "1", "--yes"];
     for who in ["owner", "orchestrator"] {
         let id = chat.asked(&ready);
-        chat.ok(who, &["answer", &id, "yes"]);
+        let why: &[&str] = if who == "owner" { &[] } else { &["--why", "w"] };
+        chat.ok(who, &[&["answer", &id, "yes"], why].concat());
         chat.opens_nothing(&ready, &id, "cannot tell that the owner answered");
     }
     let id = chat.asked(&ready);

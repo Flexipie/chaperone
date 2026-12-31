@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::checks::{Recorded, pipeline_of, recorded};
-use crate::full_send::{Waived, settles};
 use crate::ledger::{
     Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists, has_held,
     held_by,
@@ -15,6 +14,7 @@ use crate::ledger::{
 use crate::merge::short;
 use crate::orchestrators::OVERRULE_OF;
 use crate::pipeline::{Pipeline, sha_prefix_eq};
+use crate::settle::{self, Waived};
 use crate::standing::Standing;
 use crate::work::IS_HANDOFF;
 
@@ -210,7 +210,8 @@ impl Ledger {
     }
 
     /// When it was recorded, and what it was carried from.
-    /// None once a choice was overruled after the owner's yes. A carried one holds up to the tier
+    /// None once a choice was overruled, or the orchestrator waived a finding, after the owner's yes.
+    /// A carried one holds up to the tier
     /// the owner approved.
     pub fn approval(
         &self,
@@ -222,8 +223,8 @@ impl Ledger {
             "SELECT at, payload_json->>'$.from' FROM events
               WHERE {APPROVAL_OF} AND {YES} > ?4 ORDER BY id DESC"
         ))?;
-        let overruled = self.newest_overrule(work)?.unwrap_or_default();
-        let rows = stmt.query_map(params![work, pr, head, overruled], |r| {
+        let ended = self.approval_ended(work)?.unwrap_or_default();
+        let rows = stmt.query_map(params![work, pr, head, ended], |r| {
             Ok((r.get(0)?, r.get::<_, Option<String>>(1)?))
         })?;
         let tier = self.risk(work, head)?.tier;
@@ -267,8 +268,8 @@ impl Ledger {
                 AND payload_json->>'$.from' IS NULL AND id > ?3
               ORDER BY id DESC",
         )?;
-        let overruled = self.newest_overrule(work)?.unwrap_or_default();
-        let rows = stmt.query_map(params![work, pr, overruled], |r| {
+        let ended = self.approval_ended(work)?.unwrap_or_default();
+        let rows = stmt.query_map(params![work, pr, ended], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?))
         })?;
         let now = self.risk(work, head)?.tier;
@@ -434,8 +435,8 @@ impl Ledger {
             },
         };
         let mut key = format!("approved:{work}:{}:{full}", pr.to_lowercase());
-        // After an overruled choice the owner can approve the same commit again (#590).
-        if let Some(id) = self.newest_overrule(work)? {
+        // The owner can approve the same commit again after what ended their yes (#590).
+        if let Some(id) = self.approval_ended(work)? {
             key += &format!(":{id}");
         }
         let plan = |_: &rusqlite::Connection, _: &str| Ok(Ok(approval));
@@ -444,18 +445,10 @@ impl Ledger {
         Ok(recorded(applied, Some(work)))
     }
 
-    /// Whether a high-risk finding of lane `work` goes to its orchestrator, as its questions do, and
-    /// not where every merge is the owner's, as nothing there tells which finding is about money.
-    pub fn waives_high(&self, work: i64, risk: &Risk) -> Result<bool, LedgerError> {
-        let sql = format!("SELECT 1 WHERE {}", settles("?1"));
-        Ok(risk.orchestrator != Tier::None && exists(self.conn(), &sql, [work])?)
-    }
-
-    /// Why the actor may not waive a finding of lane `work`: on a high one,
-    /// anyone but the lane, whose deferral has its own rules, and the orchestrator while full send
-    /// is on, needs to declare itself the owner. Below it a risk is the orchestrator's too, and no other session's,
-    /// on a pipeline that settles risks (#706). An `owner:` finding is the
-    /// owner's to waive at any risk: no revert undoes it.
+    /// Why the actor may not waive a finding of lane `work`. The orchestrator settles it by
+    /// [`settle`]'s rule, and the lane, whose deferral has its own rules, passes here. Any other
+    /// session declares itself the owner for a risk (#706), for all on a high-risk lane, and for
+    /// an `owner:` finding.
     pub fn finding_waive_refusal(
         &self,
         actor: &Actor,
@@ -463,68 +456,27 @@ impl Ledger {
         work: i64,
         (event, key): (i64, &str),
     ) -> Result<Option<String>, LedgerError> {
-        let what = Waived::Finding(event, key);
-        if let Some(why) = self.taken_back_refusal(actor, by, work, what)? {
-            return Ok(Some(why));
+        if orchestrates(actor, by) {
+            return self.settle_refusal(actor, work, Waived::Finding(event, key));
         }
-        let cut = exists(
-            self.conn(),
-            "SELECT 1 FROM findings WHERE check_event_id = ?1 AND finding_key = ?2
-               AND title LIKE 'cut:%'",
-            params![event, key],
-        )?;
-        if cut && orchestrates(actor, by) && self.size_reason(work)? {
-            return Ok(None);
-        }
-        let one_way = exists(
-            self.conn(),
-            "SELECT 1 FROM findings WHERE check_event_id = ?1 AND finding_key = ?2
-               AND title LIKE 'owner:%'",
-            params![event, key],
-        )?;
-        let risk = self.risk(work, "")?;
-        let owner = by == Some("owner") && !orchestrates(actor, by);
         let session = actor.session.as_deref().unwrap_or_default();
-        if owner || has_held(self.conn(), work, session)? {
+        if by == Some("owner") || has_held(self.conn(), work, session)? {
             return Ok(None);
         }
-        if risk.tier < Tier::High && !one_way {
-            let mut found = self.lane_findings(work)?.into_iter();
-            let risky = found
-                .any(|f| f.check_event_id == event && f.finding_key == key && f.risk())
-                && pipeline_of(self.conn(), work)?.is_some_and(Pipeline::settles_risks);
-            return Ok((risky && !orchestrates(actor, by)).then(|| {
-                format!(
-                    "finding {event}/{key} is a risk: only the owner waives it, with --by owner, \
-                     or the orchestrator, with --by orchestrator"
-                )
-            }));
-        }
-        if one_way {
+        if settle::one_way(self.conn(), event, key)? {
             return Ok(Some(format!(
                 "finding {event}/{key} is an `owner:` one: only the owner waives it, with --by owner"
             )));
         }
-        if self.waives_high(work, &risk)? && self.full_send_lets(actor, work, what)?.is_some() {
-            return Ok(None);
-        }
-        let what = "waives its findings, with --by owner";
-        Ok(Some(refusal(work, &risk, what)))
-    }
-
-    /// An orchestrator may accept that size at any tier (#525): it lets no
-    /// weaker check through.
-    pub fn size_reason(&self, work: i64) -> Result<bool, LedgerError> {
-        exists(
-            self.conn(),
-            "SELECT 1 FROM events e WHERE lane_id = ?1 AND kind = 'check.finished'
-               AND payload_json->>'$.check' = 'size_waiver'
-               AND payload_json->>'$.reason' IS NULL AND payload_json->>'$.lines' IS NULL
-               AND NOT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND id > e.id
-                 AND kind = 'check.finished' AND payload_json->>'$.check' = 'size_waiver'
-                 AND payload_json->>'$.reason' = 'overturned')",
-            params![work],
-        )
+        let mut found = self.lane_findings(work)?.into_iter();
+        let risky = found.any(|f| f.check_event_id == event && f.finding_key == key && f.risk())
+            && pipeline_of(self.conn(), work)?.is_some_and(Pipeline::settles_risks);
+        Ok((risky || self.risk(work, "")?.tier == Tier::High).then(|| {
+            format!(
+                "only the owner waives finding {event}/{key}, with --by owner, or the repo's \
+                 orchestrator, with --by orchestrator"
+            )
+        }))
     }
 
     pub fn size_accepted(&self, work: i64) -> Result<Vec<(String, String, String)>, LedgerError> {

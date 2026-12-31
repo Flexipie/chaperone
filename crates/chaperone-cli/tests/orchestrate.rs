@@ -552,7 +552,7 @@ fn what_stays_open_is_told_again_once_the_lease_ran_out() {
     assert_eq!(s.did(), "started", "busy for the whole lease");
     assert_ne!(s.holder(), old);
 
-    s.ok(&s.holder(), &["answer", &id, "Yes."]);
+    s.ok(&s.holder(), &["answer", &id, "Yes.", "--changes-nothing"]);
     s.lease_runs_out();
     s.set("status", "working");
     assert_eq!(
@@ -569,7 +569,7 @@ fn a_dead_session_is_replaced_and_acts_no_more() {
     let b = s.ask("2", "orchestrator", "scope");
     s.on();
     let dead = s.holder();
-    s.ok(&dead, &["answer", &a, "Yes."]);
+    s.ok(&dead, &["answer", &a, "Yes.", "--changes-nothing"]);
     s.unset("status");
     assert_eq!(s.did(), "started");
     let calls = s.lines("calls");
@@ -586,7 +586,7 @@ fn a_dead_session_is_replaced_and_acts_no_more() {
     let events = s.events("%");
     let now = "is o/r's orchestrator now";
     for (args, refusal) in [
-        (&["answer", &b, "Yes."][..], now),
+        (&["answer", &b, "Yes.", "--changes-nothing"][..], now),
         (&["decide", &thing, "--why", "w"], "this is none now"),
         (&["merge", "--work", "2"], now),
     ] {
@@ -594,7 +594,7 @@ fn a_dead_session_is_replaced_and_acts_no_more() {
         assert!(why.contains(refusal), "{args:?}: {why}");
     }
     assert_eq!(s.events("%"), events);
-    s.ok(&s.holder(), &["answer", &b, "Yes."]);
+    s.ok(&s.holder(), &["answer", &b, "Yes.", "--changes-nothing"]);
 }
 
 #[test]
@@ -1040,7 +1040,7 @@ fn only_a_question_the_owner_can_answer_is_passed_on() {
     assert_eq!(s.judge(), [thing.as_str()]);
 }
 
-/// The lane is told once whatever is run again, and a typo closes nothing.
+/// The lane is told once whatever is run again, and a typo closes nothing. (case tell-record)
 #[test]
 fn a_lane_is_told_once_and_only_open_things_are_decided() {
     let s = Setup::new(1);
@@ -1061,9 +1061,135 @@ fn a_lane_is_told_once_and_only_open_things_are_decided() {
     let events = s.events("%");
     assert_eq!(decide("again")["payload"]["why"], "b is there");
     assert_eq!(s.events("%"), events);
+    // Nobody asked, so no question is stored, and none is shown to the owner.
+    let of = |kind: &str| {
+        let db = rusqlite::Connection::open(s.path("ledger.db")).unwrap();
+        let sql = "SELECT count(*) FROM events WHERE payload_json->>'$.type' = ?1";
+        db.query_row(sql, [kind], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!([of("asked"), of("answered"), of("told")], [0, 0, 1]);
+    let inbox = s.ok("owner", &["inbox", "--json"]);
+    assert!(rows(&inbox, "question").is_empty(), "{inbox}");
+    let choice = &rows(&inbox, "choice")[0];
+    assert_eq!(
+        [&choice["choice"], &choice["why"]],
+        ["Use b.", "b is there"]
+    );
+    assert!(
+        s.brief()["decisions"]
+            .to_string()
+            .contains("told its lane: Use b.")
+    );
+
+    let stop = || s.hook_in(&[("CHAPERONE_WORK", "1")], "lane", "stop", &json!({}));
+    let told = stop();
+    assert!(told.contains("from the orchestrator: Use b."), "{told}");
+    assert_eq!(of("read"), 1);
+    assert!(!stop().contains("Use b."));
+    let page = s.command("lane", &["lane", "1"]).output().unwrap().stdout;
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("Use b."), "after a compaction: {page}");
+    let id = choice["id"].to_string();
+    let done = s.ok("owner", &["overrule", &id, "Use c."]);
+    assert_eq!(done["payload"]["what"], "Use b.");
+    assert!(stop().contains("from the owner: Use c."));
+}
+
+/// An idle lane gets it as its next prompt, and not again when that turn ends.
+#[test]
+fn what_an_idle_lane_was_told_in_its_prompt_is_read() {
+    let s = Setup::new(1);
+    let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
+    let update = ["work", "update", "1", "--expected-updated-at"];
+    let blocked = [
+        at.as_str().unwrap(),
+        "--status",
+        "blocked",
+        "--blocker",
+        "no key",
+    ];
+    s.ok("lane", &[&update[..], &blocked].concat());
+    s.on();
+    let thing = s.judge().remove(0);
+    s.ok(
+        &s.holder(),
+        &["decide", &thing, "--why", "w", "--tell", "Use b."],
+    );
+    let prompt = s.lines("prompts").pop().unwrap();
+    assert!(prompt.starts_with("Chaperone (told "), "{prompt}");
+    let work = [("CHAPERONE_WORK", "1")];
+    s.hook_in(&work, "lane", "prompt", &json!({"prompt": prompt}));
+    let stopped = s.hook_in(&work, "lane", "stop", &json!({}));
+    assert!(!stopped.contains("Use b."), "{stopped}");
+}
+
+/// (cases answer-shown, answer-hidden)
+#[test]
+fn an_answer_of_the_orchestrators_is_a_choice_unless_it_changes_nothing() {
+    let s = Setup::new(1);
+    s.on();
+    let who = s.holder();
+    let [asked, hidden] = ["size", "scope"].map(|why| s.ask("1", "orchestrator", why));
+    let bare = s.refused(&who, &["answer", &asked, "Cut it."]);
+    assert!(bare.contains("--changes-nothing"), "{bare}");
+    s.ok(&who, &["answer", &asked, "Cut it.", "--why", "w"]);
+    s.ok(&who, &["answer", &hidden, "Go on.", "--changes-nothing"]);
+    let listed = rows(&s.ok("owner", &["inbox", "--json"]), "choice").len();
+    assert_eq!(listed, 1);
+    let owners = s.ask("1", "owner", "product");
+    let hides = s.refused(&who, &["answer", &owners, "Cut it.", "--changes-nothing"]);
+    assert!(hides.contains("asked of the owner"), "{hides}");
+}
+
+/// (case no-orchestrator)
+#[test]
+fn a_question_about_a_review_needs_the_owner_only_while_no_orchestrator_is_on() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "orchestrator", "verdict_no");
+    let row = || {
+        let inbox = s.ok("owner", &["inbox", "--json"])["items"].take();
+        let mut rows = inbox.as_array().unwrap().clone();
+        rows.retain(|r| r["work_id"] == 1);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows.remove(0)
+    };
+    let owners = |when: &str| {
+        let row = row();
+        assert_eq!(row["to"], "owner", "{when}");
+        let why = row["nobody"].as_str().unwrap();
+        assert!(why.contains("no orchestrator runs for its repo"), "{why}");
+    };
+    let orchestrators = |when: &str| {
+        let row = row();
+        assert_eq!(row["to"], "orchestrator", "{when}");
+        assert_eq!(row["nobody"], Value::Null, "{when}");
+    };
+    let answer = ["answer", &id, "It may stay.", "--why", "rare"];
+    owners("never on");
+    s.on();
+    orchestrators("on");
+    s.ok("owner", &PAUSE);
+    owners("paused");
+    s.ok("owner", &RESUME);
+    orchestrators("resumed");
+    let before = s.holder();
+    s.level(Level::Off);
+    owners("level off");
+    let why = s.refused(&before, &answer);
+    assert!(why.contains("o/r is off"), "{why}");
+    s.on();
+    orchestrators("on again");
+    s.ok(&s.holder(), &answer);
+}
+
+/// The owner answers one that waits, as they always may.
+#[test]
+fn the_owner_answers_a_question_about_a_review_no_orchestrator_is_on_for() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "orchestrator", "verdict_no");
+    s.ok("owner", &["answer", &id, "Fix it."]);
     let row = s.ok("owner", &["inbox", "--json"])["items"][0].take();
-    assert_eq!(row["state"], "answered, not yet read");
-    assert_eq!(row["answer"]["text"], "Use b.");
+    assert_eq!(row["answer"]["by"], "owner");
 }
 
 #[test]
@@ -2091,7 +2217,7 @@ fn a_blocked_lane_just_answered_is_not_judged_until_it_had_time_to_go_on() {
     s.blocked("1");
     s.on();
     let who = s.holder();
-    s.ok(&who, &["answer", &id, "Yes."]);
+    s.ok(&who, &["answer", &id, "Yes.", "--changes-nothing"]);
     s.passes(2, || {
         s.hook(&who, "stop", &json!({}));
     });
@@ -2771,7 +2897,7 @@ fn a_paused_orchestrator_does_nothing_by_itself_until_it_is_resumed() {
     ]
     .concat();
     for args in [
-        &["answer", &a, "Yes."][..],
+        &["answer", &a, "Yes.", "--changes-nothing"][..],
         &["decide", &about, "--why", "w"],
         &["spec", "create", "--parent", "o/r#7", "--file", &plan],
         &["queue", "limit", "2"],
@@ -2803,7 +2929,7 @@ fn a_paused_orchestrator_does_nothing_by_itself_until_it_is_resumed() {
         assert!(told.contains(open.as_str()), "{open}: {told}");
     }
     assert!(!s.inbox().contains("paused"));
-    s.ok(&holder, &["answer", &a, "Yes."]);
+    s.ok(&holder, &["answer", &a, "Yes.", "--changes-nothing"]);
     assert_eq!(s.did(), "nothing", "all of it was told once");
 }
 
@@ -2850,7 +2976,10 @@ fn a_replaced_session_is_paused_too_and_acts_no_more_once_the_repo_is_off() {
     s.passes(1, || drop(s.ok("owner", &RESUME)));
     s.level(Level::Off);
     for who in [&old, &new] {
-        for args in [&["answer", &a, "Yes."][..], &["merge", "--work", "1"]] {
+        for args in [
+            &["answer", &a, "Yes.", "--changes-nothing"][..],
+            &["merge", "--work", "1"],
+        ] {
             s.braked(who, args, "o/r is off");
         }
     }
@@ -3685,7 +3814,7 @@ fn a_lane_passed_to_the_owner_is_to_judge_again_once_full_send_is_on() {
 fn a_lanes_questions_are_the_orchestrators_while_full_send_is_on() {
     let s = Setup::new(1);
     s.on();
-    let risk = s.ask("1", "owner", "verdict_no");
+    let risk = s.ask("1", "owner", "recorded_decision");
     let one_way = s.ask("1", "owner", "one_way");
     let ask = ["ask", "--work=1", "--to=owner", "--reason=question.size"];
     let rest = ["Four?", "--recommend=yes", "--checked=c", "--blocks=all"];

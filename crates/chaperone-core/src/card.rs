@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::decide::not_known;
 use crate::ledger::{Ledger, LedgerError};
 use crate::pipeline::sha_prefix_eq;
+use crate::steps::one_spaced;
 use crate::work::{Effects, Step, When};
 use crate::{cases, review};
 
@@ -16,6 +17,27 @@ pub struct Card {
     pub solution: String,
     pub effects: Effects,
     pub steps: Vec<Step>,
+    /// None from a chaperone older than #882.
+    #[serde(default)]
+    pub choices: Vec<Chosen>,
+}
+
+/// A choice of the orchestrator's that the owner can overrule by its `id`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Chosen {
+    pub id: i64,
+    pub choice: String,
+    pub why: String,
+}
+
+impl Chosen {
+    fn said(&self) -> String {
+        let Chosen { id, choice, why } = self;
+        one_spaced(&format!(
+            "chosen for you: {choice} (why: {why}; to change it: `chaperone overrule {id} \
+             \"<what to do instead>\"`)"
+        ))
+    }
 }
 
 impl Card {
@@ -56,6 +78,12 @@ impl Card {
             }
         }
         steps.sort_by_key(|s| s.when);
+        let choices = ledger.lane_choices(work)?.into_iter();
+        let choices = choices.map(|c| Chosen {
+            id: c.id,
+            choice: c.choice,
+            why: c.why,
+        });
         let said = |text: String| match text.trim().is_empty() {
             true => not_known("the lane does not say it"),
             false => text,
@@ -72,6 +100,7 @@ impl Card {
                 could_go_wrong: said(e.could_go_wrong),
             },
             steps,
+            choices: choices.collect(),
         })
     }
 
@@ -79,9 +108,9 @@ impl Card {
         self.steps.iter().map(Step::said).collect()
     }
 
-    pub(crate) fn rows(&self) -> [String; 7] {
+    pub(crate) fn rows(&self) -> Vec<String> {
         let e = &self.effects;
-        [
+        let parts = [
             ("problem", &self.problem),
             ("solution", &self.solution),
             ("users", &e.users),
@@ -89,7 +118,9 @@ impl Card {
             ("money", &e.money),
             ("backend cost", &e.backend_cost),
             ("could go wrong", &e.could_go_wrong),
-        ]
-        .map(|(part, text)| format!("{part}: {text}"))
+        ];
+        let parts = parts.map(|(part, text)| format!("{part}: {text}"));
+        let choices = self.choices.iter().map(Chosen::said);
+        parts.into_iter().chain(choices).collect()
     }
 }

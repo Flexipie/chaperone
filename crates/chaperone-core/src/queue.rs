@@ -399,7 +399,7 @@ fn last_word(conn: &Connection, lane: i64) -> Result<Option<(i64, String, String
         "SELECT id, at, iif({IS_HANDOFF}, 'handoff', json_extract(payload_json, '$.type'))
          FROM events WHERE lane_id = ?1
            AND ({IS_HANDOFF} OR kind = 'attention.recorded' AND json_extract(payload_json, '$.type')
-             IN ('asked', 'answered', 'sent_back', 'prompted', 'settled', 'resumed'))
+             IN ('asked', 'answered', 'told', 'sent_back', 'prompted', 'settled', 'resumed'))
            AND id > (SELECT max(id) FROM events WHERE lane_id = ?1
              AND ({IS_HANDOFF} AND json_extract(payload_json, '$.handoff.ready') = 1
                OR kind = 'lane.ready_overridden' AND json_extract(payload_json, '$.ready') = 1))
@@ -869,7 +869,7 @@ impl Ledger {
         let cut_off = "SELECT 1 FROM events WHERE id = (SELECT max(id) FROM events
              WHERE lane_id = ?1 AND kind = 'attention.recorded'
                  AND json_extract(payload_json, '$.type')
-                   IN ('answered', 'sent_back', 'prompted', 'nudged', 'stopped')
+                   IN ('answered', 'told', 'sent_back', 'prompted', 'nudged', 'stopped')
                OR idempotency_key >= 'session.held:' AND idempotency_key < 'session.held;'
                  AND json_extract(payload_json, '$.work') = ?1)
            AND json_extract(payload_json, '$.type') = 'stopped'";

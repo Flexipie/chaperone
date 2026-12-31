@@ -5,7 +5,6 @@ mod common;
 
 use std::process::Command;
 
-use chaperone_core::checks::SIZE_WAIVER;
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation};
 use serde_json::{Value, json};
 
@@ -149,35 +148,15 @@ fn the_lane_disputes_and_the_owner_waives() {
     let medium = raise("medium", "m1");
     assert_eq!(deferred(&medium, "m1", &[])["ok"], true);
     let high = raise("high", "h1");
-    let why = "lane 1 is high risk (w): only the owner waives its findings, with --by owner";
-    for more in [
-        &[][..],
-        &["--by", "orchestrator"],
-        &["--by", "owner", "--agent", "orchestrator"],
-    ] {
-        let said = deferred(&high, "h1", more);
-        assert_eq!(said["error"]["message"], why, "{more:?}");
-    }
-    assert_eq!(deferred(&high, "h1", &["--by", "owner"])["ok"], true);
-
-    let cut = raise("high", "c1");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let title = "UPDATE findings SET title = 'cut: the docs' WHERE finding_key = 'c1'";
-    conn.execute(title, []).unwrap();
-    let orchestrator = ["--by", "orchestrator"];
-    assert_eq!(deferred(&cut, "c1", &orchestrator)["error"]["message"], why);
-    let ledger = Ledger::open(&path).unwrap();
-    let lane = Actor {
-        agent: Some("claude".into()),
-        session: Some("lane".into()),
+    let refused = |event: &str, key: &str, more: &[&str], why: &str| {
+        let said = deferred(event, key, more);
+        let said = said["error"]["message"].as_str().unwrap_or_default();
+        assert!(said.contains(why), "{more:?}: {said}");
     };
-    let reason = ledger.limit_waive(&lane, 1, "abc1234", SIZE_WAIVER, None, "whole");
-    reason.unwrap().unwrap();
-    assert_eq!(deferred(&cut, "c1", &[])["error"]["message"], why);
-    assert_eq!(deferred(&cut, "c1", &orchestrator)["ok"], true);
-    let other = raise("high", "h2");
-    assert_eq!(
-        deferred(&other, "h2", &orchestrator)["error"]["message"],
-        why
-    );
+    let orchestrators = "only the session that runs the orchestrator of lane 1's repo";
+    refused(&high, "h1", &[], "only the owner waives finding");
+    refused(&high, "h1", &["--by", "orchestrator"], orchestrators);
+    let both = ["--by", "owner", "--agent", "orchestrator"];
+    refused(&high, "h1", &both, orchestrators);
+    assert_eq!(deferred(&high, "h1", &["--by", "owner"])["ok"], true);
 }

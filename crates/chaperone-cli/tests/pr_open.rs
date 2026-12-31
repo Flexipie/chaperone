@@ -525,6 +525,11 @@ fn pr_open_counts_added_lines_and_refuses_no_size() {
         &["--lines", "500", "--reason", "#1 asks for both"],
     ]
     .concat();
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    let lease = "INSERT INTO orchestrators (repo, path, max_context, session)
+         SELECT coalesce(repo_slug, 'o/r'), '/', 1000, 'orchestrator' FROM lanes;
+         UPDATE lanes SET repo_slug = coalesce(repo_slug, 'o/r')";
+    conn.execute_batch(lease).unwrap();
     assert_eq!(lane.run("orchestrator", &accept).0, 0);
     assert_eq!(lane.run("lane", &open).0, 0);
     let body = lane.file("body.md");

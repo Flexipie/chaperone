@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::checks::{Recorded, check_event, invalid, one_line, recorded};
 use crate::full_send::{orchestrated, settles};
 use crate::ledger::{
-    Actor, Applied, Checked, EventKind, Ledger, LedgerError, Payload, Refusal, has_held,
+    Actor, Applied, Checked, EventKind, Ledger, LedgerError, Payload, Refusal, exists, has_held,
 };
 use crate::orchestrators::holds;
 use crate::work::OWNER_UI;
@@ -20,15 +20,17 @@ use crate::work::OWNER_UI;
 const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
     AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'answered'
     AND json_extract(payload_json, '$.answers') = q.id)";
-/// A lane's product or scope question, and with full send on any but a one-way one, goes to a
-/// running orchestrator, not the owner, but for one that asks for a yes to a command (#632).
+/// What a lane asks about its review is never the owner's (#882). Its product or scope question, and
+/// with full send on any but a one-way one, goes to a running orchestrator. One that asks for a yes
+/// to a command (#632) is the owner's.
 static OWNERS: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "(json_extract(q.payload_json, '$.reason') = 'question.one_way'
+        "(json_extract(q.payload_json, '$.reason') IS 'question.one_way'
     OR json_extract(q.payload_json, '$.act') IS NOT NULL
     OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:question:' || q.id)
     OR (json_extract(q.payload_json, '$.by') = 'owner' AND NOT (
-      (json_extract(q.payload_json, '$.reason') IN ('question.product', 'question.scope') AND {}
+      (json_extract(q.payload_json, '$.reason') = 'question.verdict_no'
+        OR json_extract(q.payload_json, '$.reason') IN ('question.product', 'question.scope') AND {}
         OR {})
       AND EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND actor_session = q.actor_session
         AND kind IN ('lane.claimed', 'lane.taken_over')))))",
@@ -43,6 +45,19 @@ pub(crate) const CLOSED: &str = "(EXISTS (SELECT 1 FROM lanes WHERE id = q.lane_
       AND kind = 'lane.reopened'))";
 pub(crate) const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
+
+/// What an orchestrator told a lane by itself (`decide --tell`, #882): read as an answer is, with no
+/// question before it.
+pub(crate) const TOLD: &str =
+    "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'told'";
+
+/// What an orchestrator says of its answer or `--tell`.
+#[derive(Clone, Copy, Debug)]
+pub enum Builds<'a> {
+    /// It changes what gets built, for this reason: the owner can overrule it.
+    Other(&'a str),
+    Nothing,
+}
 
 /// Only `hook prompt` writes a `body`, so a lane's own record has none.
 const TYPED: &str = "kind = 'attention.recorded'
@@ -68,6 +83,9 @@ pub struct Question {
     pub link: Option<String>,
     /// What a yes lets the lane run, in chaperone's words (#632).
     pub act: Option<String>,
+    /// Nobody asked: an orchestrator's `--tell`, its `question` what that is about.
+    #[serde(skip)]
+    pub told: bool,
     #[serde(skip)]
     asker: Actor,
     pub asked_at: String,
@@ -92,15 +110,19 @@ pub struct Answer {
 impl Question {
     /// What the lane is told, in its prompt and by its hooks.
     pub fn told(&self, answer: &Answer) -> String {
+        let (what, about) = match self.told {
+            true => ("told", "It is about"),
+            false => ("answer", "The question was"),
+        };
         format!(
-            "Chaperone (answer {}), from the {}: {} The question was: {}",
+            "Chaperone ({what} {}), from the {}: {} {about}: {}",
             self.id, answer.by, answer.text, self.question
         )
     }
 }
 
 impl Ledger {
-    /// The questions of every open lane, oldest first; with `lane`, only of
+    /// The questions of every open lane, and what its orchestrator told it, oldest first; with `lane`, only of
     /// that work item, unless the session lost it to another, and of the
     /// lanes that agent and session hold.
     pub fn questions(&self, lane: Option<(i64, &Actor)>) -> Result<Vec<Question>, LedgerError> {
@@ -111,8 +133,8 @@ impl Ledger {
                       AND json_extract(payload_json, '$.type') = 'read'
                       AND json_extract(payload_json, '$.answers') = q.id), {}, a.id,
                     q.actor_agent, q.actor_session
-             FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
-             LEFT JOIN events a ON a.id = {ANSWER}
+             FROM lanes l JOIN events q ON q.lane_id = l.id AND ({ASKED} OR {TOLD})
+             LEFT JOIN events a ON a.id = CASE WHEN {TOLD} THEN q.id ELSE {ANSWER} END
              WHERE NOT {CLOSED}
                AND (?1 IS NULL OR (l.agent = ?2 AND l.session = ?3)
                  OR (l.id = ?1 AND (l.session IS NULL OR NOT EXISTS (SELECT 1 FROM events
@@ -146,6 +168,8 @@ impl Ledger {
                 }
                 None => None,
             };
+            let told = asked["type"] == "told";
+            let says = if told { "about" } else { "note" };
             let options = asked["options"].as_array().into_iter().flatten();
             out.push(Question {
                 id: r.get(0)?,
@@ -153,7 +177,8 @@ impl Ledger {
                 key: r.get(2)?,
                 repo: r.get(3)?,
                 to: if r.get(9)? { "owner" } else { "orchestrator" }.into(),
-                question: text(&asked, "note")
+                told,
+                question: text(&asked, says)
                     .or_else(|| text(&asked, "reason"))
                     .unwrap_or_default(),
                 reason: text(&asked, "reason"),
@@ -221,15 +246,15 @@ impl Ledger {
     }
 
     /// The one answer to question `id`. `by` says whose it is, an
-    /// orchestrator passing on the owner's; default, the actor's own. The
-    /// same answer again replays, so a prompt that failed can be sent again.
+    /// orchestrator passing on the owner's; default, the actor's own, which
+    /// says what it `builds`. The same answer again replays, so a prompt that failed can be sent again.
     pub fn question_answer(
         &self,
         actor: &Actor,
         by: Option<&str>,
         id: i64,
         text: &str,
-        why: Option<&str>,
+        builds: Option<Builds<'_>>,
         from: Option<&str>,
     ) -> Checked<Recorded> {
         let own = match actor.agent.as_deref() {
@@ -253,10 +278,14 @@ impl Ledger {
                  them in: `chaperone answer {id} \"<answer>\" --said \"<their words>\"`"
             ));
         }
-        if why.is_some_and(|why| !one_line(why) || by == "owner") {
+        let why = match builds {
+            Some(Builds::Other(why)) => Some(why),
+            _ => None,
+        };
+        if by == "owner" && builds.is_some() || why.is_some_and(|why| !one_line(why)) {
             return invalid(
-                "--why is one non-blank line of at most 500 characters, on an orchestrator's own \
-                 answer"
+                "--why is one non-blank line of at most 500 characters; it and --changes-nothing \
+                 go with an orchestrator's own answer"
                     .into(),
             );
         }
@@ -300,12 +329,6 @@ impl Ledger {
                     Ok(true) if owners && by == "orchestrator" => {
                         return invalid(format!("question {id} is the owner's to answer"));
                     }
-                    Ok(true) if for_owner && by == "orchestrator" && why.is_none() => {
-                        return invalid(format!(
-                            "question {id} was asked of the owner: --why \"<reason>\" lists your \
-                             answer as a choice they can overrule"
-                        ));
-                    }
                     Ok(_) => {}
                     Err(refused) => return Ok(Err(refused)),
                 }
@@ -313,6 +336,19 @@ impl Ledger {
                     && stored.as_ref() != Some(&key)
                 {
                     return Ok(Err(already(id, &first)));
+                }
+                if for_owner && by == "orchestrator" && why.is_none() {
+                    return invalid(format!(
+                        "question {id} was asked of the owner: --why \"<reason>\" lists your \
+                         answer as a choice they can overrule"
+                    ));
+                }
+                if by == "orchestrator" && builds.is_none() {
+                    return invalid(
+                        "--why \"<reason>\" shows your answer on the PR's card, where the owner can \
+                         overrule it; --changes-nothing when it changes nothing that is built"
+                            .into(),
+                    );
                 }
                 lane = Some(work);
                 let mut payload = Payload::default();
@@ -331,6 +367,49 @@ impl Ledger {
             |_, _, _| Ok(()),
         )?;
         Ok(recorded(applied, lane))
+    }
+
+    /// What an orchestrator tells lane `work` on `about`, a thing of its wake list, `line` its text
+    /// there: once, a second replays the first.
+    pub fn orchestrator_tell(
+        &self,
+        actor: &Actor,
+        work: i64,
+        (about, line): (&str, &str),
+        text: &str,
+        builds: Builds<'_>,
+    ) -> Checked<Recorded> {
+        if !one_line(text) {
+            return invalid("--tell is one non-blank line of at most 500 characters".into());
+        }
+        let key = format!("attention:choice:told:{work}:{about}");
+        let plan = |conn: &Connection, _: &str| {
+            match holds(conn, actor, None, work)? {
+                Ok(true) => {}
+                Ok(false) => return invalid("only the repo's orchestrator tells a lane".into()),
+                Err(refused) => return Ok(Err(refused)),
+            }
+            let over = "SELECT 1 FROM lanes WHERE id = ?1 AND status IN ('done', 'cancelled')";
+            if exists(conn, over, [work])? {
+                return invalid(format!("lane {work} is over: nobody is left to tell"));
+            }
+            let mut payload = Payload::default();
+            payload.rest.extend([
+                ("type".into(), json!("told")),
+                ("by".into(), json!("orchestrator")),
+                ("about".into(), json!(line)),
+                ("note".into(), json!(text)),
+                ("to_lane".into(), json!(true)),
+                match builds {
+                    Builds::Other(why) => ("why".into(), json!(why)),
+                    Builds::Nothing => ("changes_nothing".into(), json!(true)),
+                },
+            ]);
+            Ok(Ok(check_event(EventKind::AttentionRecorded, work, payload)))
+        };
+        let (applied, _) =
+            self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, Some(work)))
     }
 
     /// Marks the unread answers of `work` and of the lanes `actor` holds

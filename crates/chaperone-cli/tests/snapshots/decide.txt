@@ -22,7 +22,10 @@ Options:
           [possible values: json, jsonl]
 
       --tell <TELL>
-          Tell the lane this first, once, as an answer reaches it: one line
+          Tell the lane this first, once: one line. The PR's card shows it with --why, and the owner can overrule it
+
+      --changes-nothing
+          What --tell says changes nothing that gets built, so it is on no card. Not sure: leave it out
 
       --order <KEY>
           Put these queued keys first among the repo's items, in this order; other repos' items keep their places
