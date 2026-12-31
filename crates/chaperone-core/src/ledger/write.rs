@@ -1710,6 +1710,35 @@ mod tests {
                 ),
             ),
             (
+                "attention.recorded names a lane, or a repo whose question it is of",
+                AT,
+                None,
+                ev(
+                    EventKind::AttentionRecorded,
+                    None,
+                    None,
+                    Payload {
+                        rest: serde_json::Map::from_iter([("type".into(), json!("asked"))]),
+                        ..Payload::default()
+                    },
+                ),
+            ),
+            (
+                "attention.recorded names a lane, or a repo whose question it is of",
+                AT,
+                None,
+                ev(
+                    EventKind::AttentionRecorded,
+                    None,
+                    Some(1),
+                    Payload {
+                        repo: Some("o/r".into()),
+                        rest: serde_json::Map::from_iter([("type".into(), json!("asked"))]),
+                        ..Payload::default()
+                    },
+                ),
+            ),
+            (
                 "spec.approved carries no lease",
                 AT,
                 None,
