@@ -169,7 +169,7 @@ impl Ledger {
         }
         let mut questions = self.questions(None)?.into_iter();
         let open = |q: &crate::questions::Question| {
-            q.work_id == work && q.answer.as_ref().is_none_or(|a| a.unread)
+            q.work_id == Some(work) && q.answer.as_ref().is_none_or(|a| a.unread)
         };
         if let Some(q) = questions.find(open) {
             let what = match q.answer {

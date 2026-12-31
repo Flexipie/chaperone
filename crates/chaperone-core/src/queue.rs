@@ -1023,7 +1023,7 @@ impl Ledger {
             }
             let asks = questions
                 .iter()
-                .any(|q| q.work_id == id && q.answer.is_none());
+                .any(|q| q.work_id == Some(id) && q.answer.is_none());
             if lane.status == "blocked" || asks {
                 return Ok(());
             }

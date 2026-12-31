@@ -1104,6 +1104,46 @@ fn the_owners_words_here_answer_a_question_there() {
 }
 
 #[test]
+fn the_owners_words_here_let_an_orchestrator_there_run_its_command() {
+    let s = Setup::new(BOTH);
+    let ledger = Ledger::open(&s.path("server/ledger.db")).unwrap();
+    let who = |agent: &str, session: &str| Actor {
+        agent: Some(agent.into()),
+        session: Some(session.into()),
+    };
+    let owner = who("owner", "cli");
+    let on = ledger.level_set(&owner, "o/server", Level::Watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&owner, "o/server", None, "w");
+    let session = json!(started.unwrap().unwrap())["payload"]["session"].take();
+    let there = |args: &[&str]| {
+        let mut cmd = s.command("server", "orchestrator", args);
+        let out = cmd.env("DAISY_SESSION", session.as_str().unwrap()).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
+    };
+    let limit = ["queue", "limit", "4"];
+    let ask = [
+        &["ask", "--repo=o/server"],
+        &ASK[2..],
+        &["Four?", "--"],
+        &limit,
+    ]
+    .concat();
+    let id = there(&ask)["event_id"].to_string();
+    let shown = s.inbox();
+    let first = format!("question server:{id}  o/server  Four?");
+    assert!(shown.contains(&first), "{shown}");
+
+    s.chat(&[(true, "yes, four", TYPED)]);
+    let answer = ["answer", &format!("server:{id}"), "yes"];
+    s.pass_on(&answer, "yes, four").unwrap();
+    there(&[&limit[..], &["--asked", &id]].concat());
+    assert!(!s.inbox().contains("Four?"));
+}
+
+#[test]
 fn a_lost_reply_for_a_queued_item_there_is_safe_to_run_again() {
     let s = Setup::new(BOTH);
     let create = ["work", "create", "--title=t", "--source=github"];

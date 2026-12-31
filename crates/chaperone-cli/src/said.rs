@@ -126,6 +126,16 @@ impl Asked {
         }
     }
 
+    /// The command ran: a repo's question it was asked in waits no more.
+    pub fn ran(&self, db: &Path) {
+        if let (Some(id), Some(owner)) = (self.question, owner())
+            && let Ok(ledger) = Ledger::open(db)
+        {
+            // The command is done either way; at worst its orchestrator is asked to decide on it.
+            let _ = ledger.repo_answer_used(&owner, id);
+        }
+    }
+
     pub fn yes(&self) -> bool {
         self.said.is_some() || self.question.is_some() || self.checked
     }
@@ -519,7 +529,8 @@ fn answered(
     };
     let q = mine.iter().find(|q| q.id == id).ok_or_else(|| {
         no(format!(
-            "question {id} is not one this session asked on an open lane it holds"
+            "question {id} is not one this session asked on an open lane it holds, or an \
+             orchestrator asked of the repo it is the orchestrator of"
         ))
     })?;
     let answer = yes(q, act, asks, &used).map_err(no)?;

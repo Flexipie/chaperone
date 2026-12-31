@@ -165,6 +165,8 @@ pub const NOTE_CHARS: usize = 500;
 #[derive(Clone, Debug, Default)]
 pub struct AttentionInput {
     pub work: i64,
+    /// In place of `work`, for its running orchestrator's question with a command (#879).
+    pub repo: Option<String>,
     pub kind: String,
     pub by: String,
     pub reason: Option<String>,
@@ -1345,6 +1347,9 @@ impl Ledger {
             if let Some(v) = v {
                 payload.rest.insert(k.into(), v);
             }
+        }
+        if let Some(repo) = &input.repo {
+            return self.repo_ask(actor, repo, payload);
         }
         // Read before the write lock: a fact that commits in between can
         // only make a retry append a duplicate.

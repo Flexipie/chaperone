@@ -1,5 +1,6 @@
 //! A lane's questions (#485): each `asked` on an open lane, its one answer,
 //! and the `read` a lane's hook records when the answer reaches the lane.
+//! Also a repo's (#879), which its orchestrator asks and which is on no lane.
 
 use std::sync::LazyLock;
 
@@ -11,13 +12,15 @@ use sha2::{Digest, Sha256};
 use crate::checks::{Recorded, check_event, invalid, one_line, recorded};
 use crate::full_send::{orchestrated, settles};
 use crate::ledger::{
-    Actor, Applied, Checked, EventKind, Ledger, LedgerError, Payload, Refusal, exists, has_held,
+    Actor, Applied, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists,
+    has_held,
 };
 use crate::orchestrators::holds;
+use crate::risk::orchestrates;
 use crate::work::OWNER_UI;
 
 /// The first answer to question `q.id`; the ones after it never count.
-const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
+const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id IS q.lane_id AND id > q.id
     AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'answered'
     AND json_extract(payload_json, '$.answers') = q.id)";
 /// What a lane asks about its review is never the owner's (#882). Its product or scope question, and
@@ -46,6 +49,10 @@ pub(crate) const CLOSED: &str = "(EXISTS (SELECT 1 FROM lanes WHERE id = q.lane_
 pub(crate) const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
 
+/// How the key of each question of a repo starts, and of no other event.
+pub(crate) const OF_REPO: &str = "repo_asked:";
+const REPO_ASKED: &str = "q.idempotency_key >= 'repo_asked:' AND q.idempotency_key < 'repo_asked;'";
+
 /// What an orchestrator told a lane by itself (`decide --tell`, #882): read as an answer is, with no
 /// question before it.
 pub(crate) const TOLD: &str =
@@ -68,7 +75,8 @@ const TYPED: &str = "kind = 'attention.recorded'
 #[derive(Clone, Debug, Serialize)]
 pub struct Question {
     pub id: i64,
-    pub work_id: i64,
+    /// None for a repo's question.
+    pub work_id: Option<i64>,
     pub key: Option<String>,
     pub repo: Option<String>,
     /// Who it goes to: `owner` or `orchestrator`.
@@ -122,33 +130,68 @@ impl Question {
 }
 
 impl Ledger {
-    /// The questions of every open lane, and what its orchestrator told it, oldest first; with `lane`, only of
+    /// The questions of every open lane, and what its orchestrator told it, oldest first, then each
+    /// repo's until its command ran or its orchestrator decided; with `lane`, only of
     /// that work item, unless the session lost it to another, and of the
     /// lanes that agent and session hold.
     pub fn questions(&self, lane: Option<(i64, &Actor)>) -> Result<Vec<Question>, LedgerError> {
-        let mut stmt = self.conn().prepare(&format!(
-            "SELECT q.id, l.id, l.source_id, l.repo_slug, q.at, q.payload_json, a.at, a.payload_json,
-                    EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
-                      AND kind = 'attention.recorded'
-                      AND json_extract(payload_json, '$.type') = 'read'
-                      AND json_extract(payload_json, '$.answers') = q.id), {}, a.id,
-                    q.actor_agent, q.actor_session
-             FROM lanes l JOIN events q ON q.lane_id = l.id AND ({ASKED} OR {TOLD})
+        let actor = lane.map(|(_, a)| a);
+        let of_lanes = format!(
+            "FROM lanes l JOIN events q ON q.lane_id = l.id AND ({ASKED} OR {TOLD})
              LEFT JOIN events a ON a.id = CASE WHEN {TOLD} THEN q.id ELSE {ANSWER} END
              WHERE NOT {CLOSED}
                AND (?1 IS NULL OR (l.agent = ?2 AND l.session = ?3)
                  OR (l.id = ?1 AND (l.session IS NULL OR NOT EXISTS (SELECT 1 FROM events
                    WHERE lane_id = l.id AND kind IN ('lane.claimed', 'lane.taken_over')
                      AND actor_session = ?3))))
-             ORDER BY q.id",
-            *OWNERS
-        ))?;
-        let actor = lane.map(|(_, a)| a);
-        let mut rows = stmt.query(params![
+             ORDER BY q.id"
+        );
+        let of = params![
             lane.map(|(id, _)| id),
             actor.and_then(|a| a.agent.as_deref()),
             actor.and_then(|a| a.session.as_deref())
-        ])?;
+        ];
+        let mut out = self.questions_from(&of_lanes, of)?;
+        if lane.is_none() {
+            let open = "NOT EXISTS (SELECT 1 FROM events WHERE idempotency_key
+                 IN ('repo_read:' || q.id, 'decided:answered:' || q.id))";
+            out.extend(self.repo_questions(open, params![])?);
+        }
+        Ok(out)
+    }
+
+    fn repo_questions(
+        &self,
+        which: &str,
+        of: impl rusqlite::Params,
+    ) -> Result<Vec<Question>, LedgerError> {
+        let of_repos = format!(
+            "FROM events q LEFT JOIN lanes l ON l.id = q.lane_id
+             LEFT JOIN events a ON a.idempotency_key >= 'attention:answer:' || q.id || ':'
+               AND a.idempotency_key < 'attention:answer:' || q.id || ';'
+             WHERE {REPO_ASKED} AND {which} ORDER BY +q.id"
+        );
+        self.questions_from(&of_repos, of)
+    }
+
+    fn questions_from(
+        &self,
+        from: &str,
+        of: impl rusqlite::Params,
+    ) -> Result<Vec<Question>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT q.id, l.id, l.source_id,
+                    coalesce(l.repo_slug, json_extract(q.payload_json, '$.repo')), q.at,
+                    q.payload_json, a.at, a.payload_json,
+                    EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
+                      AND kind = 'attention.recorded'
+                      AND json_extract(payload_json, '$.type') = 'read'
+                      AND json_extract(payload_json, '$.answers') = q.id), {}, a.id,
+                    q.actor_agent, q.actor_session
+             {from}",
+            *OWNERS
+        ))?;
+        let mut rows = stmt.query(of)?;
         let text = |v: &Value, k: &str| v[k].as_str().map(String::from);
         let json = |s: &str| serde_json::from_str::<Value>(s).map_err(std::io::Error::other);
         let mut out = Vec::new();
@@ -163,7 +206,8 @@ impl Ledger {
                         by: text(&a, "by").unwrap_or_default(),
                         at: r.get(6)?,
                         owners: a["by"] == "owner" && !(a["from"].is_null() && a["said"].is_null()),
-                        unread: a["to_lane"] == true && !r.get::<_, bool>(8)?,
+                        unread: r.get::<_, Option<i64>>(1)?.is_none()
+                            || a["to_lane"] == true && !r.get::<_, bool>(8)?,
                     })
                 }
                 None => None,
@@ -206,10 +250,53 @@ impl Ledger {
         Ok(first_answer(self.conn(), id)?.map(|(first, _)| first))
     }
 
+    /// The questions whose yes is `who`'s to use: those it asked on lanes it holds, and those of
+    /// the repo it is the orchestrator of now, whichever session asked.
     pub fn asked_by(&self, who: &Actor) -> Result<Vec<Question>, LedgerError> {
         let mut asked = self.questions(Some((0, who)))?;
         asked.retain(|q| q.asker == *who);
+        if orchestrates(who, None) {
+            let theirs = "EXISTS (SELECT 1 FROM orchestrators o WHERE o.session = ?1
+                 AND o.repo = json_extract(q.payload_json, '$.repo') COLLATE NOCASE)";
+            asked.extend(self.repo_questions(theirs, params![who.session])?);
+        }
         Ok(asked)
+    }
+
+    pub(crate) fn newest_repo_answer(&self, repo: &str) -> Result<Option<i64>, LedgerError> {
+        let theirs = "json_extract(q.payload_json, '$.repo') = ?1 COLLATE NOCASE";
+        let asked = self.repo_questions(theirs, params![repo])?;
+        Ok(asked
+            .iter()
+            .filter_map(|q| Some(q.answer.as_ref()?.id))
+            .max())
+    }
+
+    /// The command of repo question `id` ran on its answer: it waits for nobody now.
+    pub fn repo_answer_used(&self, actor: &Actor, id: i64) -> Checked<()> {
+        let plan = |conn: &Connection, _: &str| {
+            let sql = format!(
+                "SELECT json_extract(q.payload_json, '$.repo') FROM events q
+                 WHERE q.id = ?1 AND {REPO_ASKED}"
+            );
+            let repo = conn.query_row(&sql, [id], |r| r.get(0)).optional()?;
+            let Some(repo) = repo else {
+                return Ok(Err(Refusal::NotFound {
+                    entity: "question of a repo",
+                    id,
+                }));
+            };
+            let fields = [("type", json!("read")), ("by", json!("orchestrator"))];
+            let fields = fields.into_iter().chain([("answers", json!(id))]);
+            Ok(Ok(attention(None, Some(repo), fields)))
+        };
+        let key = format!("repo_read:{id}");
+        let (applied, _) =
+            self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
+        Ok(match applied {
+            Applied::Refused(refused) => Err(refused),
+            _ => Ok(()),
+        })
     }
 
     pub fn answered_in_chat(&self, work: i64) -> Result<Vec<String>, LedgerError> {
@@ -299,38 +386,43 @@ impl Ledger {
             None,
             false,
             |conn, _| {
-                let asked: Option<(i64, bool, bool, bool)> = conn
+                type Asked = (Option<i64>, bool, bool, bool, Option<String>);
+                let asked: Option<Asked> = conn
                     .query_row(
                         &format!(
                             "SELECT q.lane_id, {}, {CLOSED},
-                               json_extract(q.payload_json, '$.by') = 'owner'
+                               json_extract(q.payload_json, '$.by') = 'owner',
+                               json_extract(q.payload_json, '$.repo')
                              FROM events q WHERE q.id = ?1 AND {ASKED}",
                             *OWNERS
                         ),
                         [id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                     )
                     .optional()?;
-                let Some((work, owners, closed, for_owner)) = asked else {
+                let Some((of, owners, closed, for_owner, repo)) = asked else {
                     return Ok(Err(Refusal::NotFound {
                         entity: "question",
                         id,
                     }));
                 };
-                if closed {
-                    return invalid(format!(
-                        "question {id} closed when its lane, work item {work}, ended"
-                    ));
-                }
-                if has_held(conn, work, actor.session.as_deref().unwrap_or_default())? {
-                    return invalid("a lane does not answer its own question".into());
-                }
-                match holds(conn, actor, None, work)? {
-                    Ok(true) if owners && by == "orchestrator" => {
-                        return invalid(format!("question {id} is the owner's to answer"));
+                let theirs = || invalid(format!("question {id} is the owner's to answer"));
+                if let Some(work) = of {
+                    if closed {
+                        return invalid(format!(
+                            "question {id} closed when its lane, work item {work}, ended"
+                        ));
                     }
-                    Ok(_) => {}
-                    Err(refused) => return Ok(Err(refused)),
+                    if has_held(conn, work, actor.session.as_deref().unwrap_or_default())? {
+                        return invalid("a lane does not answer its own question".into());
+                    }
+                    match holds(conn, actor, None, work)? {
+                        Ok(true) if owners && by == "orchestrator" => return theirs(),
+                        Ok(_) => {}
+                        Err(refused) => return Ok(Err(refused)),
+                    }
+                } else if by != "owner" {
+                    return theirs();
                 }
                 if let Some((first, stored)) = first_answer(conn, id)?
                     && stored.as_ref() != Some(&key)
@@ -350,19 +442,18 @@ impl Ledger {
                             .into(),
                     );
                 }
-                lane = Some(work);
-                let mut payload = Payload::default();
-                payload.rest.extend([
-                    ("type".into(), json!("answered")),
-                    ("by".into(), json!(by)),
-                    ("answers".into(), json!(id)),
-                    ("note".into(), json!(text)),
-                    ("to_lane".into(), json!(true)),
-                ]);
-                payload.rest.extend(why.map(|w| ("why".into(), json!(w))));
-                let from = from.map(|from| ("from".into(), json!(from)));
-                payload.rest.extend(from);
-                Ok(Ok(check_event(EventKind::AttentionRecorded, work, payload)))
+                lane = of;
+                let fields = [
+                    ("type", json!("answered")),
+                    ("by", json!(by)),
+                    ("answers", json!(id)),
+                    ("note", json!(text)),
+                    ("to_lane", json!(of.is_some())),
+                ];
+                let why = why.map(|w| ("why", json!(w)));
+                let from = from.map(|from| ("from", json!(from)));
+                let fields = fields.into_iter().chain(why).chain(from);
+                Ok(Ok(attention(of, repo.filter(|_| of.is_none()), fields)))
             },
             |_, _, _| Ok(()),
         )?;
@@ -435,8 +526,9 @@ impl Ledger {
                 ("by".into(), json!("lane")),
                 ("answers".into(), json!(q.id)),
             ]);
-            let key = format!("attention:{}:read:{}", q.work_id, q.id);
-            let event = check_event(EventKind::AttentionRecorded, q.work_id, payload);
+            let Some(work) = q.work_id else { continue };
+            let key = format!("attention:{work}:read:{}", q.id);
+            let event = check_event(EventKind::AttentionRecorded, work, payload);
             let marked = self.apply_planned(
                 actor,
                 Some(&key),
@@ -534,6 +626,25 @@ pub(crate) fn chat_answer(conn: &Connection, work: i64, id: i64, words: &str) ->
         "no prompt the owner typed in this lane since question {id} has the words of --note: \
          quote them as typed, or leave the question for `chaperone answer`"
     ))
+}
+
+/// An `attention.recorded` of a lane, or of a repo and no lane.
+pub(crate) fn attention(
+    lane: Option<i64>,
+    repo: Option<String>,
+    fields: impl IntoIterator<Item = (impl Into<String>, Value)>,
+) -> Mutation {
+    let fields = fields.into_iter().map(|(k, v)| (k.into(), v));
+    Mutation::Event {
+        kind: EventKind::AttentionRecorded,
+        lane_id: lane,
+        spec_id: None,
+        payload: Payload {
+            repo,
+            rest: fields.collect(),
+            ..Payload::default()
+        },
+    }
 }
 
 fn already(id: i64, first: &str) -> Refusal {

@@ -40,7 +40,9 @@ pub struct Watch<'a> {
 impl<'a> Watch<'a> {
     pub fn new(ledger: &Ledger, agents: Option<&'a [Value]>) -> Result<Watch<'a>, CliError> {
         let asked = ledger.questions(None)?.into_iter();
-        let asked = asked.filter(|q| q.answer.is_none()).map(|q| q.work_id);
+        let asked = asked
+            .filter(|q| q.answer.is_none())
+            .filter_map(|q| q.work_id);
         let held = holds::on(ledger)?.into_iter().filter_map(|h| h.work);
         Ok(Watch {
             agents,

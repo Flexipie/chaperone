@@ -10,8 +10,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::child::{self, Failed};
-use chaperone_core::ledger::Refusal;
 pub(crate) use chaperone_core::ledger::replace;
+use chaperone_core::ledger::{Ledger, Refusal};
 use chaperone_core::queue::SourceText;
 use chaperone_core::said::Said;
 use serde::Deserialize;
@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::inbox::span;
 use crate::merge::{FROM, LOCAL, SESSION_MARKERS, from_another};
+use crate::orchestrate;
 use crate::output::{CODES, CliError, ErrorBody};
 use crate::worktree::system;
 
@@ -249,6 +250,10 @@ impl Machines {
 
     /// Starts [`Machines::reread`] in a process of its own, which outlives
     /// this one.
+    pub fn wake(&self, ledger: &Ledger, repo: &str) {
+        orchestrate::wake_soon(ledger, &self.db, repo, false);
+    }
+
     pub fn refresh(&self, (view, args): View) -> std::io::Result<()> {
         if self.remote.is_empty() {
             return Ok(());

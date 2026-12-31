@@ -40,6 +40,7 @@ Ask here, naming what is done to what and, for a merge, the commit. On their yes
 changing production data or moving money takes a second yes, to exactly what you will do.
 One message may approve several PRs, on other machines too (`--machine <name>`): one command for each, a short yes is
 enough, and which PRs it approves is yours to judge.
+They are not here: `chaperone ask --repo <repo> --to owner ... -- <the command>`.
 
 Decisions beyond one lane: `chaperone decision add --said "<words>"`.
 
@@ -60,6 +61,7 @@ Then answer the question.
 
 - `question:` `chaperone answer <id> "<answer>" --why "<why>"`. With full send on, also
   one put to the owner, but for what is theirs above.
+- `answered:` a yes: run its command with `--asked <id>`. Else `decide`.
 - `ready:` is the done-when met where a user would notice? Yours to merge: `chaperone merge --work <id>` in the
   background, then `decide merged:<id>:<PR>` (the `ready:` id when it only joined a merge queue). CI running, or the base does not fit:
   leave it open. Something missing: `--tell` it, twice at most. The owner's: decide with what they should know. On their yes

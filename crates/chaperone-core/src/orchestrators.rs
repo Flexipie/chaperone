@@ -12,7 +12,8 @@ use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists,
 };
 use crate::overlap::{self, MergeOrder, merge_orders};
-use crate::questions::{ASKED, CLOSED, unanswerable};
+use crate::pipeline::canonical_string;
+use crate::questions::{ASKED, CLOSED, OF_REPO, attention, unanswerable};
 use crate::queue::{LANE_REPO, circular, levels, queued, reorder};
 use crate::risk::orchestrates;
 use crate::spec::slice::KEY_LANES;
@@ -333,6 +334,33 @@ impl Ledger {
         let key = format!("decided:{about}");
         let kind = EventKind::OrchestratorDecided;
         self.orchestrator_write(actor, kind, repo, Some(&key), fields, dry_run)
+    }
+
+    /// The question `asked` with a command, of `repo` and no lane (#879).
+    pub(crate) fn repo_ask(&self, actor: &Actor, repo: &str, asked: Payload) -> Checked<Recorded> {
+        if !asked.rest.contains_key("act") {
+            return Ok(Err(Refusal::InvalidInput(
+                "a question of a repo asks for a yes to a command: end with `-- <command>`".into(),
+            )));
+        }
+        let newest = self.newest_repo_answer(repo)?;
+        let canonical = canonical_string(&json!({"repo": repo, "asked": asked, "after": newest}));
+        let key = format!("{OF_REPO}{:x}", Sha256::digest(canonical));
+        let plan = |conn: &Connection, _: &str| {
+            let sql = "SELECT repo, session FROM orchestrators WHERE repo = ?1 COLLATE NOCASE";
+            let on = conn.query_row(sql, [repo], |r| Ok((r.get(0)?, r.get(1)?)));
+            let on: Option<(String, Option<String>)> = on.optional()?;
+            let Some((repo, holder)) = on else {
+                return Ok(Err(is_off(repo)));
+            };
+            if holder.is_none() || holder != actor.session || !orchestrates(actor, None) {
+                return Ok(Err(held(&repo, holder.as_deref())));
+            }
+            Ok(Ok(attention(None, Some(repo), asked.rest)))
+        };
+        let (applied, _) =
+            self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, None))
     }
 
     /// The owner typed into the actor's session: when, never what.
