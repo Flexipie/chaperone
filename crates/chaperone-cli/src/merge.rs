@@ -8,6 +8,7 @@ use chaperone_core::git::ChangedFile;
 use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
+use chaperone_core::standing::Standing;
 use chaperone_core::work::{DEPLOY, Mark, OVERLAP, deploy_order};
 use serde_json::{Value, json};
 
@@ -23,6 +24,22 @@ use crate::worktree::RiskRules;
 
 /// Whatever the base profile's `[risk]` says.
 const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
+/// What the standing approval never covers, whatever `[standing_merge]` says (#739): what no revert
+/// undoes, and the code of the rule itself.
+const ONE_WAY: [&str; 12] = [
+    ".github/workflows/**",
+    ".chaperone/**",
+    "**/migrations/**",
+    "crates/chaperone-cli/src/high_risk.rs",
+    "crates/chaperone-cli/src/merge.rs",
+    "crates/chaperone-cli/src/worktree.rs",
+    "crates/chaperone-core/src/merge.rs",
+    "crates/chaperone-core/src/pipeline/eval.rs",
+    "crates/chaperone-core/src/review.rs",
+    "crates/chaperone-core/src/risk.rs",
+    "crates/chaperone-core/src/standing.rs",
+    "pipelines/prompts/high_risk_review.md",
+];
 const CHANGED_ONLY: [&str; 2] = ["assertion_changed", "snapshot_changed"];
 
 pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
@@ -195,6 +212,19 @@ pub fn merge(
                 ));
             }
         }
+        let gates = ledger.lane_page(work).map_err(|e| e.to_string())?.gates;
+        let handed = gates.and_then(|g| g.head).unwrap_or_default();
+        let standing = ledger.without_yes((work, &pr), &handed, head);
+        if orchestrates(actor, by)
+            && standing.map_err(|e| e.to_string())?
+            && default_base(&pr)?.is_none()
+        {
+            return Err(
+                "the standing approval does not cover it: the PR does not target the repo's \
+                 default branch, which its reviews read it against"
+                    .into(),
+            );
+        }
         let open = crate::lanes::open_threads(&pr);
         let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;
         let unseen = said::unseen(&people);
@@ -297,10 +327,18 @@ pub(crate) fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&Risk
         let kind = c["kind"].as_str().unwrap_or_default();
         format!("{kind} in {}", c["path"])
     };
+    let standing = rules.and_then(|r| r.one_way.as_ref()).map(|own| {
+        let door = |f: &&ChangedFile| ONE_WAY.iter().any(|g| glob(g, &f.path)) || is(f, own);
+        let one_way = files.iter().find(door).map(|f| f.path.clone());
+        Standing { one_way }
+    });
+    let one_way = standing.as_ref().and_then(|s| s.one_way.as_ref());
     let (tier, why) = if let Some(f) = files.iter().find(always) {
         (Tier::High, format!("{:?} is always high", f.path))
     } else if let Some(f) = files.iter().find(|f| is(f, high)) {
         (Tier::High, format!("{:?} is in [risk] high", f.path))
+    } else if let Some(path) = one_way {
+        (Tier::High, format!("{path:?} is a one-way path"))
     } else if let Some(c) = weakened.next() {
         (Tier::High, test(c))
     } else if let Some(c) = changes.first() {
@@ -316,5 +354,6 @@ pub(crate) fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&Risk
         tier,
         why,
         orchestrator: rules.map_or(Tier::Low, |r| r.orchestrator),
+        standing,
     }
 }

@@ -17,7 +17,8 @@ const WEEK: usize = 7;
 #[derive(Default)]
 pub(super) struct Recorded {
     pub by: Option<String>,
-    pub full_send: bool,
+    /// Full send or a standing approval let it merge without the owner's yes.
+    pub no_yes: bool,
     pub owner_did: BTreeSet<&'static str>,
     /// The lane's round of work it ended.
     pub round: usize,
@@ -193,7 +194,7 @@ impl Ledger {
         // GitHub's own merge names nobody: above the tier it needed the owner's yes.
         let their_yes = risk.tier > risk.orchestrator
             && by != Some("orchestrator")
-            && !merge.full_send
+            && !merge.no_yes
             && !did.contains("approved");
         if risk.orchestrator != Tier::None && (is_owner(by) || their_yes) {
             did.insert("merged");

@@ -110,8 +110,8 @@ An event of a pipeline that is gone can also hold `accepted` or `deferred`.
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `pr.opened` | `pr open`, or `work update --pr` when the lane had none | `pr`, `head_sha` (the commit it was opened on, else the latest handoff's, else absent), `changed`, optional `reason` |
-| `pr.merged` | `work merged`, `merge`, `work sweep-merged`, `queue run` | `pr`, `merge_sha`, `head_sha` (the PR head that merged), `merged_at` (the forge's time; `at` is when it was recorded), `patch_id` (nullable), `full_send` (only when it was on as this was recorded: `event`, the switch's, `by` who turned it on, and `at`) |
-| `merge.approved` | `approve`, or `a` in the UI's merge dialog; `check run diff`, `verify`, `pr open` and an orchestrator's `merge`, which carry one to a later commit | `pr`, `head_sha` (the full sha approved: no other commit), `from` (only on a carried one, whose actor is who measured the commit: `event`, the owner's approval, `head_sha`, the commit they approved, and `tier`, its risk then) |
+| `pr.merged` | `work merged`, `merge`, `work sweep-merged`, `queue run` | `pr`, `merge_sha`, `head_sha` (the PR head that merged), `merged_at` (the forge's time; `at` is when it was recorded), `patch_id` (nullable), `full_send` (when it was on: the switch's `event`, `by` and `at`), `standing` (its `standing_merge`) |
+| `merge.approved` | `approve`, or `a` in the UI's merge dialog; `check run diff`, `verify`, `pr open` and an orchestrator's `merge`, which carry one to a later commit | `pr`, `head_sha` (the full sha approved: no other commit), `from` (on a carried one, whose actor measured the commit: the owner's approval's `event`, its `head_sha` and `tier` then) |
 
 An approval is carried only when each commit since is a merge of the repo's default branch that adds no line of its own and keeps
 every line of each side of a conflict, in any order. It holds no longer once a choice is overruled after the owner's yes, and a
@@ -157,7 +157,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `queue.added` | `queue add`, `bots run`, `queue run` | `key` (`owner/repo#N`, a tracker key, or a bot run's, [bots.md](bots.md)), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker's), optional `cause {why, when, link}` (`--reason`, `--when`, `--link`: why the work exists; `when` and `link` can be null), a bot's `token_limit` |
+| `queue.added` | `queue add`, `bots run`, `queue run` | `key` (`owner/repo#N`, a tracker key, or a bot run's, [bots.md](bots.md)), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker's), optional `cause {why, when, link}` (why the work exists; the last two can be null), a bot's `token_limit` |
 | `queue.moved` | `queue move` | `key`, `before` (null for the end) |
 | `queue.removed` | `queue remove` | `key` |
 | `queue.unafter` | `queue remove --after` | `key`, `after` (the keys it no longer waits for) |
@@ -226,16 +226,16 @@ cache in `uncached_input`.
 
 | `producer` | Who | Checks |
 | --- | --- | --- |
-| `{kind: "session", agent, session}` | `check record`, `check waive`, `check overturn`, `merge --despite-threads`; not a session that has held the lane, but for its own `smoke` and size reason | `smoke` (the claim), `size_waiver`, `rounds_waiver`, `attempts_waiver`, `recheck_waiver`, `second_review_waiver`, `threads_waiver`; `plan_check` and `merge_verdict` only on a lane with no pipeline |
+| `{kind: "session", agent, session}` | `check record`, `check waive`, `check overturn`, `merge --despite-threads`; not a session that has held the lane, but for its own `smoke` and size reason | `smoke` (the claim), `size_waiver`, `rounds_waiver`, `attempts_waiver`, `recheck_waiver`, `second_review_waiver`, `threads_waiver`, `standing_merge`; `plan_check` and `merge_verdict` only on a lane with no pipeline |
 | `{kind: "harness", bin, version}` | This binary, whoever starts it; `version` ends in `+<commit>` on a build from git | `diff`, `tests`, `smoke`, `review`, `merge_verdict`, `plan`, `cases`, `tidy`, `explain`, `fits`, `high_risk_review` |
 | `{kind: "daisy_worker", job}` | `reviews record --job` | `local_review`, `pr_review` |
 | none | `reviews record --none` | `pr_review` |
 
 Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other check the harness's.
 
-`high_risk_review` (#736) is the review a high-risk lane gets by itself once it is ready, on top of its `review`s. It has a
-`review`'s fields but `round`, `patch_id`, `extra` and the carries, and its findings block and settle as a `review`'s do.
-`lenses` is `[]` with no `verifier` when nothing of the lane's own changed since the last one, so no session ran.
+`high_risk_review` (#736) is the review a ready high-risk lane gets by itself, on top of its `review`s. It has a `review`'s
+fields but `round`, `patch_id`, `extra` and the carries, and its findings settle as a `review`'s do. `lenses` is `[]` with no
+`verifier` when the lane changed nothing since: no session ran.
 
 | Field | On | Meaning |
 | --- | --- | --- |
@@ -259,14 +259,14 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `changes_code` | `diff` | A code file changed, tests included |
 | `files_truncated` | `diff` | The evidence kept only the list's end |
 | `tests_carried_from`, `smoke_carried_from` | `diff` | The earlier commit whose pass stands: since then, code changed only in comments (for smoke, or in tests) |
-| `smoke_failed_before` | `diff` | The newest commit with none of the lane's work on which its smoke ran to the end and failed: the cause was seen before the change |
+| `smoke_failed_before` | `diff` | The newest commit from before the lane's work on which its smoke ran to the end and failed |
 | `tests_left_to_ci` | `diff` | `{from, jobs}` on a commit that only merges the base, with no conflict, in a lane that changes nothing in `.github/`, `.config/` or a path `[ci] config` names, and not on a Mac that runs a suite of `[tests]` itself: the commit before it, whose tests passed, and the `[ci] tests` jobs that must pass on this one |
 | `test_changes`, `test_changes_list`, `test_changes_truncated` | `diff` | Changes to tests the base had: the count, the first 30 as `{kind, path, line, name, reason}`, whether more |
-| `risk` | `diff` | `{tier, why, orchestrator}`: the tier, what decided it, the highest tier an orchestrator may act on |
+| `risk` | `diff` | `{tier, why, orchestrator}`: the tier, what decided it, the highest an orchestrator acts on; with `[standing_merge]`, `standing.one_way`, an owner's path |
 | `required_reviews`, `deploy_order` | `diff` | The `[[review.required]]` names and `[[deploy]]` orders the change calls for |
 | `result` | `tests`, `smoke`, `cases`, `fits` | `pass` or `fail`; on `cases`, `fail` when sent back; on `fits` also `conflict`, with no command run. A `fits` result stands for its `head_sha` and `base` (a `fail` until `--again`), unless its last command's `exit` is null |
 | `commands` | `tests`, `smoke`, `fits` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
-| `suites` | `tests`, `smoke`, `fits` | The names of the suites that ran or began to; absent when none did. A failed `tests` or `smoke` with one stands on its commit until a run that can run it, whatever a run without it says |
+| `suites` | `tests`, `smoke`, `fits` | The names of the suites that ran or began to; absent when none did. A failed `tests` or `smoke` with one stands on its commit until a run that has it |
 | `not_run` | `tests`, `smoke`, `fits` | `{name, why, needs}` (`needs` as the profile has it; none before #727) of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
 | `only_suites` | `tests` | `true` on a result another machine wrote back of its one `suites` entry (#727): `machine` is that one, `profile` the base profile's sha256 there. A pass leaves the `result` of the rest as it is, a `fail` fails the commit's tests. One per commit and suite |
 | `timed_out`, `output_truncated` | `tests`, `smoke`, `fits` | Past `timeout_secs`; some output was not kept |
@@ -281,15 +281,16 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `note` | waivers | The reason, one line |
 | `unread_fix` | `recheck_waiver` | Of a fix no review was left to read: `{check, head, read}`, `read` the last commit read |
 | `full_send` | waivers | Only an orchestrator's while it was on: `{event, by, at}`, as on `pr.merged`. The `idempotency_key` starts `full_send:waived:`; that of an answer the owner can overrule starts `attention:choice:` |
+| `one_way` | `high_risk_review` | Per step no revert undoes, `no`, `yes` or `not_sure`; `unchanged`: nothing new |
 | `lines` | `size_waiver` | The raised `code_lines` limit; none on the lane's own reason, which lifts no gate |
 | `rounds` | `rounds_waiver` | The raised `review_rounds` limit |
-| `threads` | `threads_waiver` | How many unresolved threads of people it merged over |
+| `threads` | `threads_waiver` | Unresolved threads of people it merged over |
 | `plan_ref`, `estimate` | `plan` | The stored plan; the size it states, null for none |
 | `cases` | `plan`, `cases` | `{id, how, why?}`, `how` `test`, `run` or `hand`; `cases` adds `shown`: `how`, or `missing` when no smoke printed `case <id>` |
 | `would_meet` | `cases`, `merge_verdict` | Not proven, and a user would meet it |
 | `to_owner`, `sent_back` | `cases` | What the owner checks; whether a missing case stopped `verify`, never after `lean7` |
 | `decision` | `merge_verdict` | `yes` or `no` |
-| `why` | `fits` | The last 40 lines of the failed command's stderr, then of its stdout, or the files in conflict; none on a pass or when the commands only changed the checkout |
+| `why` | `fits` | The last 40 lines of the failed command's stderr, then of its stdout, or the files in conflict; else none |
 | `why`, `why_truncated`, `proven`, `not_proven` | `merge_verdict` | The review's words: `why` cut to 600 characters, each list to 20 items of 500 |
 | `from_review`, `after_review` | `merge_verdict` | The review it copies; whether that review judged only an earlier commit |
 | `facts`, `facts_sha256`, `smoke_declared` | `merge_verdict` | Ids of the `diff` and `review` read; digest of what they said; the base profile has `[smoke]` |
@@ -304,6 +305,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `lenses` | `review` | A session row per lens: `lean`, the required ones, `convex`; `[]` on a recheck with no late lens |
 | `verifier` | `review` | The recheck's session row with `rulings` `{key, verdict, why}` (`fixed`, `disproved` or `open`; left out when carried); null without one |
 | `complete` | `review` | Every session it needed answered (extra reviewers aside) |
+| `stack` | `review` | The layer below it read against, or null |
 | `verdict` | `review` | `decision` to `would_meet`, as on `merge_verdict` |
 | `findings` | `review`, daisy | The list: `finding_key`, `severity`, `title`, `body`, `body_truncated`, `path`, `line`, and below. A number on a session's `plan_check` |
 | `findings[]`: `lens`, `kind` | `review` | Who raised it; what a `lean` one is about: `behaviour`, `proof`, `rule`, `test`, `comment` |

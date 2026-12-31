@@ -522,6 +522,16 @@ pub struct RiskRules {
     pub low: Vec<String>,
     pub high: Vec<String>,
     pub orchestrator: Tier,
+    /// `[standing_merge] one_way`: None without that table, which gives the approval.
+    #[serde(skip)]
+    pub one_way: Option<Vec<String>>,
+}
+
+/// The standing approval to merge high-risk PRs (#739). Its own table, as `[size]` is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandingMerge {
+    one_way: Vec<String>,
 }
 
 impl Default for RiskRules {
@@ -530,6 +540,7 @@ impl Default for RiskRules {
             low: Vec::new(),
             high: Vec::new(),
             orchestrator: Tier::Low,
+            one_way: None,
         }
     }
 }
@@ -667,7 +678,11 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
     let risk = profile
         .remove("risk")
         .map(toml::Value::try_into::<RiskRules>);
-    let risk = risk.transpose().map_err(bad)?.unwrap_or_default();
+    let mut risk = risk.transpose().map_err(bad)?.unwrap_or_default();
+    let standing = profile
+        .remove("standing_merge")
+        .map(toml::Value::try_into::<StandingMerge>);
+    risk.one_way = standing.transpose().map_err(bad)?.map(|s| s.one_way);
     if risk.orchestrator == Tier::High {
         return Err(Error::Invalid(format!(
             "profile {}: [risk] orchestrator is none, low or medium: high is always the owner's",

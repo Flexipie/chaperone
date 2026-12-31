@@ -109,8 +109,9 @@ tests = ["crates/*/tests/**"]
 # Risk tiers (#275): `check run diff` sets a commit's from the files it changes. High wins over
 # low, neither is medium, and `.github/workflows/**`, `.chaperone/**` and a weakened test are
 # high whatever this says. `orchestrator` is the highest tier an orchestrator may merge or waive
-# (low without it). Above it, it merges only a commit the owner approved (`chaperone approve`) or
-# a lane with full send on (`chaperone queue full-send`; neither where it is none), and waives nothing
+# (low without it). Above it, it merges only a commit the owner approved (`chaperone approve`),
+# a lane with full send on (`chaperone queue full-send`) or a high-risk PR `[standing_merge]` below covers
+# (none of these where it is none), and waives nothing
 # but on a lane with full send on (where it is none, no finding on a high-risk lane), and a finding whose fix
 # no review is left to read (not where it is none, #832). A source file in `high` that is renamed or split is renamed here too (#556).
 # `merge_page.rs` is there for `unread_reviews`, by which a merge is refused.
@@ -143,3 +144,16 @@ high = [
   "crates/chaperone-cli/src/worktree.rs",
 ]
 orchestrator = "medium"
+
+# The owner's standing yes (30 Dec 2026, #739): the orchestrator merges a high-risk PR that passed every
+# check, but for what no revert undoes. Without this table there is none. `one_way` adds this repo's paths
+# to the built-in ones (migrations, workflows, .chaperone and the code of the rule): what writes the
+# ledger, and the gates, suites and prompts the approval rests on. Each of them is high risk too.
+[standing_merge]
+one_way = [
+  "crates/chaperone-core/src/engine.rs",
+  "crates/chaperone-core/src/ledger/**",
+  "crates/chaperone-core/src/pipeline/**",
+  "crates/chaperone-core/src/suites.rs",
+  "pipelines/**",
+]

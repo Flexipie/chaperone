@@ -34,6 +34,7 @@ use crate::ledger::{
 };
 use crate::pipeline::{Check, Cli, Pipeline, Runner};
 use crate::runner::{self, Agent, Answer, Ask, Run, RunError};
+use crate::standing;
 use crate::usage;
 use crate::why;
 use crate::work::WorkItem;
@@ -41,6 +42,7 @@ use crate::work::WorkItem;
 /// The session every pipeline names (the check `review_lean`, #368): it
 /// reviews and decides the merge.
 pub const LEAN: &str = "lean";
+const HIGH_RISK_LENS: &str = "high_risk";
 const LEAN_CHECK: &str = "review_lean";
 /// The limit on a lane's rechecks of its fix ([`recheck`]), and the check its session runs.
 pub const RECHECKS: &str = "rechecks";
@@ -796,6 +798,8 @@ pub struct Review {
     pub diff_cut: bool,
     /// What a [`recheck`] raised on its fix.
     pub raised: Vec<Finding>,
+    /// The [`HIGH_RISK`] review's answer on what no revert undoes ([`crate::standing`]).
+    pub one_way: Option<Value>,
 }
 
 impl Review {
@@ -825,7 +829,8 @@ pub fn run(
     };
     let change = change + owner + QUESTIONS;
     let (schema, lean_schema, cost_schema) = (schema(), lean_schema(), backend::schema());
-    let said = std::sync::OnceLock::new();
+    let high_risk_schema = standing::asked(self::schema());
+    let (said, one_way) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
     let mut lenses: Vec<Lens> = std::thread::scope(|s| {
         let threads: Vec<_> = planned
             .iter()
@@ -839,12 +844,13 @@ pub fn run(
                 let schema = match p.lens {
                     LEAN => &lean_schema,
                     _ if costs => &cost_schema,
+                    HIGH_RISK_LENS => &high_risk_schema,
                     _ => &schema,
                 };
-                let said = &said;
+                let (said, one_way) = (&said, &one_way);
                 s.spawn(move || {
                     let mut cost = None;
-                    let parse = |out| match p.lens {
+                    let parse = |mut out| match p.lens {
                         LEAN => lean_said(out).map(|(found, s)| {
                             let _ = said.set(s);
                             found
@@ -853,6 +859,12 @@ pub fn run(
                             cost = Some(c);
                             found
                         }),
+                        HIGH_RISK_LENS => {
+                            let doors = standing::said(&mut out);
+                            findings(p.lens, out).inspect(|_| {
+                                let _ = doors.map(|doors| one_way.set(doors));
+                            })
+                        }
                         _ => findings(p.lens, out),
                     };
                     let mut lens = one(p, claude, dir, prompt, schema, store, parse)?;
@@ -890,6 +902,7 @@ pub fn run(
         diff_bytes: facts.since.as_ref().map_or(&facts.diff, |s| &s.diff).len(),
         diff_cut,
         raised: Vec::new(),
+        one_way: one_way.into_inner(),
     })
 }
 
@@ -1141,6 +1154,7 @@ pub fn recheck(
     findings: &[Finding],
     raises: bool,
     own_lines: bool,
+    one_way_asked: bool,
     bars: &str,
     store: &Evidence,
 ) -> io::Result<(Review, Lens<Vec<Ruling>>)> {
@@ -1208,8 +1222,13 @@ pub fn recheck(
     if let Some(required) = schema["required"].as_array_mut() {
         required.push(json!("rulings"));
     }
+    if raises && one_way_asked {
+        schema = standing::asked(schema);
+    }
+    let one_way = std::sync::OnceLock::new();
     let (said, raised) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
-    let v = one(p, claude, dir, prompt, &schema, store, |out| {
+    let v = one(p, claude, dir, prompt, &schema, store, |mut out| {
+        let doors = standing::said(&mut out);
         let Value::Object(mut out) = out else {
             return Err("not a recheck answer: not an object".into());
         };
@@ -1258,6 +1277,7 @@ pub fn recheck(
         }
         let _ = said.set(decided);
         let _ = raised.set(found);
+        let _ = doors.map(|doors| one_way.set(doors));
         Ok(rulings)
     })?;
     let review = Review {
@@ -1267,6 +1287,10 @@ pub fn recheck(
         diff_bytes: facts.since.as_ref().map_or(&facts.diff, |s| &s.diff).len(),
         diff_cut,
         raised: raised.into_inner().unwrap_or_default(),
+        one_way: match raises {
+            true => one_way.into_inner(),
+            false => Some(json!(standing::UNCHANGED)),
+        },
     };
     Ok((review, v))
 }
@@ -2360,6 +2384,7 @@ pub fn record(
                 &answers,
                 raises,
                 plan.settles_risks,
+                false,
                 &bars,
                 store,
             )?;
@@ -2565,7 +2590,7 @@ pub fn replay_high_risk(ledger: &Ledger, actor: &Actor, work: i64) -> Checked<()
 /// The session of `pipeline`'s [`HIGH_RISK`] review, where it has one.
 pub fn high_risk(pipeline: &Pipeline) -> Result<Option<Planned<'_>>, String> {
     let has = pipeline.checks.contains_key(HIGH_RISK);
-    has.then(|| planned(pipeline, "high_risk", HIGH_RISK))
+    has.then(|| planned(pipeline, HIGH_RISK_LENS, HIGH_RISK))
         .transpose()
 }
 
@@ -2612,6 +2637,7 @@ pub fn record_high_risk(
         facts,
         &state.open,
         raises,
+        true,
         true,
         &bars,
         store,
@@ -2749,6 +2775,7 @@ pub fn finish(
     rows.extend(skipped.map(|(lens, why)| json!({"lens": lens, "ran": false, "skipped": why})));
     input.fields.extend([
         ("base".into(), json!(facts.base)),
+        ("stack".into(), json!(facts.stack)),
         ("lenses".into(), json!(rows)),
         ("verifier".into(), verified),
         ("complete".into(), json!(complete)),
@@ -2764,6 +2791,10 @@ pub fn finish(
     if let Some((n, cap)) = facts.over_cap {
         let over = json!({"code_lines": n, "cap": cap});
         input.fields.insert("over_cap".into(), over);
+    }
+    if input.check == HIGH_RISK {
+        let one_way = json!(review.one_way);
+        input.fields.insert("one_way".into(), one_way);
     }
     if let Some(said) = &review.said {
         let said = Map::from_iter(crate::verdict::said_fields(said));

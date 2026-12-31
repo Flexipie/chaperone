@@ -222,6 +222,10 @@ pub enum Cmd {
     /// `step` until `chaperone step` says it is done or not needed: `pr`, `merged_at`, `step`,
     /// `deadline` (null: none), `close_with` (that command) and `state`, `overdue`, `due soon`
     /// (3 days or less) or `to do`. The nearest deadline is first. Chaperone never runs a step
+    ///
+    /// A high-risk PR the orchestrator merged under the repo's standing approval is a row of the
+    /// group `merged` for 14 days: `pr`, `merged_at`, `changes`, `reason` (why it was made) and
+    /// `undo` (how to revert it, which chaperone never does)
     Inbox {
         /// The rows as the usual envelope, not lines
         #[arg(long)]
@@ -632,6 +636,14 @@ pub enum Cmd {
     /// held the lane, with either until CI has passed; and always on
     /// a person's unresolved thread and on an unread required review; `warnings`
     /// name other open PRs on the same files and the deploy order
+    ///
+    /// The table `[standing_merge]` of the base profile is the repo's standing approval: an orchestrator
+    /// merges a high-risk PR without the owner's yes. Its `one_way` has path globs that stay the
+    /// owner's, beside migrations, workflows, `.chaperone/` and the rule's own code; each is high risk. It needs every
+    /// gate passed, a yes, every suite passed on a machine that has what it needs, the high-risk review clean on this
+    /// commit read against the default branch as all the lane's checks and still the PR's base, `no` from it on each kind of step no revert undoes, no blocker or risk waived, no
+    /// question or overrule open, and no step before the merge on the card. The refusal names the
+    /// first that fails. It lifts no waiver, and does nothing where `[risk] orchestrator` is `none`
     Merge {
         #[arg(long)]
         work: i64,

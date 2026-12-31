@@ -21,6 +21,7 @@ use crate::orchestrators::WAIVED;
 use crate::pipeline::{Fact, Pipeline, canonical_string};
 use crate::questions::{ASKED, CLOSED, chat_answer, unanswerable};
 use crate::review;
+use crate::standing;
 
 const ENTITY: &str = "work item";
 const JOB: &str = "job";
@@ -695,7 +696,7 @@ impl Ledger {
     /// producer, then a key over the payload and the lane's newest different
     /// result for the check, so a retry replays but a result that flips
     /// back (no, yes, no) is appended.
-    fn session_check(
+    pub(crate) fn session_check(
         &self,
         actor: &Actor,
         work: i64,
@@ -1149,6 +1150,8 @@ impl Ledger {
                 payload.rest.insert("pr".into(), json!(held));
                 if let Some(on) = full_send::of_lane(conn, work)? {
                     payload.rest.insert("full_send".into(), json!(on));
+                } else if let Some(id) = standing::recorded(conn, actor, (work, pr), &input.head)? {
+                    payload.rest.insert("standing".into(), json!(id));
                 }
                 Ok(Ok(check_event(EventKind::PrMerged, work, payload)))
             },

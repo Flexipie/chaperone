@@ -153,7 +153,7 @@ fn the_tier_comes_from_the_base_profile() {
 
     let conn = rusqlite::Connection::open(&db).unwrap();
     let old = "UPDATE events SET payload_json = json_set(json_remove(payload_json, '$.risk'),
-        '$.profile', replace(payload_json->>'profile', '+risk1', ''))
+        '$.profile', replace(payload_json->>'profile', '+risk2', ''))
         WHERE payload_json->>'check' = 'diff'";
     conn.execute(old, []).unwrap();
     let again = run(&db, &diff).1;
@@ -260,7 +260,7 @@ fn a_run_measures_the_lane_commit() {
             .is_u64()
     );
     let want = json!({"check": "diff", "outcome": "ran", "head_sha": tip, "tree": tree,
-        "base": "origin/main", "profile": "added+tc1+risk1+req1+dep1+why1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
+        "base": "origin/main", "profile": "added+tc1+risk2+req1+dep1+why1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
         "test_lines": 0, "changes_code": true, "uncounted_files": 1, "asset_files": 0, "files_truncated": false,
         "test_changes": 0, "test_changes_list": [], "test_changes_truncated": false,
         "risk": {"tier": "medium", "why": "\"blob.bin\" is not in [risk] low", "orchestrator": "low"},

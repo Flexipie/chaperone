@@ -562,7 +562,7 @@ pub fn needs_owner(row: &Value) -> bool {
         "question" => row["state"] == "open" && row["to"] != "orchestrator",
         "ready" => row["state"] != MERGING && row["state"] != suites::WAITS,
         "queue" => row["state"] != "not read",
-        group => group != "repo" && group != "choice",
+        group => !["repo", "choice", "merged"].contains(&group),
     }
 }
 
@@ -848,7 +848,9 @@ impl App {
 
     pub fn asks_of<'a>(&'a self, lane: LaneId<'_>) -> impl Iterator<Item = &'a Value> {
         let rows = self.all(Tab::Inbox).iter();
-        rows.filter(move |r| lane_id(r) == Some(lane) && r["group"] != "choice")
+        rows.filter(move |r| {
+            lane_id(r) == Some(lane) && r["group"] != "choice" && r["group"] != "merged"
+        })
     }
 
     pub fn waiting<'a>(&'a self, lane: LaneId<'_>) -> Option<&'a Value> {

@@ -2028,6 +2028,11 @@ fn a_rechecks_stray_answer_is_none() {
     assert_eq!(lane.verify()["stopped"], Value::Null);
     let prompt = lane.prompts("# Recheck the fix").pop().unwrap();
     assert_eq!(titled(&lane, "r")["status"], "fixed");
+    let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
+    assert!(
+        !log.contains("one_way"),
+        "only the high-risk review is asked"
+    );
     assert_eq!(lane.handoff().0, 0);
     let whole = prompt.contains("## The diff\n\n") && !prompt.contains("+MAIN");
     assert!(
@@ -7304,6 +7309,55 @@ fn an_open_risk_of_the_high_risk_review_takes_the_lane_out_of_ready_until_its_re
     assert!(lane.is_ready());
     let whole = lane.prompts(HIGH_RISK).into_iter();
     assert_eq!(whole.filter(|p| !p.contains(RECHECK)).count(), 1);
+}
+
+/// (cases review-door, no-door-answer)
+#[test]
+fn the_high_risk_review_records_what_no_revert_undoes_of_each_part_it_reads() {
+    let mut runs = high_runs(json!([]));
+    let answer = json!({"findings": [blocker_at("x", 2)], "one_way": {"money": "yes"}});
+    runs.as_array_mut().unwrap()[0] = says(HIGH_RISK, answer);
+    let lane = handed_off(HIGH, &runs);
+    let newest = || -> Value {
+        let db = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = "SELECT payload_json->'$.one_way' FROM events
+            WHERE payload_json->>'$.check' = 'high_risk_review' ORDER BY id DESC LIMIT 1";
+        let said: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
+        serde_json::from_str(&said).unwrap()
+    };
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(1);
+    assert_eq!(newest(), json!({"money": "yes"}));
+    let f = lane.high("x");
+
+    commit_lib(&lane, "a\nb\nfixed\n");
+    let said = json!({"rulings": [{"key": key(&f), "verdict": "fixed", "why": "lib.rs:3"}],
+        "findings": [], "one_way": {"money": "no"},
+        "decision": "yes", "why": "w", "proven": [], "not_proven": []});
+    let mut runs = high_runs(json!([]));
+    runs.as_array_mut().unwrap().insert(0, says(RECHECK, said));
+    script(&lane, &runs);
+    lane.next_head();
+    assert_eq!(lane.high("x")["status"], "fixed");
+    assert_eq!(newest(), json!({"money": "no"}));
+    let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
+    let mut rechecks = log.lines().filter(|l| l.contains(RECHECK));
+    assert!(
+        rechecks.all(|l| l.contains("seen_by_others")),
+        "its schema asks"
+    );
+
+    merge_main(&lane, "main.rs");
+    lane.next_head();
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(3);
+    assert_eq!(newest(), "unchanged", "no session ran");
+
+    commit_lib(&lane, "a\nb\nfixed\nmore\n");
+    lane.next_head();
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(4);
+    assert_eq!(newest(), Value::Null, "an answer without it");
 }
 
 #[test]

@@ -16,6 +16,7 @@ use chaperone_core::overlap;
 use chaperone_core::questions::Question;
 use chaperone_core::review::{self, HighRisk};
 use chaperone_core::room;
+use chaperone_core::standing::StandingMerge;
 use chaperone_core::steps::one_spaced;
 use chaperone_core::work::{LaneRow, WorkItem, is_terminal, pr_ref_ok};
 use rusqlite::Connection;
@@ -38,7 +39,7 @@ use crate::work::{items, one, value};
 
 /// The order rows are listed in.
 const GROUPS: &[&str] = &[
-    "question", "ready", "step", "blocked", "queue", "choice", "repo",
+    "question", "ready", "step", "blocked", "queue", "merged", "choice", "repo",
 ];
 /// A step whose deadline is this near is marked.
 const SOON_DAYS: i64 = 3;
@@ -214,8 +215,11 @@ pub fn inbox(
         meta.source_freshness = unread.map(|m| json!({ "machines": m }));
         return items(rows);
     }
-    let (rest, needs): (Vec<_>, Vec<_>) =
-        (rows.iter()).partition(|r| r["group"] == "repo" || r["group"] == "choice");
+    let (rest, needs): (Vec<_>, Vec<_>) = (rows.iter()).partition(|r| {
+        ["repo", "choice", "merged"]
+            .iter()
+            .any(|g| r["group"] == *g)
+    });
     let text = |r: &&Value| lines_of(r, &machines.machine);
     let mut lines: Vec<String> = needs.iter().flat_map(text).collect();
     let mut all_read = true;
@@ -384,6 +388,9 @@ pub fn rows(
             one_spaced(&step.step)
         ));
         rows.push(row);
+    }
+    for merged in ledger.standing_merges(None)? {
+        rows.push(merged_row(&merged)?);
     }
     for choice in ledger.choices(None, CHOICES)? {
         rows.push(choice_row(&choice)?);
@@ -636,6 +643,17 @@ pub(crate) fn choice_row(c: &Choice) -> Result<Value, CliError> {
         Some(_) => "overruled",
         None => "chosen",
     });
+    Ok(row)
+}
+
+pub(crate) fn merged_row(m: &StandingMerge) -> Result<Value, CliError> {
+    let mut row = value(m)?;
+    row["group"] = json!("merged");
+    row["state"] = json!("merged");
+    row["why"] = json!(one_spaced(&format!(
+        "{} under the standing approval: {}  (why: {})  (undo: {})",
+        m.pr, m.changes, m.reason, m.undo
+    )));
     Ok(row)
 }
 

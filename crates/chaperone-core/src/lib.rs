@@ -36,6 +36,7 @@ pub mod runner;
 pub mod said;
 pub mod slot;
 pub mod spec;
+pub mod standing;
 pub mod stats;
 pub mod steps;
 pub mod suites;

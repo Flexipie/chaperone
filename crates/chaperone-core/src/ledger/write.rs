@@ -49,6 +49,7 @@ pub const SESSION_CHECKS: &[&str] = &[
     "recheck_waiver",
     "second_review_waiver",
     "threads_waiver",
+    crate::standing::RECORD,
 ];
 
 /// The checks the harness runs under a schema 2 pipeline (`check run`),
