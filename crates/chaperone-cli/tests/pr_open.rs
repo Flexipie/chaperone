@@ -108,7 +108,7 @@ fn lane(create: &[&str], pr: &str) -> Lane {
              b=${{2##*%3A}}; f={base:?}; [ $b = feat ] || f=$f-$b\n\
              if [ -e $f ]; then cat $f; grep -qx fail $f && exit 1; elif [ $b = feat ]; then echo main; fi;;\n\
              repos/*/compare/*) [ -e {offline:?} ] && {{ echo no route >&2; exit 1; }}\n\
-             c=${{2##*/compare/}}; git -C {origin:?} merge-base --is-ancestor ${{c%%...*}} ${{c#*...}} \\\n\
+             c=$(echo ${{2##*/compare/}} | sed s/%23/#/); git -C {origin:?} merge-base --is-ancestor ${{c%%...*}} ${{c#*...}} \\\n\
              && echo identical || echo diverged;;\n\
              repos/*/pulls/7) cat > {patch:?};;\n\
              create) cat > {body:?}; echo https://github.com/o/r/pull/7 > {opened:?}; exit 1;;\n\
@@ -1651,4 +1651,87 @@ fn a_repo_that_names_no_ui_asks_for_no_captures() {
     assert_eq!(at_diff(&lane), None);
     let (code, err) = lane.run("lane", &["work", "captures", "1", "--none", "why"]);
     assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
+}
+
+#[test]
+fn captures_of_a_dropped_commit_do_not_stand_and_a_reason_keeps_the_others() {
+    let lane = ui_lane(UI);
+    let png = lane.dir.path().join("a.png").display().to_string();
+    let shot = json!([{"label": "Home", "before": png, "after": png}]);
+    assert_eq!(capture(&lane, shot.clone()).0, 0);
+    let first = capture_tip(&lane);
+    let none = ["work", "captures", "1", "--none", "only a comment changed"];
+    let ui = |text: &[u8]| {
+        git(
+            &lane.wt,
+            &["commit", "-qam", "ui"],
+            &[("ui/home.html", text)],
+        );
+    };
+
+    ui(b"b\n");
+    let (code, out) = lane.run("lane", &none);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["captures"]["commit"], json!(first));
+    assert_eq!(at_diff(&lane), None);
+    lane.run("lane", &["pr", "open", "--work", "1"]);
+    let body = lane.file("body.md");
+    assert!(
+        body.contains("only a comment changed:\n- Home, before"),
+        "{body}"
+    );
+
+    ui(b"c\n");
+    assert_eq!(capture(&lane, shot).0, 0);
+    git(&lane.wt, &["reset", "-q", "--hard", "HEAD~2"], &[]);
+    git(&lane.wt, &["commit", "-qam", "code"], &[("lib.rs", b"z\n")]);
+    let why = at_diff(&lane).unwrap();
+    assert!(why.contains("another UI"), "{why}");
+    let (_, out) = lane.run("lane", &none);
+    assert_eq!(out["captures"]["files"], json!([]));
+}
+
+#[test]
+fn captures_are_pushed_from_anywhere_for_a_branch_of_any_name() {
+    let lane = ui_lane(UI);
+    git(&lane.wt, &["branch", "-qm", "feat", "fix#1"], &[]);
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    conn.execute("UPDATE lanes SET branch = 'fix#1'", [])
+        .unwrap();
+    let png = lane.dir.path().join("a.png");
+    let screens = json!({"screens": [{"label": "Home", "after": png, "new": true}]});
+    std::fs::write(lane.dir.path().join("screens.json"), screens.to_string()).unwrap();
+    let path = format!(
+        "{}:{}",
+        lane.dir.path().join("bin").display(),
+        common::path()
+    );
+    let out = Command::new(BIN)
+        .current_dir(lane.dir.path())
+        .args(["--db", "ledger.db", "work", "captures", "1", "screens.json"])
+        .args(["--agent", "lane", "--session", "lane"])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(git(&lane.wt, &["status", "--porcelain"], &[]), "");
+    assert_eq!(at_diff(&lane), None);
+}
+
+#[test]
+fn captures_go_by_the_profile_github_has() {
+    let lane = ui_lane("");
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    let profile = format!("[tests]\ncommands = [[\"true\"]]\n{UI}");
+    let file = (".chaperone/profile.toml", profile.as_bytes());
+    git(&lane.wt, &["commit", "-qam", "name the ui"], &[file]);
+    git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
+    git(
+        &lane.wt,
+        &["update-ref", "refs/remotes/origin/main", "main~1"],
+        &[],
+    );
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    let (code, out) = lane.run("lane", &["work", "captures", "1", "--none", "why"]);
+    assert_eq!(code, 0, "{out}");
 }

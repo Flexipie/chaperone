@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ledger::{Ledger, LedgerError, Payload};
 use crate::merge::short;
-use crate::pipeline::sha_prefix_eq;
-use crate::verdict;
+use crate::pipeline::{Fact, sha_prefix_eq};
 use crate::work::{Mark, Point};
 
 /// In the harness's `diff`: how many UI files the lane changes, and the commit whose captures
@@ -16,13 +15,15 @@ pub const CARRIED_FROM: &str = "captures_carried_from";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Captures {
-    /// The lane's commit they are of.
+    /// The lane's commit they were stored on.
+    pub at: String,
+    /// The one the files show: an earlier one where a `reason` keeps them.
     pub shows: String,
-    /// The commit that holds the files, and the branch it was pushed to. None with a `reason`.
+    /// The commit that holds the files, and the branch it was pushed to. None without files.
     pub commit: Option<String>,
     pub branch: Option<String>,
     pub files: Vec<File>,
-    /// Why there are none.
+    /// Why there are none of `at`.
     pub reason: Option<String>,
 }
 
@@ -62,10 +63,10 @@ pub struct Shown {
     pub gone: Option<bool>,
 }
 
-/// Whether captures of `shows` show the UI of `head`, whose harness diff is `diff`.
-pub(crate) fn current(shows: &str, head: &str, diff: Option<&Payload>) -> bool {
+/// Whether captures stored on `at` hold for the UI of `head`, whose harness diff is `diff`.
+pub(crate) fn current(at: &str, head: &str, diff: Option<&Payload>) -> bool {
     let carried = diff.and_then(|d| d.rest.get(CARRIED_FROM));
-    sha_prefix_eq(head, shows, 7..=64, true) || carried.is_some_and(|from| *from == *shows)
+    sha_prefix_eq(head, at, 7..=64, true) || carried.is_some_and(|from| *from == *at)
 }
 
 impl Shown {
@@ -73,10 +74,9 @@ impl Shown {
         let Some(captures) = ledger.lane_captures(work)? else {
             return Ok(None);
         };
-        let diff = verdict::newest(ledger, work, "diff", head)?;
-        let diff = diff.as_ref().map(|(_, diff)| diff);
+        let facts = ledger.project(work, Some(head))?;
         Ok(Some(Shown {
-            out_of_date: !current(&captures.shows, head, diff),
+            out_of_date: facts.get("captures.current") != &Fact::Bool(true),
             gone: None,
             captures,
         }))
@@ -85,14 +85,15 @@ impl Shown {
     /// What they are, and what is wrong with them. No file is named once they are gone.
     pub fn title(&self) -> String {
         let of = &self.captures;
-        let at = short(&of.shows);
-        let mut title = match &of.reason {
-            Some(why) => format!("none for {at}: {why}"),
-            None if self.gone == Some(true) => {
-                format!("of {at} are gone: their branch no longer has them")
-            }
-            None => format!("of {at}"),
-        };
+        let (at, shows) = (short(&of.at), short(&of.shows));
+        let files = (!of.files.is_empty()).then(|| match self.gone {
+            Some(true) => format!("of {shows} are gone: their branch no longer has them"),
+            _ => format!("of {shows}"),
+        });
+        let none = of.reason.as_ref();
+        let none = none.map(|why| format!("none for {at}: {why}"));
+        let said: Vec<_> = files.into_iter().chain(none).collect();
+        let mut title = said.join("; ");
         if self.out_of_date {
             title += " (out of date: this commit has another UI)";
         }

@@ -2277,9 +2277,9 @@ pub(crate) fn run_diff(
         let n = files.iter().filter(|f| is_ui(&f.path)).count();
         input.fields.insert(captures::UI_FILES.into(), json!(n));
         if let Some(captures) = ledger.lane_captures(work)?
-            && !own_change_since(&wt, &captures.shows, &base, &input.head, is_ui)
+            && !own_change_since(&wt, &captures.at, &base, &input.head, is_ui)
         {
-            let from = json!(captures.shows);
+            let from = json!(captures.at);
             input.fields.insert(captures::CARRIED_FROM.into(), from);
         }
     }
@@ -2366,7 +2366,8 @@ fn carry_approval(
 }
 
 /// Whether a commit of the lane's own since `from` changes a file that `is` one: of a merge of
-/// `base`, only what the lane resolved by hand. A log that fails or is cut changes some.
+/// `base`, only what the lane resolved by hand. A `from` the lane dropped, and a log that fails or is cut,
+/// changes some.
 fn own_change_since(
     wt: &Path,
     from: &str,
@@ -2374,6 +2375,9 @@ fn own_change_since(
     head: &str,
     is: impl Fn(&str) -> bool,
 ) -> bool {
+    if !ancestor(wt, from, head) {
+        return true;
+    }
     let not = [format!("^{from}"), format!("^{}", git::base_rev(base))];
     let args = [
         "log",
@@ -2779,17 +2783,22 @@ fn on_origin(wt: &Path, branch: &str) -> Result<Option<String>, CliError> {
     Ok(found.map_err(refuse)?.map(|_| full))
 }
 
-/// gh fills `{owner}/{repo}` from the worktree. Encoded, as gh also replaces the `:repo` of a plain `head=o:repo-x`.
-fn open_prs_on(slug: Option<&str>, branch: &str) -> String {
-    let slug = slug.unwrap_or("{owner}/{repo}");
-    let owner = slug.split('/').next().unwrap_or_default();
+/// `branch` for a path of `gh api`, which would read a `#` or a `{repo}` in it as its own.
+pub(crate) fn encoded(branch: &str) -> String {
     let encoded = |b: u8| match b {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'/' => {
             char::from(b).to_string()
         }
         _ => format!("%{b:02X}"),
     };
-    let branch: String = branch.bytes().map(encoded).collect();
+    branch.bytes().map(encoded).collect()
+}
+
+/// gh fills `{owner}/{repo}` from the worktree. Encoded, as gh also replaces the `:repo` of a plain `head=o:repo-x`.
+fn open_prs_on(slug: Option<&str>, branch: &str) -> String {
+    let slug = slug.unwrap_or("{owner}/{repo}");
+    let owner = slug.split('/').next().unwrap_or_default();
+    let branch = encoded(branch);
     format!("repos/{slug}/pulls?state=open&head={owner}%3A{branch}")
 }
 
@@ -3523,7 +3532,7 @@ fn reviewed_before(dir: &Path, last: Option<String>, head: &str) -> Option<Strin
 }
 
 /// Commit `a` is an ancestor of `b` in `dir`.
-fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
+pub(crate) fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
     let args = ["merge-base", "--is-ancestor", a, b];
     let deadline = Instant::now() + RUN_TIMEOUT;
     git::git(Path::new("git"), dir, &args, deadline, 4096).is_ok()

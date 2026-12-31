@@ -80,7 +80,7 @@ pub(crate) fn project(
     let mut tests_on: BTreeMap<String, Payload> = BTreeMap::new();
     // The newest size waiver's raised limit, on any commit of the lane.
     let mut waived_to = None;
-    // The commit the lane's newest captures, or its reason for none, are of.
+    // The commit the lane's newest captures, or its reason for none, were stored on.
     let mut captured = None;
     while let Some(row) = rows.next()? {
         let e: Event = event_from_row(row)?;
@@ -90,8 +90,8 @@ pub(crate) fn project(
         match e.kind {
             EventKind::LaneReopened => captured = None,
             EventKind::LaneUpdated => {
-                let shows = p.rest.get("captures").and_then(|c| c["shows"].as_str());
-                captured = shows.map(String::from).or(captured);
+                let at = p.rest.get("captures").and_then(|c| c["at"].as_str());
+                captured = at.map(String::from).or(captured);
             }
             _ => {}
         }
@@ -246,12 +246,14 @@ pub(crate) fn project(
         let open = field("tidy", "open").and_then(Value::as_array);
         let open = open.map_or(Fact::Absent, |o| Fact::Int(o.len() as i64));
         f.set("tidy.open", open);
-        let due = on_head.get("diff").map(|diff| {
-            let ui = field("diff", UI_FILES).and_then(Value::as_i64);
-            let shown = captured.as_deref().zip(head);
-            ui.is_some_and(|n| n > 0)
-                && !shown.is_some_and(|(shows, head)| captures::current(shows, head, Some(diff)))
-        });
+        let shown = captured.as_deref().zip(head);
+        let shown =
+            shown.is_some_and(|(at, head)| captures::current(at, head, on_head.get("diff")));
+        f.set("captures.current", shown);
+        let ui = field("diff", UI_FILES).and_then(Value::as_i64);
+        let due = on_head
+            .get("diff")
+            .map(|_| ui.is_some_and(|n| n > 0) && !shown);
         f.set("captures.due", due.map_or(Fact::Absent, Fact::Bool));
         let code = field("diff", "changes_code").and_then(Value::as_bool);
         f.set("commit.changes_code", code.map_or(Fact::Absent, Fact::Bool));

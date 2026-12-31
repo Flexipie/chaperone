@@ -222,7 +222,7 @@ pub enum WorkCmd {
     /// with force: this needs no yes of the owner's. The newest stand, on the card and in the PR text.
     /// Where the base profile's `[ui] paths` names a file the lane changes, it is not ready without
     /// captures or a reason, and a later UI change of its own asks for new ones; a merge of the base
-    /// does not. That this machine cannot make them is no reason. Refused in a repo with no `[ui]`
+    /// does not. A reason keeps the earlier captures beside it. That this machine cannot make them is no reason. Refused in a repo with no `[ui]`
     Captures {
         id: i64,
         /// Path to the JSON, or - for stdin; omit to read stdin

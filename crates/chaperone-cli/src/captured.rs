@@ -17,7 +17,9 @@ use chaperone_core::work::WorkItem;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::checks::{FORGE_TIMEOUT, RUN_TIMEOUT, harness_git, refuse};
+use crate::checks::{
+    FORGE_TIMEOUT, RUN_TIMEOUT, ancestor, encoded, harness_git, real_base, refuse,
+};
 use crate::output::{CliError, Outcome};
 use crate::work::{observed_head, one};
 use crate::worktree::code_globs;
@@ -56,6 +58,7 @@ pub fn store(
     let shows = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
     let shows = shows.ok_or_else(|| refuse(format!("work item {id} has no worktree to show")))?;
     let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    real_base(item.repo_slug.as_deref(), wt, None)?;
     let profile = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
     if profile.is_none_or(|p| p.ui.is_empty()) {
         return Err(refuse(
@@ -63,14 +66,26 @@ pub fn store(
         ));
     }
     let mut captures = Captures {
-        shows,
+        shows: shows.clone(),
+        at: shows,
         commit: None,
         branch: None,
         files: Vec::new(),
         reason: None,
     };
     match screens {
-        Err(why) => captures.reason = Some(line("the reason", &why, REASON_CHARS)?),
+        Err(why) => {
+            // The PR still has the UI that the earlier ones show, unless the lane dropped it.
+            let earlier = ledger.lane_captures(id)?;
+            let earlier = earlier.filter(|c| ancestor(wt, &c.shows, &captures.at));
+            if let Some(earlier) = earlier.filter(|c| !c.files.is_empty()) {
+                captures = Captures {
+                    at: captures.at,
+                    ..earlier
+                };
+            }
+            captures.reason = Some(line("the reason", &why, REASON_CHARS)?);
+        }
         Ok(screens) => {
             let screens: Screens = serde_json::from_str(&screens)
                 .map_err(|e| refuse(format!("captures JSON: {e}")))?;
@@ -184,7 +199,8 @@ fn push(
     let git = |args: &[&str]| harness_git(wt, args, forge()).map(|(out, _)| out.trim().to_string());
     let branch = format!("captures/{lane}");
     let to = format!("refs/heads/{branch}");
-    let index = db.with_file_name(format!("captures-{}.index", item.id));
+    let index = std::path::absolute(db).map_err(LedgerError::from)?;
+    let index = index.with_file_name(format!("captures-{}.index", item.id));
     let _ = std::fs::remove_file(&index);
     let on_index = |args: &[&str]| {
         let ran = git::git_on(&index, wt, args, forge(), 4096);
@@ -227,7 +243,7 @@ pub fn ask(shown: &mut Shown, repo: &str) -> Result<(), String> {
     let (Some(commit), Some(branch)) = (&shown.captures.commit, &shown.captures.branch) else {
         return Ok(());
     };
-    let path = format!("repos/{repo}/compare/{commit}...{branch}");
+    let path = format!("repos/{repo}/compare/{commit}...{}", encoded(branch));
     let args = ["api", &path, "--jq", ".status"];
     let gone = match child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "") {
         Ok(status) => match status.trim() {
@@ -257,7 +273,7 @@ pub fn missing(ledger: &Ledger, work: i64, head: &str) -> Result<Option<String>,
     let due = due.get("captures.due") == &Fact::Bool(true);
     let shown = on(ledger, &item, head)?;
     let what = match &shown {
-        Some(s) if due || s.gone == Some(true) && !s.out_of_date => {
+        Some(s) if due || s.gone == Some(true) && !s.out_of_date && s.captures.reason.is_none() => {
             format!("its captures do not stand: {}", s.title())
         }
         None if due => "it has no captures and no reason for none".into(),

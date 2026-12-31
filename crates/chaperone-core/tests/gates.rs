@@ -3,6 +3,7 @@
 
 mod gated;
 
+use chaperone_core::card::Card;
 use chaperone_core::checks::{CheckInput, FindingMove, SECOND_REVIEW_WAIVER};
 use chaperone_core::ledger::{Applied, EventKind, Mutation, Refusal};
 use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
@@ -643,7 +644,7 @@ fn ready_needs_captures_of_a_ui_change() {
         facts.get("captures.due").clone()
     };
     let captured = |shows: &str| {
-        let none = json!({"shows": shows, "commit": null, "branch": null, "files": [],
+        let none = json!({"at": shows, "shows": shows, "commit": null, "branch": null, "files": [],
             "reason": "nothing to see"});
         let captures = serde_json::from_value(none).unwrap();
         let stored = lane.ledger.work_captures(&lane.lane, 1, &captures, false);
@@ -651,9 +652,13 @@ fn ready_needs_captures_of_a_ui_change() {
     };
     assert_eq!(due(HEAD, Value::Null), Fact::Bool(true));
     captured(HEAD);
+    let card = Card::of(&lane.ledger, 1, Some(&HEAD[..7])).unwrap();
+    assert!(!card.captures.unwrap().out_of_date);
     assert_eq!(due(HEAD, Value::Null), Fact::Bool(false));
     assert_eq!(due(OTHER, Value::Null), Fact::Bool(true));
     assert_eq!(due(THIRD, json!(HEAD)), Fact::Bool(false));
+    let card = Card::of(&lane.ledger, 1, Some(&THIRD[..7])).unwrap();
+    assert!(!card.captures.unwrap().out_of_date);
     let gates = pipeline::by_id("lean9").unwrap();
     let on = |head| lane.ledger.project(1, Some(head)).unwrap();
     assert_eq!(gates.holds("captures_or_no_ui", &on(OTHER)), Some(false));

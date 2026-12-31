@@ -216,9 +216,9 @@ pub enum Cmd {
     ///
     /// `card`, on a row of the group `ready` and in `merge_page` of `lane --format json`:
     /// `{problem, solution, effects, steps}`, as `work words --help` has them, a part nobody wrote as
-    /// `not known: <why>`, and `captures`: null, or `shows` (the lane's commit they are of), `commit`
+    /// `not known: <why>`, and `captures`: null, or `at` and `shows` (the lane's commits they were stored on and are of), `commit`
     /// and `branch` (what holds the files), `files` [{`path`, `url`, `kind`, `side`, `label`, `moves`}]
-    /// or a `reason` why there are none, `out_of_date`, and `gone`: whether the branch lost them, null
+    /// and a `reason` why there are none of `at`, `out_of_date`, and `gone`: whether the branch lost them, null
     /// but in `lane --merge --format json`, which asks GitHub. A row of an older chaperone has `no_card` instead, which says so
     ///
     /// A step by hand after a merge (`steps` of the card the PR merged with) is a row of the group
