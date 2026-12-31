@@ -2,14 +2,14 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checks::one_line;
 use crate::ledger::{Actor, Applied, Checked, EventKind, Ledger, LedgerError, Mutation, Refusal};
-use crate::questions::attention;
+use crate::questions::{ASIDE, USED, attention};
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Said {
@@ -144,10 +144,24 @@ impl Ledger {
         Ok(queue.max(self.last_at((EventKind::OrchestratorSwitched, None, off))?))
     }
 
-    pub fn yes_used(&self, id: i64) -> Result<Option<String>, LedgerError> {
-        let sql = "SELECT at FROM events WHERE idempotency_key = ?1";
-        let at = self.conn().query_row(sql, [used_key(id)], |r| r.get(0));
-        Ok(at.optional()?)
+    /// Why the owner's `message` lets `act` run no more, and whether it did run, on a yes or an answer.
+    pub fn message_over(
+        &self,
+        act: &str,
+        message: Option<&str>,
+    ) -> Result<Option<(String, bool)>, LedgerError> {
+        let yeses = self.yeses(act)?.into_iter();
+        let given = yeses.filter(|y| y.act == act && y.said.message.as_deref() == message);
+        let mut over = given.filter_map(|y| Some((y.over?, y.used)));
+        if let Some(over) = over.next() {
+            return Ok(Some(over));
+        }
+        let asked = self.ever_asked(act)?.into_iter();
+        let mut with = asked.filter(|q| {
+            let answer = q.answer.as_ref();
+            answer.is_some_and(|a| a.message.is_some() && a.message.as_deref() == message)
+        });
+        Ok(with.find_map(|q| q.over.map(|over| (over.clone(), over == USED))))
     }
 
     /// Stores the yes to `act` the owner typed in a chat, which the caller has checked, and answers
@@ -182,9 +196,12 @@ impl Ledger {
     /// What the owner said to `act`, or to the same thing before it changed, oldest first.
     pub fn yeses(&self, act: &str) -> Result<Vec<Yes>, LedgerError> {
         let of = about(act);
-        let (mut all, aside) = self.yes_or_no(|q| about(q) == of)?;
+        let mut all = self.yes_or_no(|q| about(q) == of)?;
         let mut stmt = self.conn().prepare(
-            "SELECT e.id, e.payload_json, u.at FROM events e
+            "SELECT e.id, e.payload_json, u.at, EXISTS (SELECT 1 FROM events a JOIN events d
+                 ON d.idempotency_key = 'decided:answered:' || json_extract(a.payload_json, '$.answers')
+               WHERE a.id > e.id AND a.kind = 'attention.recorded'
+                 AND json_extract(a.payload_json, '$.yes') = e.id) FROM events e
              LEFT JOIN events u ON u.idempotency_key = 'yes_used:' || e.id
              WHERE e.idempotency_key >= 'yes:' || ?1 || ':' AND e.idempotency_key < 'yes:' || ?1 || ';'",
         )?;
@@ -203,12 +220,9 @@ impl Ledger {
                 used: r.get::<_, Option<String>>(2)?.is_some(),
                 over: r
                     .get::<_, Option<String>>(2)?
-                    .map(|at| format!("was already used, at {at}")),
+                    .map(|at| format!("{USED}, at {at}"))
+                    .or(r.get::<_, bool>(3)?.then(|| ASIDE.into())),
             });
-        }
-        for yes in all.iter_mut().filter(|y| aside.contains(&y.id)) {
-            let put = || "was put aside with `chaperone decide`".into();
-            yes.over.get_or_insert_with(put);
         }
         all.sort_by(|a, b| a.said.typed_at.cmp(&b.said.typed_at));
         Ok(all)

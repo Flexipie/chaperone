@@ -1638,4 +1638,29 @@ fn a_repos_question_ends_with_the_yes_given_elsewhere() {
     let (ok, out) = chat.run_with("orchestrator", &decide, &envs);
     assert!(ok, "{out}");
     chat.opens_nothing(&gone, "was put aside");
+    let (ok, why) = chat.lane(&words);
+    assert!(!ok && why.contains("was put aside"), "{why}");
+    let off = ledger.level_set(&owner, "o/r", Level::Off, "/c", None, false);
+    off.unwrap().unwrap();
+    chat.opens_nothing(&gone, "was put aside");
+}
+
+#[test]
+fn the_words_that_answered_a_question_run_its_command_once() {
+    let mut chat = Chat::new();
+    let tabs = adding("tabs", "o/r");
+    let id = chat.asked(&tabs);
+    chat.types("yes tabs", AT);
+    chat.said(&["answer", &id, "yes"], "yes tabs");
+    let (ok, out) = chat.lane(&tabs);
+    assert!(ok, "{out}");
+    let words = [&tabs[..], &["--said", "yes tabs"]].concat();
+    let used = |chat: &Chat| {
+        let (ok, why) = chat.lane(&words);
+        assert!(!ok && why.contains("already used"), "{why}");
+    };
+    used(&chat);
+    chat.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    used(&chat);
+    assert_eq!(chat.count("kind = 'decision.recorded'"), 1);
 }

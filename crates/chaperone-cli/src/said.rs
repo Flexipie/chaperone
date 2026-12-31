@@ -392,18 +392,18 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     let good = all.iter().filter(|y| act.lapsed(y).is_none());
     let yeses = good.clone().map(|y| y.said.typed_at.clone()).collect();
     let mut said = spoken(asked.said.as_deref().unwrap_or_default(), &act, yeses)?;
+    let over = ledger.message_over(&act.thing, said.message.as_deref())?;
+    if let Some((over, _)) = over.filter(|(_, used)| !used || !merges(&act.what)) {
+        return Err(refuse(format!(
+            "the owner's \"{}\" {over}: one yes runs it once. Not approved: {}",
+            said.words, act.thing
+        )));
+    }
     let owner = Actor {
         agent: Some("owner".into()),
         session: Some("cli".into()),
     };
     let id = ledger.yes_given(&owner, &act.thing, &said, act.one_way)??;
-    if let Some(at) = ledger.yes_used(id)?.filter(|_| !merges(&act.what)) {
-        return Err(refuse(format!(
-            "the owner's \"{}\" was already used for this at {at}: one yes runs it once. Not \
-             approved: {}",
-            said.words, act.thing
-        )));
-    }
     let ids = good.map(|y| y.id).filter(|good| *good != id);
     let _ = SPEND.set(Spend::new(ids.chain([id]).collect(), through()));
     let _ = STORED.set(act.thing);

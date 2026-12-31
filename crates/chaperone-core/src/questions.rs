@@ -59,7 +59,8 @@ pub(crate) const ASKED: &str =
 pub(crate) const OF_REPO: &str = "repo_asked:";
 const REPO_ASKED: &str = "q.idempotency_key >= 'repo_asked:' AND q.idempotency_key < 'repo_asked;'";
 
-const USED: &str = "was already used";
+pub(crate) const USED: &str = "was already used";
+pub(crate) const ASIDE: &str = "was put aside with `chaperone decide`";
 /// Why the yes to question `q` is no longer to be used, NULL while it is. A repo's question is shown
 /// exactly as long. `a` is its answer.
 const OVER: &str = "CASE
@@ -142,6 +143,9 @@ pub struct Answer {
     /// The yes to the same thing, given elsewhere, that it passes on.
     #[serde(skip)]
     passes_on: Option<i64>,
+    /// The message the owner gave it with in a chat.
+    #[serde(skip)]
+    pub(crate) message: Option<String>,
     /// `chaperone answer` wrote it and the lane has not read it. An answer
     /// `attention record` wrote is one its caller already gave the lane.
     pub unread: bool,
@@ -272,6 +276,7 @@ impl Ledger {
                         owners: a["by"] == "owner" && !(a["from"].is_null() && a["said"].is_null()),
                         from: text(&a, "from"),
                         passes_on: a["yes"].as_i64(),
+                        message: text(&a["said"], "message"),
                         unread: r.get::<_, Option<i64>>(1)?.is_none()
                             || a["to_lane"] == true && !r.get::<_, bool>(8)?,
                     })
@@ -314,19 +319,11 @@ impl Ledger {
         Ok(first_answer(self.conn(), id)?.map(|(first, _)| first))
     }
 
-    /// The answers to the questions with a command `of` accepts, as far as their lane or repo is open,
-    /// and the yeses given elsewhere that were put aside through one.
-    pub(crate) fn yes_or_no(
-        &self,
-        of: impl Fn(&str) -> bool,
-    ) -> Result<(Vec<Yes>, Vec<i64>), LedgerError> {
+    /// The answers to the questions with a command `of` accepts, as far as their lane or repo is open.
+    pub(crate) fn yes_or_no(&self, of: impl Fn(&str) -> bool) -> Result<Vec<Yes>, LedgerError> {
         let mut asked = self.questions(None)?;
         asked.retain(|q| q.work_id.is_some());
         asked.extend(self.repo_questions("true", params![])?);
-        let aside = asked
-            .iter()
-            .filter(|q| q.over.as_deref().is_some_and(|o| o != USED));
-        let aside = aside.filter_map(|q| q.answer.as_ref()?.passes_on).collect();
         let yes = |q: Question| {
             let (act, answer) = (q.act.clone()?, q.answer.clone()?);
             if !of(&act) || answer.passes_on.is_some() {
@@ -357,17 +354,22 @@ impl Ledger {
                 over: q.over.or((!answer.owners).then(|| unsure.into())),
             })
         };
-        Ok((asked.into_iter().filter_map(yes).collect(), aside))
+        Ok(asked.into_iter().filter_map(yes).collect())
     }
 
-    /// When the owner last answered no to `act`, and whether a question about it that is not over says
-    /// it is one-way. Both hold when the asker closed the question, or its lane or repo ended.
-    pub fn asked_about(&self, act: &str) -> Result<(Option<String>, bool), LedgerError> {
+    /// Every question about `act`, also when the asker closed it, or its lane or repo ended.
+    pub(crate) fn ever_asked(&self, act: &str) -> Result<Vec<Question>, LedgerError> {
         let from = format!(
             "FROM events q LEFT JOIN lanes l ON l.id = q.lane_id LEFT JOIN events a ON a.id = {ANSWER}
              WHERE {ASKED} AND json_extract(q.payload_json, '$.act') = ?1"
         );
-        let asked = self.questions_from(&from, [act])?;
+        self.questions_from(&from, [act])
+    }
+
+    /// When the owner last answered no to `act`, and whether a question about it that is not over says
+    /// it is one-way.
+    pub fn asked_about(&self, act: &str) -> Result<(Option<String>, bool), LedgerError> {
+        let asked = self.ever_asked(act)?;
         let no = asked.iter().filter_map(|q| {
             let answer = q.answer.as_ref()?;
             let no = answer.owners && !q.says_yes(&answer.text);
