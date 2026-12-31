@@ -2811,6 +2811,29 @@ fn a_line_out_of_date_in_a_file_agents_may_not_edit_is_in_the_pr_text_and_blocks
         patched["body"].as_str().unwrap().contains(&lines),
         "{patched}"
     );
+
+    let event = one["check_event_id"].to_string();
+    let key = one["finding_key"].as_str().unwrap();
+    let label = [
+        "finding",
+        "label",
+        &event,
+        key,
+        "--outcome",
+        "wrong",
+        "--reason",
+        "it holds",
+    ];
+    assert_eq!(lane.run("lane", &label).0, 0);
+    commit_lib(&lane, "a\nb\nd\n");
+    lane.next_head();
+    let patched: Value = serde_json::from_str(&text("patched")).unwrap();
+    let body = patched["body"].as_str().unwrap();
+    assert!(
+        !body.contains("Now: it adds 1") && body.contains("Now: it adds 2"),
+        "{body}"
+    );
+    assert!(body.contains("wrong: it holds"), "{body}");
 }
 
 #[test]
@@ -2880,11 +2903,11 @@ fn every_review_of_a_high_risk_change_may_find_such_a_line() {
         off_limits(&lane);
         let mut other = stale("blocker", 1);
         other.as_object_mut().unwrap().remove("out_of_date");
-        other["line"] = Value::Null;
-        let key = found_key("claude", "docs/spec.md", "line 1 is old");
+        (other["line"], other["path"]) = (Value::Null, json!("lib.rs"));
+        let key = found_key("claude", "lib.rs", "line 1 is old");
         let mut runs = checking(seconded(lean("yes", main, json!([])), json!([other])), &[]);
         let ruled = json!({"rulings": [{"key": key, "verdict": "verified", "why": "docs/spec.md:1",
-        "same_as": same, "out_of_date": "it adds 1", "line": 1}]});
+        "same_as": same, "out_of_date": "it adds 1", "path": "docs/spec.md", "line": 1}]});
         runs[0] = says(CHECKS, ruled);
         let answer = says(HIGH_RISK, json!({"findings": [stale("risk", 2)]}));
         runs.as_array_mut().unwrap().insert(0, answer);
@@ -2909,7 +2932,8 @@ fn every_review_of_a_high_risk_change_may_find_such_a_line() {
 #[test]
 fn a_tidy_pass_does_not_hold_a_lane_on_a_line_of_a_file_agents_may_not_edit() {
     let line = json!([{"path": "docs/spec.md", "line": 2, "quote": "two", "now": "it is three"}]);
-    let lane = claimed_on(tidied(json!([]), line, json!([])), "");
+    let runs = tidied(json!([]), line, json!([]));
+    let lane = claimed_on(runs.clone(), "");
     on_lean6(&lane);
     off_limits(&lane);
     lane.plan("1. do it\n");
@@ -2921,6 +2945,20 @@ fn a_tidy_pass_does_not_hold_a_lane_on_a_line_of_a_file_agents_may_not_edit() {
     let page = merge_page(&lane);
     let told = "kept: stale docs/spec.md:2: agents may not edit this file. Now: it is three";
     assert!(page.contains(told), "{page}");
+
+    // Where it holds nobody, the review still gets the line to rule on.
+    let lane = claimed_on(runs, "");
+    off_limits(&lane);
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    assert_eq!(newest(&lane, "tidy")["open"][0]["line"], 2);
+    let prompt = &lane.prompts("# Review and merge verdict")[0];
+    assert!(
+        prompt.contains(r#""line":2,"now":"it is three","path":"docs/spec.md""#),
+        "{prompt}"
+    );
 }
 
 #[test]

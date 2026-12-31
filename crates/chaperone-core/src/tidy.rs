@@ -693,7 +693,8 @@ pub fn record(
         why.map(String::from)
     };
     let reason = |i: &Item| {
-        if i.kind == "stale" && off_limits::names(facts, &i.path) {
+        // Where the harness makes the cuts, an open item holds no lane and the review rules on it.
+        if on.apply.is_none() && i.kind == "stale" && off_limits::names(facts, &i.path) {
             return Some(format!("agents may not edit this file. Now: {}", i.text));
         }
         let names = |h: &&Held| {

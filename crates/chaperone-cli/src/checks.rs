@@ -1718,11 +1718,17 @@ fn by_hand(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliEr
     })
 }
 
+/// Not one the lane fixed or proved wrong: that is listed with its outcome, as any other.
+fn still_stale(f: &LaneFinding) -> bool {
+    f.out_of_date.is_some() && !matches!(f.outcome.as_deref(), Some("fixed" | "wrong"))
+}
+
 /// The lines the lane's reviews found out of date in files agents may not edit, each once.
 fn out_of_date(ledger: &Ledger, work: i64) -> Result<String, CliError> {
     let (mut seen, mut lines) = (BTreeSet::new(), Vec::new());
     for f in ledger.lane_findings(work)?.into_iter().rev() {
-        let unsettled = ["open", "verified", "disputed"].contains(&f.status.as_str());
+        let unsettled =
+            still_stale(&f) && ["open", "verified", "disputed"].contains(&f.status.as_str());
         let (Some(now), Some(path), Some(line)) = (f.out_of_date, f.path, f.line) else {
             continue;
         };
@@ -1917,7 +1923,7 @@ fn pr_body(
     for f in ledger.lane_findings(item.id)?.into_iter().rev() {
         if f.check != "review"
             || f.same_as.is_some()
-            || f.out_of_date.is_some()
+            || still_stale(&f)
             || !seen.insert(f.finding_key.clone())
         {
             continue;

@@ -34,7 +34,7 @@ pub(crate) fn section(facts: &Facts) -> String {
     )
 }
 
-/// `schema` with [`FIELD`] on each item of its list `items`, and on a ruling the line it is about.
+/// `schema` with [`FIELD`] on each item of its list `items`, and on a ruling where that line is.
 pub(crate) fn asked(mut schema: Value, items: &str, facts: &Facts) -> Value {
     let item = &mut schema["properties"][items]["items"];
     if !facts.no_edit.is_empty()
@@ -42,7 +42,8 @@ pub(crate) fn asked(mut schema: Value, items: &str, facts: &Facts) -> Value {
     {
         required.push(json!(FIELD));
         if items == "rulings" {
-            required.push(json!("line"));
+            required.extend([json!("path"), json!("line")]);
+            item["properties"]["path"] = json!({"type": ["string", "null"]});
             item["properties"]["line"] = json!({"type": ["integer", "null"]});
         }
         item["properties"][FIELD] = json!({"type": ["string", "null"]});
@@ -72,13 +73,30 @@ pub(crate) fn settle<'a>(found: impl IntoIterator<Item = &'a mut Finding>, facts
     }
 }
 
-/// [`settle`] on the word of the check of an extra reviewer's finding `f`, which was not told of
-/// these files: its severity and line do not decide, the check's do.
+/// What the check of the extra reviewers' findings is told on top of [`section`].
+pub(crate) fn rulings(facts: &Facts) -> String {
+    match facts.no_edit.is_empty() {
+        true => String::new(),
+        false => {
+            section(facts)
+                + "\nThe reviewers were not told of these files. So give the three on your ruling, `path` and \
+               `line` as the stale line's own, whatever path, line or severity the finding has; all \
+               three are null on any other.\n"
+        }
+    }
+}
+
+/// [`settle`] on the word of the check of an extra reviewer's finding `f`: the reviewer was not
+/// told of these files, so its own severity, place and [`FIELD`] do not decide.
 pub(crate) fn settle_ruled(f: &mut Finding, ruling: &Ruling, facts: &Facts) {
+    f.rest.remove(FIELD);
     let mut told = f.clone();
     if told.severity == "blocker" {
         told.severity = "risk".into();
         told.rest.insert("raised_as".into(), json!("blocker"));
+    }
+    if let Some(path) = &ruling.path {
+        told.path = Some(path.clone());
     }
     if let Some(line) = ruling.line {
         told.rest.insert("line".into(), json!(line));
@@ -154,7 +172,7 @@ mod tests {
             (None, Some(3), "blocker"),
         ] {
             let item = json!({"severity": "blocker", "title": "t", "body": "b",
-                "path": "docs/a.md", "line": null});
+                "path": "src/a.rs", "line": null, "out_of_date": "the reviewer's own word"});
             let mut found = findings("agy", json!({"findings": [item]})).unwrap();
             let ruling = Ruling {
                 key: "k".into(),
@@ -162,10 +180,13 @@ mod tests {
                 why: "w".into(),
                 same_as: None,
                 out_of_date: said.map(String::from),
+                path: Some("docs/a.md".into()),
                 line,
             };
             settle_ruled(&mut found[0], &ruling, &facts(&["docs/**"]));
             assert_eq!(found[0].severity, to, "{said:?} {line:?}");
+            let now = (to == "improvement").then(|| json!("it is now"));
+            assert_eq!(found[0].rest.get(FIELD), now.as_ref(), "{said:?} {line:?}");
         }
     }
 }

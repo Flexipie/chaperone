@@ -1147,6 +1147,8 @@ pub struct Ruling {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_of_date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u64>,
 }
 
