@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::checks::{
     CHECKOUT_TIMEOUT, Run, change, changed, claude, diff, harness_git, lane_pipeline, merge_base,
-    refuse, since, start_run,
+    refuse, same_steps, since, start_run,
 };
 use crate::lanes::overlap;
 use crate::orchestrate::detached;
@@ -156,6 +156,7 @@ pub fn run(
     facts.earlier =
         review::earlier_section(&known) + &others(ledger, &item, &checkout.dir, &facts.files)?;
     let claude = claude(Some((ledger, db)), [&p])?;
+    let head = input.head.clone();
     let store = Evidence::beside(db);
     let recorded = review::record_high_risk(
         ledger,
@@ -169,8 +170,9 @@ pub fn run(
         &store,
     )??;
     // The hand-off's still says to merge it, which would also keep the quiet prompt from the lane.
-    let left = ledger.lane_findings(work)?.into_iter();
-    let left = left.filter(|f| f.blocks && f.check == HIGH_RISK).count();
+    let found = ledger.lane_findings(work)?.into_iter();
+    let found: Vec<_> = found.filter(|f| f.check == HIGH_RISK).collect();
+    let left = found.iter().filter(|f| f.blocks).count();
     let item = ledger.work_get(work, &ledger.now()?)??;
     if left > 0 && verified.is_none() && item.status == "review" {
         let holder = Actor {
@@ -187,7 +189,15 @@ pub fn run(
         };
         let _ = ledger.work_update(&holder, work, &input, None, None, false)?;
     }
-    one(recorded)
+    let mut out = json!(recorded);
+    // The PR was opened before this review.
+    if found.iter().any(|f| f.out_of_date.is_some())
+        && let Some(pr) = item.pr_ref.as_deref()
+        && let Err(e) = same_steps(ledger, db, &item, pr, &head)
+    {
+        out["pr_body_error"] = json!(ErrorBody::from_cli(&e).message);
+    }
+    one(out)
 }
 
 /// `verify`'s: its open findings keep the lane out of ready, so no `queue run` starts it on a fix.

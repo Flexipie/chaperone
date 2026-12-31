@@ -356,6 +356,9 @@ pub struct LaneFinding {
     pub kind: Option<String>,
     /// Set only when a reviewer of another tool is among those that found it.
     pub found_by: Option<Vec<String>>,
+    /// What the code does now, of a line in a file agents may not edit ([`crate::off_limits`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_date: Option<String>,
 }
 
 impl LaneFinding {
@@ -372,12 +375,13 @@ impl LaneFinding {
         start.is_some_and(|start| start.eq_ignore_ascii_case("owner:"))
     }
 
-    /// Its fix is a comment or doc edit, not code (#521).
+    /// Its fix is a comment or doc edit, not code (#521), and the lane may make it.
     pub fn wording(&self) -> bool {
         let light = ["nit", "convention"].contains(&self.severity.as_str());
         let of_docs = (light || self.check == "pr_review")
             && self.path.as_deref().is_some_and(crate::tidy::is_doc);
-        let own = self.check != "plan_check" && self.same_as.is_none();
+        let own =
+            self.check != "plan_check" && self.same_as.is_none() && self.out_of_date.is_none();
         own && (of_docs || self.kind.as_deref() == Some("comment"))
     }
 }
@@ -1923,6 +1927,10 @@ pub(crate) fn findings_where(
                     (SELECT json_extract(j.value, '$.found_by')
                        FROM events e, json_each(e.payload_json, '$.findings') j
                       WHERE e.id = f.check_event_id
+                        AND json_extract(j.value, '$.finding_key') = f.finding_key),
+                    (SELECT json_extract(j.value, '$.out_of_date')
+                       FROM events e, json_each(e.payload_json, '$.findings') j
+                      WHERE e.id = f.check_event_id
                         AND json_extract(j.value, '$.finding_key') = f.finding_key)
                FROM findings f WHERE lane_id = ?1 AND ({raised}) ORDER BY id",
         blocking()
@@ -1953,6 +1961,7 @@ pub(crate) fn findings_where(
             found_by: r
                 .get::<_, Option<String>>(21)?
                 .and_then(|names| serde_json::from_str(&names).ok()),
+            out_of_date: r.get(22)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

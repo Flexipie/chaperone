@@ -5,6 +5,7 @@ use std::path::Path;
 
 use chaperone_core::checks::{FITS, THREADS_WAIVER};
 use chaperone_core::git::ChangedFile;
+use chaperone_core::glob::glob;
 use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
@@ -14,7 +15,6 @@ use serde_json::{Value, json};
 
 use crate::checks::{lane_pipeline, refuse, run_diff};
 use crate::cli::ActorArgs;
-use crate::entry::glob;
 use crate::fits::{Fits, Pair, Pr, default_base, message};
 use crate::high_risk;
 use crate::output::{CliError, Outcome};

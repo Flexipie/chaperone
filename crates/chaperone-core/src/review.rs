@@ -32,6 +32,7 @@ use crate::git::ChangedFile;
 use crate::ledger::{
     Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal,
 };
+use crate::off_limits;
 use crate::pipeline::{Check, Cli, Pipeline, Runner};
 use crate::runner::{self, Agent, Answer, Ask, Run, RunError};
 use crate::standing;
@@ -142,6 +143,8 @@ pub struct Facts {
     /// The paths of `files` its `skip` names: left out of the files and
     /// diffs every session is shown.
     pub skipped: Vec<String>,
+    /// Its `no_edit` globs, the files agents may not edit ([`off_limits`]).
+    pub no_edit: Vec<String>,
 }
 
 /// What changed since the lane's last reviewed commit.
@@ -675,6 +678,8 @@ struct Item {
     line: Option<u64>,
     #[serde(default)]
     yes_is_bug: bool,
+    #[serde(default)]
+    out_of_date: Option<String>,
 }
 
 /// A lens's answer as findings, or why it is none: anything but the
@@ -703,6 +708,9 @@ pub fn findings(lens: &str, output: Value) -> Result<Vec<Finding>, String> {
         if severity == "question" && f.yes_is_bug {
             severity = "risk".into();
             rest.insert("raised_as".into(), json!("question"));
+        }
+        if let Some(now) = f.out_of_date {
+            rest.insert(off_limits::FIELD.into(), json!(now));
         }
         out.push(Finding {
             finding_key: key,
@@ -827,9 +835,14 @@ pub fn run(
         true => OWNER_FINDINGS,
         false => "",
     };
-    let change = change + owner + QUESTIONS;
-    let (schema, lean_schema, cost_schema) = (schema(), lean_schema(), backend::schema());
-    let high_risk_schema = standing::asked(self::schema());
+    let change = change + owner + QUESTIONS + &off_limits::section(facts);
+    let [schema, lean_schema, cost_schema, high_risk_schema] = [
+        schema(),
+        lean_schema(),
+        backend::schema(),
+        standing::asked(schema()),
+    ]
+    .map(|s| off_limits::asked(s, "findings", facts));
     let (said, one_way) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
     let mut lenses: Vec<Lens> = std::thread::scope(|s| {
         let threads: Vec<_> = planned
@@ -887,6 +900,7 @@ pub fn run(
     })?;
     let mut nits = facts.max_nits.unwrap_or(usize::MAX);
     for found in lenses.iter_mut().filter_map(|l| l.outcome.as_mut().ok()) {
+        off_limits::settle(found.iter_mut(), facts);
         found.retain(|f| {
             let kept = f.severity != "nit" || nits > 0;
             if f.severity == "nit" {
@@ -1129,6 +1143,9 @@ pub struct Ruling {
     pub why: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_as: Option<String>,
+    /// The extra reviewers' check's, as [`off_limits`] has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_date: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1190,7 +1207,12 @@ pub fn recheck(
         })
         .collect();
     let shown = format!(
-        "{change}{bars}\n## The findings the fix was meant to answer\n\n{}",
+        "{change}{bars}{}\n## The findings the fix was meant to answer\n\n{}",
+        if raises {
+            off_limits::section(facts)
+        } else {
+            String::new()
+        },
         fenced("jsonl", &lines)
     );
     let prompt = prompt(p, "", &facts.smoke, &shown);
@@ -1208,6 +1230,7 @@ pub fn recheck(
         if let Some(required) = schema["required"].as_array_mut() {
             required.push(json!("findings"));
         }
+        schema = off_limits::asked(schema, "findings", facts);
     }
     schema["properties"]["rulings"] = json!({"type": "array", "items": {
         "type": "object",
@@ -1245,6 +1268,7 @@ pub fn recheck(
                 ));
             }
         }
+        off_limits::settle(&mut found, facts);
         outside_fix(&mut found, facts, own_lines);
         let rulings = json!({"rulings": out.remove("rulings")});
         let Rulings { rulings } =
@@ -2924,7 +2948,7 @@ fn rule(ledger: &Ledger, actor: &Actor, id: i64, payload: &Payload) -> Checked<(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const PIPELINE: &str = r#"
@@ -2942,7 +2966,7 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
         Pipeline::load_with_prompts(src, &[("p.md", "P")]).unwrap()
     }
 
-    fn facts(diff: String) -> Facts {
+    pub(crate) fn facts(diff: String) -> Facts {
         let file = |path: &str, lines: Option<u64>| ChangedFile {
             path: path.into(),
             added: lines,
@@ -2967,6 +2991,7 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             notes: None,
             max_nits: None,
             skipped: Vec::new(),
+            no_edit: Vec::new(),
         }
     }
 

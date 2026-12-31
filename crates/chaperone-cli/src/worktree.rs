@@ -7,13 +7,13 @@ use std::path::Path;
 use std::time::Instant;
 
 use chaperone_core::git::{BASES, Failure, base_commit, git};
+use chaperone_core::glob::glob;
 use chaperone_core::risk::Tier;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checks::executable;
-use crate::entry::glob;
 
 /// The ref lives in the lane's clone, so this is a speed bump, not a guarantee.
 pub const REPO_PROFILE: &str = ".chaperone/profile.toml";
@@ -785,6 +785,7 @@ pub struct ReviewNotes {
     pub text: String,
     pub skip: Vec<String>,
     pub max_nits: Option<usize>,
+    pub no_edit: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -793,6 +794,10 @@ struct Front {
     #[serde(default)]
     skip: Vec<String>,
     max_nits: Option<usize>,
+    /// The files agents may not edit: a finding that only says a line there is out of date goes in
+    /// the PR text and does not block ([`chaperone_core::off_limits`]).
+    #[serde(default)]
+    no_edit: Vec<String>,
 }
 
 /// Refuses by name, so a bad REVIEW.md never reads as none.
@@ -822,6 +827,7 @@ pub fn review_notes(
         text: found.text,
         skip: front.skip,
         max_nits: front.max_nits,
+        no_edit: front.no_edit,
     }))
 }
 

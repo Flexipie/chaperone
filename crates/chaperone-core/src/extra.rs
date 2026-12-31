@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::checks::{BODY_CHARS, NON_BLOCKING_SEVERITIES, NOTE_CHARS};
 use crate::child::{self, Done, Failed};
 use crate::ledger::{Evidence, Finding, Ledger, LedgerError, redact_text};
+use crate::off_limits;
 use crate::pipeline::{Check, Runner};
 use crate::queue::LANE_REPO;
 use crate::review::{self, FRESH, Facts, Lens, Plan, Planned, Review, Ruling, SEVERITIES};
@@ -614,7 +615,7 @@ pub fn confirm(
         review::lens_change(facts).0,
         lines(&standing),
         lines(&offered)
-    );
+    ) + &off_limits::section(facts);
     let check = Check {
         runner: own.check.runner.clone(),
         prompt: CHECK.into(),
@@ -655,6 +656,7 @@ pub fn confirm(
             },
         }}},
     });
+    let schema = off_limits::asked(schema, "rulings", facts);
     let prompt = review::prompt(&session, &facts.goal, &Value::Null, &shown);
     let checked = review::one(&session, claude, dir, prompt, &schema, store, |out| {
         let rulings = review::rulings(out)?;
@@ -668,7 +670,7 @@ pub fn confirm(
         }
         Ok(rulings)
     })?;
-    let repeats = store_confirmed(&checked, &offered, &standing, earlier, review)?;
+    let repeats = store_confirmed(&checked, &offered, &standing, earlier, review, facts)?;
     for r in checked.outcome.iter().flatten() {
         let found = rows
             .iter_mut()
@@ -698,6 +700,7 @@ fn store_confirmed<'a>(
     standing: &[Value],
     earlier: &'a [Finding],
     review: &mut Review,
+    facts: &Facts,
 ) -> io::Result<BTreeMap<String, &'a Finding>> {
     let mut repeats = BTreeMap::new();
     let key = |f: &Value| f["finding_key"].as_str().unwrap_or_default().to_string();
@@ -739,6 +742,9 @@ fn store_confirmed<'a>(
             f.severity = "risk".into();
             f.rest.insert("raised_as".into(), json!("question"));
         }
+        f.rest
+            .insert(off_limits::FIELD.into(), json!(r.out_of_date));
+        off_limits::settle([&mut f], facts);
         let to = stored_as.entry(root).or_insert(r.key.clone());
         let own = review
             .lenses
@@ -754,6 +760,7 @@ fn store_confirmed<'a>(
             if blocks(&f.severity) && !blocks(&first.severity) {
                 let own = std::mem::replace(&mut first.severity, f.severity);
                 first.rest.entry("raised_as").or_insert(json!(own));
+                first.rest.remove(off_limits::FIELD);
             }
             continue;
         }

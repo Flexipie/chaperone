@@ -166,7 +166,9 @@ pub enum RunKind {
     Tests,
     /// One fresh session on the commit's diff in that checkout, which also
     /// decides whether it should merge, beside one for each review the base
-    /// profile requires; after a fix, a session that rechecks what was open
+    /// profile requires; after a fix, a session that rechecks what was open. The base branch's
+    /// `REVIEW.md` may name in its front matter `no_edit`, globs of the files agents may not edit:
+    /// a finding that only says a line there is out of date goes in the PR text and blocks nothing
     Review,
     /// One more fresh session on a high-risk commit, which `queue run` starts once the lane is
     /// ready; after that only on what changed since, and on its own findings still open

@@ -30,6 +30,7 @@ use chaperone_core::extra::{self, Reviewer};
 use chaperone_core::full_send::{Under, UnreadFix, Waived};
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::github;
+use chaperone_core::glob::glob;
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge;
 use chaperone_core::pipeline::{self, Check, Fact, FactBundle, Pipeline};
@@ -51,7 +52,6 @@ use sha2::{Digest, Sha256};
 use crate::cli::{
     AttentionCmd, CheckCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind, WaiveKind,
 };
-use crate::entry::glob;
 use crate::fits::default_base;
 use crate::high_risk;
 use crate::hook::starts_review;
@@ -1718,7 +1718,30 @@ fn by_hand(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliEr
     })
 }
 
-/// Writes the body `pr open` gave `pr` again when its steps by hand are not the card's.
+/// The lines the lane's reviews found out of date in files agents may not edit, each once.
+fn out_of_date(ledger: &Ledger, work: i64) -> Result<String, CliError> {
+    let (mut seen, mut lines) = (BTreeSet::new(), Vec::new());
+    for f in ledger.lane_findings(work)?.into_iter().rev() {
+        let unsettled = ["open", "verified", "disputed"].contains(&f.status.as_str());
+        let (Some(now), Some(path), Some(line)) = (f.out_of_date, f.path, f.line) else {
+            continue;
+        };
+        if unsettled && seen.insert((path.clone(), line)) {
+            lines.push(format!("- `{path}:{line}`: {}. Now: {now}\n", f.title));
+        }
+    }
+    lines.reverse();
+    Ok(match lines.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\nOut of date, in files agents may not edit:\n{}",
+            lines.concat()
+        ),
+    })
+}
+
+/// Writes the body `pr open` gave `pr` again when its steps by hand are not the card's, or it
+/// lacks a line [`out_of_date`] has.
 pub(crate) fn same_steps(
     ledger: &Ledger,
     db: &Path,
@@ -1739,6 +1762,7 @@ pub(crate) fn same_steps(
         true => !body.contains(BY_HAND_HEAD),
         false => body.contains(&(hand + "\n")),
     };
+    let same = same && body.contains(&out_of_date(ledger, item.id)?);
     if same || !body.contains(MADE_BY) {
         return Ok(());
     }
@@ -1797,6 +1821,7 @@ fn pr_body(
         body += &format!("Closes {}#{n}\n\n", if local { "" } else { repo });
     }
     let hand = by_hand(ledger, item, head)?;
+    let stale = out_of_date(ledger, item.id)?;
     let mut reviewed = String::new();
     if let Some((_, v)) = verdict::newest(ledger, item.id, verdict::EVENT_CHECK, head)? {
         let why = v
@@ -1890,7 +1915,11 @@ fn pr_body(
     let mut seen = BTreeSet::new();
     let (mut blocking, mut listed) = (Vec::new(), Vec::new());
     for f in ledger.lane_findings(item.id)?.into_iter().rev() {
-        if f.check != "review" || f.same_as.is_some() || !seen.insert(f.finding_key.clone()) {
+        if f.check != "review"
+            || f.same_as.is_some()
+            || f.out_of_date.is_some()
+            || !seen.insert(f.finding_key.clone())
+        {
             continue;
         }
         let unsettled = ["open", "verified", "disputed"].contains(&f.status.as_str());
@@ -2020,7 +2049,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{stale}{open}\n\
          {MADE_BY}\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -4085,6 +4114,7 @@ pub(crate) fn change(
         stack,
         skipped,
         max_nits: notes.as_ref().and_then(|n| n.max_nits),
+        no_edit: notes.as_ref().map_or(Vec::new(), |n| n.no_edit.clone()),
         notes: notes.map(|n| n.text),
     };
     Ok((checkout, facts))

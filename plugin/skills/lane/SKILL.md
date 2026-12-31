@@ -51,6 +51,7 @@ starts `Chaperone (` says to do next, do.
    what changes for the owner, not how it is built. Store it again when a fix makes it untrue.
 8. `chaperone verify --work $2 --hand-off --smoke smoke-$2.sh`, with `run_in_background: true`, its output not piped or
    redirected. End the turn and commit nothing while it runs. It opens the PR and hands off once CI is green. Stopped: fix
-   each finding a user or production would meet, prove the wrong ones wrong, verify again. "review not complete" needs no
+   each finding a user or production would meet, prove the wrong ones wrong, verify again. One with `out_of_date` (a line
+   in a file agents may not edit) goes in the PR text by itself: no fix, no question. "review not complete" needs no
    new commit.
 9. Once the PR is open, never amend or rebase. Fix or answer each review thread.

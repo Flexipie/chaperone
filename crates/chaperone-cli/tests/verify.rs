@@ -2709,6 +2709,161 @@ fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     assert_eq!(lane.review()["carried_by"], "after_review");
 }
 
+/// `main` gets a doc and a `REVIEW.md` that says agents may not edit it, and `feat` goes on from there.
+fn off_limits(l: &Lane) {
+    let front = b"+++\nno_edit = [\"docs/spec.md\"]\nmax_nits = 0\n+++\nNotes.\n";
+    let files: &[(&str, &[u8])] = &[("REVIEW.md", front), ("docs/spec.md", b"one\ntwo\n")];
+    git(&l.wt, &["checkout", "-q", "main"], &[]);
+    git(&l.wt, &["add", "."], files);
+    git(&l.wt, &["commit", "-qm", "rules"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "main"];
+    git(&l.wt, &main, &[]);
+    if !git(&l.wt, &["remote"], &[]).is_empty() {
+        git(&l.wt, &["push", "-q", "origin", "main"], &[]);
+    }
+    git(&l.wt, &["checkout", "-q", "feat"], &[]);
+    git(&l.wt, &["rebase", "-q", "main"], &[]);
+}
+
+/// A finding on line `line` of docs/spec.md that says only that the line is out of date.
+fn stale(severity: &str, line: u64) -> Value {
+    json!({"severity": severity, "title": format!("line {line} is old"), "body": "b",
+        "path": "docs/spec.md", "line": line, "out_of_date": format!("it adds {line}")})
+}
+
+fn kinded(mut finding: Value, kind: &str) -> Value {
+    finding["kind"] = json!(kind);
+    finding
+}
+
+const STALE: &str = "Out of date, in files agents may not edit:\n";
+
+#[test]
+fn a_line_out_of_date_in_a_file_agents_may_not_edit_is_in_the_pr_text_and_blocks_nothing() {
+    let lane = tail_lane_on("");
+    off_limits(&lane);
+    let found = json!([
+        kinded(stale("risk", 1), "rule"),
+        kinded(stale("nit", 2), "comment")
+    ]);
+    script(&lane, &lean("yes", found, json!([])));
+    lane.words();
+    lane.next_head();
+    let one = titled(&lane, "line 1 is old");
+    assert_eq!(
+        (&one["severity"], &one["blocks"], &one["status"]),
+        (&json!("improvement"), &json!(false), &json!("open"))
+    );
+    assert_eq!(lane.review()["findings"][0]["raised_as"], "risk");
+    let prompt = &lane.prompts("# Review and merge verdict")[0];
+    assert!(prompt.contains("## Files agents may not edit"), "{prompt}");
+    let lines = format!(
+        "{STALE}- `docs/spec.md:1`: line 1 is old. Now: it adds 1\n\
+         - `docs/spec.md:2`: line 2 is old. Now: it adds 2\n"
+    );
+    let text =
+        |name: &str| std::fs::read_to_string(lane.dir.path().join("bin").join(name)).unwrap();
+    let body = text("body");
+    assert!(body.contains(&lines), "{body}");
+    assert!(!body.contains("Open findings"), "{body}");
+
+    commit_lib(&lane, "a\nb\nc\n");
+    lane.next_head();
+    assert_eq!(lane.review()["carried_by"], "after_review");
+    let patched: Value = serde_json::from_str(&text("patched")).unwrap();
+    assert!(
+        patched["body"].as_str().unwrap().contains(&lines),
+        "{patched}"
+    );
+}
+
+#[test]
+fn a_lane_cannot_make_a_file_off_limits_and_its_own_edit_of_one_blocks() {
+    let runs = lean("yes", json!([kinded(stale("risk", 1), "rule")]), json!([]));
+    for on_base in [false, true] {
+        let lane = claimed_on(runs.clone(), "");
+        if on_base {
+            off_limits(&lane);
+        }
+        lane.plan("1. do it\n");
+        let own: &[(&str, &[u8])] = &[
+            ("REVIEW.md", b"+++\nno_edit = [\"docs/**\"]\n+++\n"),
+            ("docs/spec.md", b"mine\n"),
+        ];
+        let own = if on_base { &own[1..] } else { &own[..1] };
+        git(&lane.wt, &["add", "."], own);
+        lane.commit();
+        lane.smoke();
+        let out = lane.verify();
+        assert_eq!(out["stopped"]["check"], "review", "{on_base}: {out}");
+        let kept = titled(&lane, "line 1 is old");
+        assert_eq!(
+            (&kept["severity"], &kept["blocks"]),
+            (&json!("risk"), &json!(true))
+        );
+        assert!(kept.get("out_of_date").is_none(), "{kept}");
+    }
+}
+
+#[test]
+fn a_recheck_that_finds_a_line_out_of_date_there_leaves_the_lane_free() {
+    let runs = lean("yes", risk("r"), json!([]));
+    let lane = claimed_on(runs.clone(), "");
+    off_limits(&lane);
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"]["check"], "review");
+    let r = titled(&lane, "r");
+    commit_lib(&lane, "a\nfix\n");
+    lane.smoke();
+    recheck_raising(
+        &lane,
+        &runs,
+        &[(&r, "fixed")],
+        json!([stale("risk", 2)]),
+        "yes",
+    );
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let prompt = &lane.prompts("# Recheck the fix")[0];
+    assert!(prompt.contains("## Files agents may not edit"), "{prompt}");
+    let found = titled(&lane, "line 2 is old");
+    assert_eq!(found["severity"], "improvement");
+    assert_eq!(found["out_of_date"], "it adds 2");
+}
+
+/// The stand-in's finding, which the check of it says is only this, and the high-risk review's,
+/// which comes after the PR is open.
+#[test]
+fn every_review_of_a_high_risk_change_may_find_such_a_line() {
+    let lane = tail_lane_on(HIGH);
+    off_limits(&lane);
+    let mut other = stale("risk", 1);
+    other.as_object_mut().unwrap().remove("out_of_date");
+    let key = found_key("claude", "docs/spec.md", "line 1 is old");
+    let mut runs = checking(seconded(clean(), json!([other])), &[]);
+    let ruled = json!({"rulings": [{"key": key, "verdict": "verified", "why": "docs/spec.md:1",
+        "same_as": null, "out_of_date": "it adds 1"}]});
+    runs[0] = says(CHECKS, ruled);
+    let answer = says(HIGH_RISK, json!({"findings": [stale("risk", 2)]}));
+    runs.as_array_mut().unwrap().insert(0, answer);
+    script(&lane, &runs);
+    lane.words();
+    lane.next_head();
+    let at = lane.dir.path().join("bin");
+    let body = std::fs::read_to_string(at.join("body")).unwrap();
+    let first = format!("{STALE}- `docs/spec.md:1`: line 1 is old. Now: it adds 1\n");
+    assert!(body.contains(&first), "{body}");
+
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(1);
+    assert!(lane.is_ready());
+    assert_eq!(lane.high("line 2 is old")["blocks"], false);
+    let log = std::fs::read_to_string(at.join("gh.log")).unwrap();
+    let both = first + "- `docs/spec.md:2`: line 2 is old. Now: it adds 2\n";
+    assert!(log.contains(&both), "{log}");
+}
+
 #[test]
 fn a_review_runs_its_pipelines_model_and_effort_and_records_them() {
     let (model, effort) = ("claude-opus-5-6", json!("high"));
@@ -5636,7 +5791,7 @@ fn tail_lane_on(rules: &str) -> Lane {
 case "$1 $2" in
 "pr create") cat > {at}/body; [ ! -e {at}/during ] || sh {at}/during; echo https://github.com/o/r/pull/7;;
 "api graphql") cat {at}/pr.json; [ ! -e {at}/once ] || rm {at}/pr.json;;
-"api repos/o/r/pulls/7") cat > /dev/null; [ "$3" != --jq ] || exec cat {at}/body; [ ! -e {at}/nopatch ] || exit 1;;
+"api repos/o/r/pulls/7") cat > {at}/patched; [ "$3" != --jq ] || exec cat {at}/body; [ ! -e {at}/nopatch ] || exit 1;;
 "run view") [ ! -e {at}/log ] || exec cat {at}/log
   printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
 "run rerun") [ ! -e {at}/norerun ] || {{ echo no rights >&2; exit 1; }};;
