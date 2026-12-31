@@ -349,7 +349,7 @@ pub struct LaneFinding {
     pub fixed_in: Option<String>,
     /// `<event>/<key>` of the earlier finding the verifier ruled it repeats.
     pub same_as: Option<String>,
-    /// Its body was cut to 600 characters; false where the review that
+    /// Its body was cut, to 4,000 characters or a daisy one to 600; false where the review that
     /// raised it did not say.
     pub body_truncated: bool,
     /// `comment`, `rule`, ... as a lean review gives it.

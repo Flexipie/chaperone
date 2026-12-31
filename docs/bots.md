@@ -38,7 +38,7 @@ The timer's `queue run` queues a run when `every_days` have passed since the las
 `bots run`, and at once for a bot that never ran there. A machine that slept past several times queues one run, and the next is counted from
 that one. A run you removed from the queue still counts as the last. A due run waits, and `waits` says for what, while
 
-- an earlier run of the bot in that repo is not over, on any machine that can be read;
+- an earlier run of the bot in that repo is not over, on any machine that can be read. One that did not start is over;
 - the PR of one is still open, or GitHub does not say whether it is;
 - another machine runs the bot in that repo, or may and was not read.
 
@@ -67,13 +67,20 @@ The count is the Claude Code hook's, so a lane in another CLI is not stopped.
 limits, the cap of ready PRs, `queue pause`), but for no plan of the repo's orchestrator. The repo's level is told as `will_not_start` when
 it holds the run. `queue move` and `queue remove` work on it by its key.
 
-The key is `bot/<bot>-<yymmddhhmmssmmm>/<owner>/<repo>#1`, with the millisecond it was queued in UTC. The lane is named by the first 40
-characters after `bot/`, so the time is always in its name, however long the repo's is. `spawn` takes it as it takes an issue's key and gives the
-title it was called with. What `spawn` or anyone else says the work is does not count: `work create` with such a key stores the source `bot`,
+The key is `bot/<bot>-<yymmddhhmmssmmm>/<owner>/<repo>#1`, with the millisecond it was queued in UTC. herdr takes an agent name of 1 to 32
+characters that starts with a letter and has no dot, so `spawn` calls a lane whose name does not fit
+`lane-<its first 18 characters>-<8 of its sha256>`: two runs get two names, however long the repo's is. `spawn` takes the key as it takes an
+issue's key and gives the title it was called with. What `spawn` or anyone else says the work is does not count: `work create` with such a key stores the source `bot`,
 the title Chaperone ships and the repo it was queued for, and the first claim stores the task Chaperone ships. A key that `bots run` did not
 queue is refused. The lane gets its task when its session starts, and its reviewers read the same text.
 
 `spawn` for a repo whose tracker is `daisy` asks daisy for the key and refuses it: no bot runs there.
+
+A run whose agent did not come up, or took no prompt for two minutes, has the result `it has not started yet: ` and why. The next `queue run`
+tries once more; when that fails too it did not start: its result is `it did not start: ` and why, it takes no place in the limits and holds
+nothing back. One whose agent shows a prompt of its own can still start once you answer that, so it keeps its place.
+A run that took no prompt before its lease of a day was over did not start either, whatever its agent does. The next run that is
+queued takes one that did not start out of the queue, or cancels it once its lease of a day is over.
 
 An older Chaperone shows the item as one its orchestrator must plan first, so it never starts it.
 

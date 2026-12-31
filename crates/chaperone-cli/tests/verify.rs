@@ -701,6 +701,42 @@ fn a_blocking_finding_stops_verify_before_the_verdict() {
     }
 }
 
+/// The lane and the recheck read all of a long finding, its secrets redacted (#873).
+#[test]
+fn a_long_finding_reaches_the_lane_and_the_recheck_whole() {
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let body = |token: &str| {
+        format!(
+            "{} {token} Fix: the last words",
+            "how it fails ".repeat(140)
+        )
+    };
+    let mut found = risk("long");
+    found[0]["body"] = json!(body(&secret));
+    let runs = lean("no", found, json!([]));
+    let lane = lane(runs.clone());
+    lane.smoke();
+    let shown = lane.verify()["stopped"]["findings"][0]["body"].clone();
+    let shown = shown.as_str().unwrap();
+    let (start, end) = shown.split_once("[redacted:").unwrap();
+    assert!(
+        start.len() > 1800 && end.ends_with("Fix: the last words"),
+        "{shown}"
+    );
+    assert!(!shown.contains(&secret), "{shown}");
+    let f = titled(&lane, "long");
+    assert_eq!(
+        (&f["body"], &f["body_truncated"]),
+        (&json!(shown), &json!(false))
+    );
+    commit_lib(&lane, "a\nfixed\n");
+    lane.smoke();
+    recheck_raising(&lane, &runs, &[(&f, "fixed")], json!([]), "yes");
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let prompt = &lane.prompts("# Recheck the fix")[0];
+    assert!(prompt.contains(shown), "{prompt}");
+}
+
 /// A finding the owner waived and then overturned shows the overturn's
 /// reason at the next review stop, not the waiver's.
 #[test]
@@ -5345,7 +5381,7 @@ fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
 
 fn finds_after(lane: &Lane, name: &str, first: &str, found: &[(&str, &str)]) {
     let found = found.iter().map(|(severity, title)| {
-        json!({"severity": severity, "title": title, "body": "b".repeat(601), "path": "/repo/lib.rs",
+        json!({"severity": severity, "title": title, "body": "b".repeat(4001), "path": "/repo/lib.rs",
             "line": 1})
     });
     let text = json!({"findings": found.collect::<Vec<_>>()}).to_string();

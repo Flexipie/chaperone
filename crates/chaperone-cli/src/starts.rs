@@ -10,7 +10,7 @@ use chaperone_core::checks::NOTE_CHARS;
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::{agents, prompt_agent};
-use chaperone_core::queue::{TRIES, Unprompted};
+use chaperone_core::queue::{DIALOG, TRIES, Unprompted};
 use serde_json::{Value, json};
 
 use crate::output::CliError;
@@ -29,38 +29,46 @@ fn status<'a>(agents: &'a Value, lane: &Unprompted) -> Option<&'a str> {
     agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"))
 }
 
-pub fn retry(ledger: &Ledger) -> Result<HashSet<i64>, CliError> {
-    let mut prompted = HashSet::new();
+fn prompt(lane: &Unprompted) -> Result<(), String> {
+    prompt_agent(OsStr::new("herdr"), &lane.agent, &lane.prompt())
+}
+
+/// The lanes `watch` looks at once more, and whether herdr refused the prompt of each.
+pub fn retry(ledger: &Ledger) -> Result<HashMap<i64, bool>, CliError> {
+    let mut tried = HashMap::new();
     let lanes = ledger.queue_unprompted()?;
-    let again: Vec<_> = lanes.iter().filter(|l| l.failed > 0).collect();
+    let again: Vec<_> = lanes.iter().filter(|l| l.failed > 0 || l.asks).collect();
     if again.is_empty() {
-        return Ok(prompted);
+        return Ok(tried);
     }
     let Ok(agents) = agents(OsStr::new("herdr")) else {
-        return Ok(prompted);
+        return Ok(tried);
     };
     for lane in again.into_iter().filter(|l| l.failed < TRIES) {
-        if matches!(status(&agents, lane), Some("idle" | "done"))
-            && !setting_up(lane)
-            && prompt_agent(OsStr::new("herdr"), &lane.agent, &lane.prompt()).is_ok()
-        {
-            prompted.insert(lane.work_id);
-        }
+        let refused = match status(&agents, lane) {
+            Some("working") => continue,
+            Some("blocked") if lane.asks => continue,
+            Some("idle" | "done") if setting_up(lane) => continue,
+            Some("idle" | "done") => prompt(lane).is_err(),
+            _ => false,
+        };
+        tried.insert(lane.work_id, refused);
     }
-    Ok(prompted)
+    Ok(tried)
 }
 
 pub fn watch(
     ledger: &Ledger,
     actor: &Actor,
-    prompted: &HashSet<i64>,
+    mut tried: HashMap<i64, bool>,
 ) -> Result<Vec<Value>, CliError> {
     let secs = quiet_secs();
     let (mut quiet, mut left, mut failed) = (HashMap::new(), HashSet::new(), Vec::new());
     loop {
         let mut lanes = ledger.queue_unprompted()?;
         lanes.retain(|l| {
-            let due = l.failed == 0 || l.failed < TRIES && prompted.contains(&l.work_id);
+            let due =
+                l.failed == 0 && !l.asks || l.failed < TRIES && tried.contains_key(&l.work_id);
             due && !left.contains(&l.work_id)
         });
         if lanes.is_empty() {
@@ -72,7 +80,7 @@ pub fn watch(
         for lane in &lanes {
             let status = status(&agents, lane);
             let what = match status {
-                Some("blocked") => Some("its agent shows a prompt of its own".to_string()),
+                Some("blocked") => Some(DIALOG.to_string()),
                 Some("working") => None,
                 _ if setting_up(lane) => None,
                 _ => {
@@ -80,9 +88,20 @@ pub fn watch(
                     if since.elapsed() < Duration::from_secs(secs) {
                         continue;
                     }
-                    Some(match status {
-                        Some(_) => format!("its agent took no prompt and did nothing for {secs}s"),
-                        None => format!("no agent {} ran for {secs}s", lane.agent),
+                    // Asked again only now, so that a short outage of herdr is no failed try.
+                    let again = status.is_some() && tried.get(&lane.work_id) == Some(&true);
+                    let refused = again.then(|| prompt(lane));
+                    if let Some(Ok(())) = refused {
+                        tried.insert(lane.work_id, false);
+                        quiet.remove(&lane.work_id);
+                        continue;
+                    }
+                    Some(match (refused, status) {
+                        (Some(Err(why)), _) => format!("herdr refused its prompt twice: {why}"),
+                        (_, Some(_)) => {
+                            format!("its agent took no prompt and did nothing for {secs}s")
+                        }
+                        (_, None) => format!("no agent {} ran for {secs}s", lane.agent),
                     })
                 }
             };
@@ -131,9 +150,12 @@ fn setting_up(lane: &Unprompted) -> bool {
         let text = text.unwrap_or_default();
         text.contains("worktree-setup: done") || text.contains("worktree-setup: failed")
     };
-    let panes = crate::orchestrate::rows("pane").unwrap_or_default();
+    let Ok(panes) = crate::orchestrate::rows("pane") else {
+        return true;
+    };
     let mut own = panes
         .iter()
-        .filter(|p| p["workspace_id"] == lane.session.as_str());
-    !own.any(ended)
+        .filter(|p| p["workspace_id"] == lane.session.as_str())
+        .peekable();
+    own.peek().is_some() && !own.any(ended)
 }

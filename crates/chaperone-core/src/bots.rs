@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::checks::{Recorded, recorded};
 use crate::ledger::{Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal};
-use crate::queue::{MERGED, TRIES};
+use crate::queue::{DIALOG, LAPSED, MERGED, NO_PROMPT, TRIES};
 use crate::usage::FRESH;
 use crate::work::{CreateInput, IS_HANDOFF, WorkItem, repo_slug_ok};
 
@@ -14,6 +14,9 @@ pub const SOURCE: &str = "bot";
 
 /// How the reason of a run that was stopped for it starts; what went wrong follows.
 pub const UNCOUNTED: &str = "its tokens could not be counted: ";
+
+/// How the reason of a run whose agent never took its prompt starts; why follows.
+const UNSTARTED: &str = "it did not start: ";
 
 #[derive(Debug)]
 pub struct Bot {
@@ -37,8 +40,8 @@ pub fn named(id: &str) -> Result<&'static Bot, Refusal> {
 }
 
 /// `bot/<id>-<yymmddhhmmssmmm>/<owner>/<repo>#1`, `at` in UTC. The owner's `spawn` takes it as an
-/// issue's key, and names the lane by its first 40 characters after `bot/`: the time is among them
-/// however long the repo's name is.
+/// issue's key, and names the lane by what is after `bot/`: two times give two names
+/// however long the repo's is.
 pub fn run_key(repo: &str, bot: &Bot, at: &str) -> String {
     let digits: String = at.chars().filter(char::is_ascii_digit).collect();
     format!("{SOURCE}/{}-{}/{repo}#1", bot.id, &digits[2..17])
@@ -95,6 +98,36 @@ pub(crate) fn holds(conn: &Connection, id: &str) -> Result<Option<String>, Ledge
     }))
 }
 
+/// A run that is a lane whose agent took no prompt, and whose start failed or whose lease is over.
+pub(crate) struct Unstarted {
+    pub work_id: i64,
+    key: String,
+    why: String,
+    /// Nothing prompts its agent any more.
+    pub over: bool,
+}
+
+pub(crate) fn unstarted(conn: &Connection) -> Result<Vec<Unstarted>, LedgerError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT l.id, l.source_id,
+           coalesce(json_extract(e.payload_json, '$.why'), 'its agent took no prompt before its lease was over'),
+           coalesce({LAPSED}, 0) OR sum(json_extract(e.payload_json, '$.why') NOT LIKE '{DIALOG}%') >= {TRIES} OR NOT EXISTS (SELECT 1 FROM events WHERE kind = 'queue.started'
+             AND at >= l.claimed_at AND json_extract(payload_json, '$.work_id') = l.id), max(e.id)
+         FROM lanes l LEFT JOIN events e ON e.kind = 'queue.failed'
+           AND json_extract(e.payload_json, '$.work_id') = l.id AND e.at >= l.claimed_at
+         WHERE l.source = 'bot' AND {NO_PROMPT} AND (e.id IS NOT NULL OR {LAPSED}) GROUP BY l.id"
+    ))?;
+    let runs = stmt.query_map([], |r| {
+        Ok(Unstarted {
+            work_id: r.get(0)?,
+            key: r.get(1)?,
+            why: r.get(2)?,
+            over: r.get(3)?,
+        })
+    })?;
+    Ok(runs.collect::<rusqlite::Result<_>>()?)
+}
+
 /// One run of a bot, queued or a lane.
 #[derive(Debug)]
 pub struct BotRun {
@@ -106,14 +139,16 @@ pub struct BotRun {
     pub merged: bool,
     /// What its newest handoff says.
     pub said: Option<String>,
-    /// Why it does not start any more.
+    /// Why it does not start any more, or did not.
     pub error: Option<String>,
+    /// Why it has not started yet, though it still may.
+    pub late: Option<String>,
     /// The new tokens of its lane, None when none are recorded.
     pub tokens: Option<i64>,
     /// None: it was queued without one.
     pub token_limit: Option<i64>,
-    /// The reason of its cancel, when that is [`UNCOUNTED`].
-    pub uncounted: Option<String>,
+    /// The reason of its cancel, when Chaperone gave it: [`UNCOUNTED`] or that it did not start.
+    pub why_cancelled: Option<String>,
 }
 
 /// What an open run with a limit has used of it.
@@ -200,6 +235,11 @@ impl Ledger {
     pub fn bot_runs(&self) -> Result<Vec<BotRun>, LedgerError> {
         let asks = self.bot_asks()?;
         let limit = |key: &str| asks.iter().rfind(|a| a.key == key)?.token_limit;
+        let unstarted = unstarted(self.conn())?;
+        let failed = |key: &str, over: bool| {
+            let run = unstarted.iter().find(|u| u.key == key && u.over == over)?;
+            Some(run.why.clone())
+        };
         let mut stmt = self.conn().prepare(&format!(
             "SELECT source_id, coalesce(repo_slug, ''), created_at AS at, status, pr_ref, {MERGED},
                (SELECT json_extract(payload_json, '$.handoff.summary') FROM events
@@ -217,8 +257,13 @@ impl Ledger {
         let runs = stmt.query_map([], |r| {
             let key: String = r.get(0)?;
             let reason: Option<String> = r.get(9)?;
+            let ours = |why: &String| [UNCOUNTED, UNSTARTED].iter().any(|o| why.starts_with(o));
             Ok(BotRun {
                 token_limit: limit(&key),
+                error: r
+                    .get::<_, Option<_>>(7)?
+                    .or_else(|| Some(format!("{UNSTARTED}{}", failed(&key, true)?))),
+                late: failed(&key, false).map(|why| format!("it has not started yet: {why}")),
                 key,
                 repo: r.get(1)?,
                 at: r.get(2)?,
@@ -226,9 +271,8 @@ impl Ledger {
                 pr: r.get(4)?,
                 merged: r.get(5)?,
                 said: r.get(6)?,
-                error: r.get(7)?,
                 tokens: r.get(8)?,
-                uncounted: reason.filter(|why| why.starts_with(UNCOUNTED)),
+                why_cancelled: reason.filter(ours),
             })
         })?;
         let mut runs = runs.collect::<rusqlite::Result<Vec<_>>>()?;
