@@ -360,7 +360,7 @@ pub fn rows(
             rows.push(item_row(&w, "not cleaned up", &why));
         }
     }
-    for q in questions {
+    for mut q in questions {
         let queued = match q.work_id {
             Some(work) => ledger
                 .work_get(work, &now)?
@@ -368,19 +368,8 @@ pub fn rows(
             None => false,
         };
         if q.answer.is_none() || !queued {
-            let mut row = question_row(ledger, &q)?;
-            if q.to == "orchestrator"
-                && q.answer.is_none()
-                && let Some(work) = q.work_id
-                && !ledger.orchestrator_on(work)?
-            {
-                let nobody =
-                    "no orchestrator runs for its repo: the lane waits for one, or for you";
-                row["nobody"] = json!(nobody);
-                // Every reader lists by `to` what needs the owner. Who may answer stays as it is.
-                row["to"] = json!("owner");
-            }
-            rows.push(row);
+            ledger.shown_to(&mut q)?;
+            rows.push(question_row(ledger, &q)?);
         }
     }
     let asks = ledger.open_questions(None)?;

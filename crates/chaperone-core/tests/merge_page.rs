@@ -1168,3 +1168,18 @@ fn a_part_of_the_words_is_stored_and_the_rest_is_still_asked_for() {
         .work_words(&actor("1"), lane.id, &Words::default(), false);
     assert!(matches!(empty.unwrap(), Err(Refusal::InvalidInput(_))));
 }
+
+#[test]
+fn a_goal_with_letters_that_change_length_in_lower_case_is_read_whole() {
+    for goal in [
+        "\u{1e9e}",
+        "\u{212a}",
+        "\u{130}stanbul",
+        "\u{130}\u{130}\u{130}\u{130}\u{130}\u{130}",
+    ] {
+        let text = json!({"title": "T", "body": format!("Goal:{goal}")});
+        let lane = Lane::of("abc1234", Some(text), None);
+        let card = Card::of(&lane.ledger, lane.id, None).unwrap();
+        assert_eq!(card.goal, goal);
+    }
+}

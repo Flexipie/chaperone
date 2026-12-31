@@ -1151,7 +1151,21 @@ fn a_question_about_a_review_needs_the_owner_only_while_no_orchestrator_is_on() 
         let mut rows = inbox.as_array().unwrap().clone();
         rows.retain(|r| r["work_id"] == 1);
         assert_eq!(rows.len(), 1, "{rows:?}");
-        rows.remove(0)
+        let row = rows.remove(0);
+        let lanes = s.ok("owner", &["lanes"])["items"][0].take();
+        let lane = s.ok("owner", &["lane", "1", "--format=json"]);
+        let to = row["to"].as_str().unwrap();
+        for of_lane in [&row, &lanes, &lane] {
+            let now = of_lane["now"].as_str().unwrap();
+            assert!(now.ends_with(&format!("waits for the {to}")), "{now}");
+        }
+        for asked in [&lanes["asks"][0], &lane["asks"][0]] {
+            assert_eq!(
+                (&asked["to"], &asked["nobody"]),
+                (&row["to"], &row["nobody"])
+            );
+        }
+        row
     };
     let owners = |when: &str| {
         let row = row();

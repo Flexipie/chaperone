@@ -95,6 +95,9 @@ pub struct Question {
     pub repo: Option<String>,
     /// Who it goes to: `owner` or `orchestrator`.
     pub to: String,
+    /// Why one of the orchestrator's is shown as the owner's ([`Ledger::shown_to`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nobody: Option<&'static str>,
     pub question: String,
     pub reason: Option<String>,
     pub recommendation: Option<String>,
@@ -192,7 +195,23 @@ impl Ledger {
         let nobody = Actor::default();
         let mut open = self.questions(work.map(|id| (id, &nobody)))?;
         open.retain(|q| !q.told && q.answer.is_none());
+        open.iter_mut().try_for_each(|q| self.shown_to(q))?;
         Ok(open)
+    }
+
+    /// Every reader lists by `to` what needs the owner, so an open question of the orchestrator's is
+    /// theirs while none is on. Who may answer stays as it is.
+    pub fn shown_to(&self, q: &mut Question) -> Result<(), LedgerError> {
+        if q.to == "orchestrator"
+            && q.answer.is_none()
+            && let Some(work) = q.work_id
+            && !self.orchestrator_on(work)?
+        {
+            q.nobody =
+                Some("no orchestrator runs for its repo: the lane waits for one, or for you");
+            q.to = "owner".into();
+        }
+        Ok(())
     }
 
     fn repo_questions(
@@ -268,6 +287,7 @@ impl Ledger {
                 key: r.get(2)?,
                 repo: r.get(3)?,
                 to: if r.get(9)? { "owner" } else { "orchestrator" }.into(),
+                nobody: None,
                 told,
                 over: r.get(13)?,
                 question: text(&asked, says)
