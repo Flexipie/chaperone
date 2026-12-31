@@ -29,6 +29,7 @@ use chaperone_core::comments::only_comments;
 use chaperone_core::extra::{self, Reviewer};
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::github;
+use chaperone_core::glob::glob;
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge;
 use chaperone_core::pipeline::{self, Check, Fact, FactBundle, Pipeline};
@@ -51,7 +52,6 @@ use sha2::{Digest, Sha256};
 use crate::cli::{
     AttentionCmd, CheckCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind, WaiveKind,
 };
-use crate::entry::glob;
 use crate::fits::default_base;
 use crate::high_risk;
 use crate::hook::starts_review;
@@ -1493,6 +1493,10 @@ pub(crate) fn rewrite_body(
     let diff = json!(diff);
     let body = rules.head(item.source_key.as_deref().unwrap_or_default())
         + &pr_body(ledger, db, item, Some(pr), head, &diff)?;
+    write_body(pr, &body)
+}
+
+fn write_body(pr: &str, body: &str) -> Result<(), CliError> {
     let (repo, n) = pr.rsplit_once('#').unwrap_or_default();
     let (path, body) = (format!("repos/{repo}/pulls/{n}"), format!("body={body}"));
     let args = [
@@ -1586,6 +1590,7 @@ pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome
 
 const MADE_BY: &str = "Made by `chaperone pr open` from the ledger.";
 const BY_HAND_HEAD: &str = "\nCheck by hand:\n";
+const STALE_HEAD: &str = "\nOut of date, in files agents may not edit:\n";
 
 fn by_hand(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliError> {
     let steps = Card::of(ledger, item.id, Some(head))?.by_hand();
@@ -1596,7 +1601,48 @@ fn by_hand(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliEr
     })
 }
 
-/// Writes the body `pr open` gave `pr` again when its steps by hand are not the card's.
+/// Not one the lane fixed or proved wrong: that is listed with its outcome, as any other.
+fn still_stale(f: &LaneFinding) -> bool {
+    f.out_of_date.is_some() && !matches!(f.outcome.as_deref(), Some("fixed" | "wrong"))
+}
+
+/// The lines the lane's reviews found out of date in files agents may not edit, each once.
+fn out_of_date(ledger: &Ledger, work: i64) -> Result<String, CliError> {
+    let (mut seen, mut lines) = (BTreeSet::new(), Vec::new());
+    for f in ledger.lane_findings(work)?.into_iter().rev() {
+        let unsettled =
+            still_stale(&f) && ["open", "verified", "disputed"].contains(&f.status.as_str());
+        let (Some(now), Some(path), Some(line)) = (f.out_of_date, f.path, f.line) else {
+            continue;
+        };
+        if unsettled && seen.insert((path.clone(), line)) {
+            lines.push(format!("- `{path}:{line}`: {}. Now: {now}\n", f.title));
+        }
+    }
+    lines.reverse();
+    Ok(match lines.is_empty() {
+        true => String::new(),
+        false => STALE_HEAD.to_string() + &lines.concat(),
+    })
+}
+
+/// [`same_steps`] for a lane a review found such a line on: once it returns, the PR text has it.
+pub(crate) fn name_stale(
+    ledger: &Ledger,
+    db: &Path,
+    item: &WorkItem,
+    pr: &str,
+    head: &str,
+) -> Result<(), CliError> {
+    let mut found = ledger.lane_findings(item.id)?.into_iter();
+    match found.any(|f| f.out_of_date.is_some()) {
+        true => same_steps(ledger, db, item, pr, head),
+        false => Ok(()),
+    }
+}
+
+/// Writes the body `pr open` gave `pr` again when its steps by hand are not the card's, or its
+/// lines out of date not those of [`out_of_date`]; to a text of someone else's it adds those.
 pub(crate) fn same_steps(
     ledger: &Ledger,
     db: &Path,
@@ -1604,23 +1650,33 @@ pub(crate) fn same_steps(
     pr: &str,
     head: &str,
 ) -> Result<(), CliError> {
-    if review::pr_rounds(ledger, item.id)?.is_none() {
+    let stale = out_of_date(ledger, item.id)?;
+    let opened = review::pr_rounds(ledger, item.id)?.is_some();
+    if !opened && stale.is_empty() {
         return Ok(());
     }
     let (repo, n) = pr.rsplit_once('#').unwrap_or_default();
     let path = format!("repos/{repo}/pulls/{n}");
-    let args = ["api", &path, "--jq", ".body"];
+    let args = ["api", &path, "--jq", ".body // \"\""];
     let body = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "");
     let body = body.map_err(CliError::Internal)?.replace("\r\n", "\n");
-    let hand = by_hand(ledger, item, head)?;
-    let same = match hand.is_empty() {
-        true => !body.contains(BY_HAND_HEAD),
-        false => body.contains(&(hand + "\n")),
-    };
-    if same || !body.contains(MADE_BY) {
-        return Ok(());
+    if !opened || !body.contains(MADE_BY) {
+        return match body.contains(stale.trim_end()) {
+            true => Ok(()),
+            false => write_body(pr, &format!("{}\n{stale}", body.trim_end())),
+        };
     }
-    rewrite_body(ledger, db, item, pr, head)
+    let hand = by_hand(ledger, item, head)?;
+    let same = [(hand, BY_HAND_HEAD), (stale, STALE_HEAD)]
+        .into_iter()
+        .all(|(section, title)| match section.is_empty() {
+            true => !body.contains(title),
+            false => body.contains(&(section + "\n")),
+        });
+    match same {
+        true => Ok(()),
+        false => rewrite_body(ledger, db, item, pr, head),
+    }
 }
 
 /// A GitHub lane's issue is closed as `#N` only when `pr` (the PR, once it
@@ -1675,6 +1731,7 @@ fn pr_body(
         body += &format!("Closes {}#{n}\n\n", if local { "" } else { repo });
     }
     let hand = by_hand(ledger, item, head)?;
+    let stale = out_of_date(ledger, item.id)?;
     let mut reviewed = String::new();
     if let Some((_, v)) = verdict::newest(ledger, item.id, verdict::EVENT_CHECK, head)? {
         let why = v
@@ -1768,7 +1825,11 @@ fn pr_body(
     let mut seen = BTreeSet::new();
     let (mut blocking, mut listed) = (Vec::new(), Vec::new());
     for f in ledger.lane_findings(item.id)?.into_iter().rev() {
-        if f.check != "review" || f.same_as.is_some() || !seen.insert(f.finding_key.clone()) {
+        if f.check != "review"
+            || f.same_as.is_some()
+            || still_stale(&f)
+            || !seen.insert(f.finding_key.clone())
+        {
             continue;
         }
         let unsettled = ["open", "verified", "disputed"].contains(&f.status.as_str());
@@ -1898,7 +1959,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{stale}{open}\n\
          {MADE_BY}\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -3963,6 +4024,7 @@ pub(crate) fn change(
         stack,
         skipped,
         max_nits: notes.as_ref().and_then(|n| n.max_nits),
+        no_edit: notes.as_ref().map_or(Vec::new(), |n| n.no_edit.clone()),
         notes: notes.map(|n| n.text),
     };
     Ok((checkout, facts))

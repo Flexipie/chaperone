@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::checks::{
     CHECKOUT_TIMEOUT, Run, change, changed, claude, diff, harness_git, lane_pipeline, merge_base,
-    refuse, since, start_run,
+    name_stale, refuse, since, start_run,
 };
 use crate::lanes::overlap;
 use crate::orchestrate::detached;
@@ -54,6 +54,10 @@ pub fn start(ledger: &Ledger, db: &Path) -> Value {
         for lane in ledger.lanes(&ledger.now()?, false, None)? {
             let free = lane.progress.running_check.is_none();
             let Some(head) = due(ledger, &lane)?.filter(|_| free) else {
+                if let Err(e) = write_stale(ledger, db, &lane) {
+                    let why = ErrorBody::from_cli(&e).message;
+                    started.push(json!({"work_id": lane.item.id, "pr_body_error": why}));
+                }
                 continue;
             };
             let work = lane.item.id.to_string();
@@ -73,21 +77,42 @@ pub fn start(ledger: &Ledger, db: &Path) -> Value {
     )
 }
 
-fn due(ledger: &Ledger, lane: &LaneRow) -> Result<Option<String>, CliError> {
+/// Writes the PR text of a ready lane again while it lacks a line a review found out of date: the
+/// high-risk review's own write comes once, and may have failed.
+fn write_stale(ledger: &Ledger, db: &Path, lane: &LaneRow) -> Result<(), CliError> {
     let item = &lane.item;
-    let board = lane.board.as_ref().filter(|b| b.ready);
-    let handoff = board.and_then(|b| b.handoff.as_ref());
-    let handed = handoff.and_then(|h| h.handoff.commit.as_deref());
-    let open = item.pr_ref.is_some() && lane.merged_at.is_none();
-    let Some(handed) = handed.filter(|_| open) else {
-        return Ok(None);
+    let (Some(handed), Some(pr)) = (handed(lane), item.pr_ref.as_deref()) else {
+        return Ok(());
     };
-    if !to_come(ledger, item, handed)? {
-        return Ok(None);
+    match on_head(item, handed) {
+        Some(head) => name_stale(ledger, db, item, pr, &head),
+        None => Ok(()),
     }
+}
+
+/// The commit a ready lane with an open PR handed off.
+fn handed(lane: &LaneRow) -> Option<&str> {
+    let board = lane.board.as_ref().filter(|b| b.ready)?;
+    let open = lane.item.pr_ref.is_some() && lane.merged_at.is_none();
+    let commit = board.handoff.as_ref()?.handoff.commit.as_deref();
+    commit.filter(|_| open)
+}
+
+/// The lane's head in full, when it is still on `handed`.
+fn on_head(item: &WorkItem, handed: &str) -> Option<String> {
     let head = observed_head(item.worktree_path.as_deref(), item.branch.as_deref());
     let head = head.ok().flatten();
-    Ok(head.filter(|head| sha_prefix_eq(handed, head, 7..=40, false)))
+    head.filter(|head| sha_prefix_eq(handed, head, 7..=40, false))
+}
+
+fn due(ledger: &Ledger, lane: &LaneRow) -> Result<Option<String>, CliError> {
+    let Some(handed) = handed(lane) else {
+        return Ok(None);
+    };
+    if !to_come(ledger, &lane.item, handed)? {
+        return Ok(None);
+    }
+    Ok(on_head(&lane.item, handed))
 }
 
 /// `check run high-risk-review`, its caller holding the lane's run lock: on the commit `verify`
@@ -156,6 +181,7 @@ pub fn run(
     facts.earlier =
         review::earlier_section(&known) + &others(ledger, &item, &checkout.dir, &facts.files)?;
     let claude = claude(Some((ledger, db)), [&p])?;
+    let head = input.head.clone();
     let store = Evidence::beside(db);
     let recorded = review::record_high_risk(
         ledger,
@@ -169,8 +195,9 @@ pub fn run(
         &store,
     )??;
     // The hand-off's still says to merge it, which would also keep the quiet prompt from the lane.
-    let left = ledger.lane_findings(work)?.into_iter();
-    let left = left.filter(|f| f.blocks && f.check == HIGH_RISK).count();
+    let found = ledger.lane_findings(work)?.into_iter();
+    let found: Vec<_> = found.filter(|f| f.check == HIGH_RISK).collect();
+    let left = found.iter().filter(|f| f.blocks).count();
     let item = ledger.work_get(work, &ledger.now()?)??;
     if left > 0 && verified.is_none() && item.status == "review" {
         let holder = Actor {
@@ -187,7 +214,14 @@ pub fn run(
         };
         let _ = ledger.work_update(&holder, work, &input, None, None, false)?;
     }
-    one(recorded)
+    let mut out = json!(recorded);
+    // The PR was opened before this review.
+    if let Some(pr) = item.pr_ref.as_deref()
+        && let Err(e) = name_stale(ledger, db, &item, pr, &head)
+    {
+        out["pr_body_error"] = json!(ErrorBody::from_cli(&e).message);
+    }
+    one(out)
 }
 
 /// `verify`'s: its open findings keep the lane out of ready, so no `queue run` starts it on a fix.

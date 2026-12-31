@@ -37,6 +37,7 @@ const PROSE: &[&str] = &[
     "note",
     "open_questions",
     "options",
+    "out_of_date",
     "problem",
     "proven",
     "question",

@@ -3255,6 +3255,36 @@ fn a_high_risk_pr_that_passed_everything_merges_under_the_standing_approval() {
     assert_eq!(lane.rows("brief")["standing_merges"], json!([]));
 }
 
+/// Nobody in the lane may correct such a line, so it settles nothing by staying open.
+#[test]
+fn a_line_out_of_date_in_a_file_agents_may_not_edit_leaves_the_standing_approval() {
+    for (now, covered) in [(json!("it adds"), true), (Value::Null, false)] {
+        let lane = Risky::passed(STANDING);
+        let found = json!([{"finding_key": "k", "severity": "improvement", "title": "old",
+            "body": "b", "path": "docs/spec.md", "line": 1, "out_of_date": now}]);
+        lane.high_risk(doors(&[]), found);
+        let by = lane.merge_page()["merges"]["by"].clone();
+        assert_eq!(by == "orchestrator", covered, "{by}");
+        if !covered {
+            lane.the_owners("a review's finding is open: old");
+            continue;
+        }
+        let gh = lane.dir.path().join("bin/gh");
+        let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+        let down = format!("case \"$*\" in *PATCH*) exit 1;; esac\n{was}");
+        common::program(&gh, down);
+        lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "is not in the PR text");
+        let log = lane.dir.path().join("gh.log");
+        let up = format!("case \"$*\" in *PATCH*) echo \"$*\" >> {log:?}; exit;; esac\n{was}");
+        common::program(&gh, up);
+        let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+        assert!(ok, "{out}");
+        let log = std::fs::read_to_string(log).unwrap();
+        let named = log.find("- `docs/spec.md:1`: old. Now: it adds");
+        assert!(named.is_some() && named < log.find("pr merge"), "{log}");
+    }
+}
+
 /// A PR stacked on another and then retargeted merges the layer below too, which nobody read.
 #[test]
 fn the_standing_approval_covers_no_pr_a_check_read_on_another_branch() {

@@ -283,6 +283,7 @@ pub(crate) fn facts(
     Ok(Facts {
         skipped: skipped(&files, notes.as_ref()),
         max_nits: notes.as_ref().and_then(|n| n.max_nits),
+        no_edit: notes.as_ref().map_or(Vec::new(), |n| n.no_edit.clone()),
         notes: notes.map(|n| n.text),
         diff: diff(dir, &base, head)?,
         base,

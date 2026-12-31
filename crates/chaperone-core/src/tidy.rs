@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::checks::{BODY_CHARS, Recorded, RunInput, pipeline_of};
 use crate::comments::{only_comments, open_brackets};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
+use crate::off_limits;
 use crate::pipeline::Pipeline;
 use crate::review::{self, Facts, PROMPT_DIFF_BYTES, Planned, TRAILER, cut, fenced};
 use crate::runner::Agent;
@@ -692,6 +693,10 @@ pub fn record(
         why.map(String::from)
     };
     let reason = |i: &Item| {
+        // Where the harness makes the cuts, an open item holds no lane and the review rules on it.
+        if on.apply.is_none() && i.kind == "stale" && off_limits::names(facts, &i.path) {
+            return Some(format!("agents may not edit this file. Now: {}", i.text));
+        }
         let names = |h: &&Held| {
             let (lines, was): (Vec<_>, Vec<_>) = (
                 h.text.lines().map(str::trim).collect(),

@@ -8,7 +8,6 @@ mod cleanup;
 mod cli;
 mod counts;
 mod decision;
-mod entry;
 mod eval;
 mod evidence;
 mod explain;
