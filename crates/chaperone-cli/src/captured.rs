@@ -202,7 +202,8 @@ fn push(
     let branch = format!("captures/{lane}");
     let to = format!("refs/heads/{branch}");
     let index = std::path::absolute(db).map_err(LedgerError::from)?;
-    let index = index.with_file_name(format!("captures-{}.index", item.id));
+    let name = format!("captures-{}-{}.index", item.id, std::process::id());
+    let index = index.with_file_name(name);
     let _ = std::fs::remove_file(&index);
     let on_index = |args: &[&str]| {
         let ran = git::git_on(&index, wt, args, forge(), 4096);

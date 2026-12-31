@@ -68,7 +68,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; where it took the issue out of the queue `full_send` (that item's `full_send.switched` when it was on, else null); on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}`, from gh also `author` and `created_at` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`; `chaperone`: a bot's task) or `{error}` |
 | `lane.renewed` | `work claim` by the holder | `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.taken_over` | `work claim` | `from {agent, session}`, `reason` (`lease expired` with `expired_at`, or `forced` with `live_until`), `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
-| `lane.updated` | `work update`, `work words`, `work captures`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `captures {at, shows, commit, branch, files, reason}` (`work captures` only: `inbox --help`), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended), `no_machine {head, jobs}` (jobs GitHub cancelled there before any machine took them, which `queue run` reran; with `ci_wait` and `from` on a lane that waits for CI; it leaves `updated_at`), `main_ci {commit, pr, red}` (on a merged commit, when its workflow runs on the base branch are over: the names of the jobs that failed; from an hour after the merge also while a run is still open, and each later event then has only the jobs not named before; it leaves `updated_at`) |
+| `lane.updated` | `work update`, `work words`, `work captures`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `captures {at, shows, commit, branch, files, reason}` (`work captures` only: `inbox --help`), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended), `no_machine {head, jobs}` (jobs GitHub cancelled there before any machine took them, which `queue run` reran; with `ci_wait` and `from` on a lane that waits for CI; it leaves `updated_at`), `main_ci {commit, pr, red}` (on a merged commit, once its workflow runs on the base branch are over: the names of the jobs that failed; from an hour after the merge also while a run is open, each later event then with only the jobs not named before; it leaves `updated_at`) |
 | `lane.reopened` | `work update --status queued`, `queue run`, `ask --key` | `changed`, `reason` |
 | `lane.cancelled` | `work cancel`, `queue remove`, `hook` | `changed`, `reason` |
 | `lane.released` | none since #635 | `changed` (holder cleared, `claimed` to `queued`) |
@@ -245,34 +245,34 @@ fields but `round`, `patch_id`, `extra` and the carries, and its findings settle
 | `redactions`, `said` | all | Set by the write: secrets redacted; the owner's words |
 | `reason` | skipped | claim: `nothing_runs`, `attempt_failed`, `small_change`. `plan_check`: a session's `measure`, `investigation`, `docs`, `tests`. `size_waiver`: `overturned`. `tidy`, `explain`: `no_answer`. `tests`, `smoke`, `fits`: `machine` (this one can run none of it; no `result`). daisy: `failed`, `cancelled`, or the `--none` line |
 | `tree` | harness | The commit's tree; can be empty on a failed `explain` |
-| `machine` | harness, claim with `run` | `{name, system}` it ran on: the name in `machines.toml` (`local` without one), `linux` or `macos`. None on a pass read from CI and on events from before #726 |
+| `machine` | harness, claim with `run` | `{name, system}` it ran on: the name in `machines.toml` (`local` without one), `linux` or `macos`. None on a pass read from CI and before #726 |
 | `elapsed_ms` | harness | From the start of the run to the write |
 | `checkout_ms` | `tests`, `smoke`, `fits`, `review`, `tidy` | Of that, the fresh checkout; not on a carried review |
 | `profile` | `diff`, `tests`, `smoke`, `fits`, `review`, `merge_verdict`, `plan` | The base profile's sha256 (plus `diff`'s measures and stack base, a `changed` run's merge base, `fits`' `base`, or a digest of `not_run`); on the last three the pipeline's hash (`review` folds in the required lenses) |
 | `profile_base` | `diff`, `tests`, `smoke`, `fits` | `{ref, commit}` the profile was read at |
 | `evidence_ref` | `diff`, `tests`, `smoke`, `fits` | The file list, a JSON object per line; or the git status, then each command's output |
 | `base` | `diff`, `review`, `explain`, `fits` | `diff`: the ref measured against, else `base_sha`; `fits`: the base's commit on GitHub, merged with `head_sha`; the others: the merge base |
-| `diff_cut` | `review`, `tidy`, `explain` | The sessions were shown only the first 128 KiB |
-| `uncounted_files`, `asset_files` | `diff`, `review` | Files git counts no lines of: all but the `[assets]` ones, and those |
+| `diff_cut` | `review`, `tidy`, `explain` | Sessions saw only the first 128 KiB |
+| `uncounted_files`, `asset_files` | `diff`, `review` | Files git counts no lines of: but the `[assets]` ones, and those |
 | `files`, `added`, `removed` | `diff` | Totals over every file |
-| `code_lines`, `removed_code` | `diff` | Lines added, and removed, in code files that are not tests; before #292 `code_lines` was their sum |
+| `code_lines`, `removed_code` | `diff` | Lines added, and removed, in code files but tests; before #292 `code_lines` was their sum |
 | `test_lines` | `diff` | Added plus removed in `[size] tests` files |
 | `changes_code` | `diff` | A code file changed, tests included |
-| `files_truncated` | `diff` | The evidence kept only the list's end |
+| `files_truncated` | `diff` | Only the list's end was kept |
 | `tests_carried_from`, `smoke_carried_from` | `diff` | The earlier commit whose pass stands: code changed since only in comments (for smoke, or in tests) |
 | `ui_files`, `captures_carried_from` | `diff` | With `[ui]`: their count; the commit whose captures still show them |
-| `smoke_failed_before` | `diff` | The newest commit before the lane's work whose smoke ran and failed |
+| `smoke_failed_before` | `diff` | The newest commit before the lane's work whose smoke ran to the end and failed |
 | `tests_left_to_ci` | `diff` | `{from, jobs}` on a clean merge of the base alone, in a lane that changes nothing in `.github/`, `.config/` or `[ci] config`, and not on a Mac that runs a suite of `[tests]`: the commit before it, whose tests passed, and the `[ci] tests` jobs that must pass here |
-| `test_changes`, `test_changes_list`, `test_changes_truncated` | `diff` | Changes to the base's tests: the count, the first 30 `{kind, path, line, name, reason}`, whether more |
+| `test_changes`, `test_changes_list`, `test_changes_truncated` | `diff` | To the base's tests: the count, the first 30 `{kind, path, line, name, reason}`, whether more |
 | `risk` | `diff` | `{tier, why, orchestrator}`: the tier, why, the highest an orchestrator acts on; with `[standing_merge]`, `standing.one_way`, an owner's path |
-| `required_reviews`, `deploy_order` | `diff` | The `[[review.required]]` names and `[[deploy]]` orders the change calls for |
+| `required_reviews`, `deploy_order` | `diff` | The `[[review.required]]` names and `[[deploy]]` orders it calls for |
 | `result` | `tests`, `smoke`, `cases`, `fits` | `pass` or `fail`; on `cases`, `fail` when sent back; on `fits` also `conflict`, with no command run. A `fits` result stands for its `head_sha` and `base` (a `fail` until `--again`), unless its last command's `exit` is null |
 | `commands` | `tests`, `smoke`, `fits` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
-| `suites` | `tests`, `smoke`, `fits` | The names of the suites that ran or began to; absent when none did. A failed `tests` or `smoke` with one stands on its commit until a run that has it |
-| `not_run` | `tests`, `smoke`, `fits` | `{name, why, needs}` (`needs` as the profile has it; none before #727) of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
+| `suites` | `tests`, `smoke`, `fits` | The names of the suites that ran or began to; absent with none. A failed `tests` or `smoke` with one stands on its commit until a run that has it |
+| `not_run` | `tests`, `smoke`, `fits` | `{name, why, needs}` (`needs` as the profile has it; none before #727) of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent with none. `result` is about the rest only |
 | `only_suites` | `tests` | `true` on a result another machine wrote back of its one `suites` entry (#727): `machine` is that one, `profile` the base profile's sha256 there. A pass leaves the `result` of the rest as it is, a `fail` fails the commit's tests. One per commit and suite |
-| `timed_out`, `output_truncated` | `tests`, `smoke`, `fits` | Past `timeout_secs`; some output was not kept |
-| `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke`, `fits` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |
+| `timed_out`, `output_truncated` | `tests`, `smoke`, `fits` | Past `timeout_secs`; some output not kept |
+| `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke`, `fits` | The checkout after it: the first three fail the run, the last is a count; null after a failed command |
 | `scope`, `changed_base` | `tests` | `full`, or `changed` with the merge base given to `[tests] changed` |
 | `ci` | `tests` | `{pr, jobs}` on a pass read from the PR's CI, not run here: no `commands`, `profile` or `evidence_ref` |
 | `unreliable` | `tests` | Tests that failed, then passed when run once more |
@@ -288,7 +288,7 @@ fields but `round`, `patch_id`, `extra` and the carries, and its findings settle
 | `plan_ref`, `estimate` | `plan` | The stored plan; the size it states, null for none |
 | `cases` | `plan`, `cases` | `{id, how, why?}`, `how` `test`, `run` or `hand`; `cases` adds `shown`: `how`, or `missing` when no smoke printed `case <id>` |
 | `would_meet` | `cases`, `merge_verdict` | Not proven, and a user would meet it |
-| `to_owner`, `sent_back` | `cases` | What the owner checks; whether a missing case stopped `verify`, never after `lean7` |
+| `to_owner`, `sent_back` | `cases` | What the owner checks; whether a missing case stopped `verify` (to `lean7`) |
 | `decision` | `merge_verdict` | `yes` or `no` |
 | `why` | `fits` | The last 40 lines of the failed command's stderr, then of its stdout, or the files in conflict; else none |
 | `why`, `why_truncated`, `proven`, `not_proven` | `merge_verdict` | The review's words: `why` cut to 600 characters, each list to 20 items of 500 |
@@ -298,13 +298,13 @@ fields but `round`, `patch_id`, `extra` and the carries, and its findings settle
 | `open`, `kept`, `fixed` | `tidy` | Every pass's items now: still to do, kept (with the reason, `kept`), and a count |
 | `cut`, `commit` | `tidy` | Not on `lean6`: this pass's items the harness took out, in no `open`; the commit it made of them on top of `head_sha`, absent with none. A `verify` on either commit replays the event |
 | `seen`, `comments_seen` | `tidy` | Digests of the comments this pass ruled on; the count |
-| `unread`, `docs_unread` | `tidy` | Comments no pass read, `<path>:<line>`; whether the docs pass missed some of the change |
+| `unread`, `docs_unread` | `tidy` | Comments no pass read, `<path>:<line>`; whether the docs pass missed some |
 | `sessions` | `tidy` | Session rows, `[]` when none ran |
 | `session` | `explain` | Its session row, when one ran |
 | `text`, `error` | `explain` | `{changes, risks, look_at, merge, why}`, no gate reads it; or why there is none |
 | `lenses` | `review` | A session row per lens: `lean`, the required ones, `convex`; `[]` on a recheck with no late lens |
 | `verifier` | `review` | The recheck's session row with `rulings` `{key, verdict, why}` (`fixed`, `disproved` or `open`; left out when carried); null without one |
-| `complete` | `review` | Every needed session answered (extra reviewers aside) |
+| `complete` | `review` | Every needed session but extra reviewers answered |
 | `stack` | `review` | The layer below it read against, or null |
 | `verdict` | `review` | `decision` to `would_meet`, as on `merge_verdict` |
 | `findings` | `review`, daisy | `finding_key`, `severity`, `title`, `body` (4,000 characters; daisy's 600), `body_truncated`, `path`, `line`; below. A count on a session's `plan_check` |
