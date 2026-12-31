@@ -58,6 +58,14 @@ pub(crate) const ASKED: &str =
 pub(crate) const OF_REPO: &str = "repo_asked:";
 const REPO_ASKED: &str = "q.idempotency_key >= 'repo_asked:' AND q.idempotency_key < 'repo_asked;'";
 
+/// Why the yes to a repo's question `q` is no longer to be used, NULL while it is. A question is shown
+/// exactly as long.
+const OVER: &str = "CASE
+    WHEN EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'repo_read:' || q.id)
+      THEN 'was already used'
+    WHEN EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:answered:' || q.id)
+      THEN 'was put aside with `chaperone decide`' END";
+
 /// What an orchestrator told a lane by itself (`decide --tell`, #882): read as an answer is, with no
 /// question before it.
 pub(crate) const TOLD: &str =
@@ -99,6 +107,9 @@ pub struct Question {
     /// Nobody asked: an orchestrator's `--tell`, its `question` what that is about.
     #[serde(skip)]
     pub told: bool,
+    /// Why the yes to a repo's question is no longer to be used.
+    #[serde(skip)]
+    pub over: Option<String>,
     #[serde(skip)]
     asker: Actor,
     pub asked_at: String,
@@ -158,9 +169,7 @@ impl Ledger {
         ];
         let mut out = self.questions_from(&of_lanes, of)?;
         if lane.is_none() {
-            let open = "NOT EXISTS (SELECT 1 FROM events WHERE idempotency_key
-                 IN ('repo_read:' || q.id, 'decided:answered:' || q.id))";
-            out.extend(self.repo_questions(open, params![])?);
+            out.extend(self.repo_questions(&format!("{OVER} IS NULL"), params![])?);
         }
         Ok(out)
     }
@@ -191,10 +200,8 @@ impl Ledger {
                     EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
                       AND kind = 'attention.recorded'
                       AND json_extract(payload_json, '$.type') = 'read'
-                      AND json_extract(payload_json, '$.answers') = q.id)
-                    OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'repo_read:' || q.id),
-                    {}, a.id,
-                    q.actor_agent, q.actor_session
+                      AND json_extract(payload_json, '$.answers') = q.id), {}, a.id,
+                    q.actor_agent, q.actor_session, {OVER}
              {from}",
             *OWNERS
         ))?;
@@ -213,8 +220,8 @@ impl Ledger {
                         by: text(&a, "by").unwrap_or_default(),
                         at: r.get(6)?,
                         owners: a["by"] == "owner" && !(a["from"].is_null() && a["said"].is_null()),
-                        unread: (a["to_lane"] == true || r.get::<_, Option<i64>>(1)?.is_none())
-                            && !r.get::<_, bool>(8)?,
+                        unread: r.get::<_, Option<i64>>(1)?.is_none()
+                            || a["to_lane"] == true && !r.get::<_, bool>(8)?,
                     })
                 }
                 None => None,
@@ -229,6 +236,7 @@ impl Ledger {
                 repo: r.get(3)?,
                 to: if r.get(9)? { "owner" } else { "orchestrator" }.into(),
                 told,
+                over: r.get(13)?,
                 question: text(&asked, says)
                     .or_else(|| text(&asked, "reason"))
                     .unwrap_or_default(),

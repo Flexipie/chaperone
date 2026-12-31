@@ -121,7 +121,7 @@ fn a_repos_question_is_on_no_lane_and_waits_until_its_command_ran() {
     ledger.repo_answer_used(&owner, id).unwrap();
     assert!(open().is_empty());
     let used = ledger.asked_by(&orchestrator).unwrap().remove(0);
-    assert!(!used.answer.unwrap().unread);
+    assert_eq!(used.over.as_deref(), Some("was already used"));
     assert!(!ask().replayed, "the next is asked anew");
     ledger.repo_answer_used(&owner, 1).unwrap();
     assert_eq!(open().len(), 1, "a question of no repo marks nothing");

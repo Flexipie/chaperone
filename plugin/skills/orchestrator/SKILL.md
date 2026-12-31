@@ -61,7 +61,8 @@ Then answer the question.
 
 - `question:` `chaperone answer <id> "<answer>" --why "<why>"`. With full send on, also
   one put to the owner, but for what is theirs above.
-- `answered:` a yes: run its command with `--asked <id>`. Else `decide`.
+- `answered:` a yes: run its command with `--asked <id>`. Else `decide`, which ends the yes: not while a one-way's second yes
+  or a merge queue is open.
 - `ready:` is the done-when met where a user would notice? Yours to merge: `chaperone merge --work <id>` in the
   background, then `decide merged:<id>:<PR>` (the `ready:` id when it only joined a merge queue). CI running, or the base does not fit:
   leave it open. Something missing: `--tell` it, twice at most. The owner's: decide with what they should know. On their yes

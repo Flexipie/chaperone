@@ -3590,6 +3590,46 @@ fn an_orchestrator_merges_on_the_owners_words_where_every_merge_is_theirs() {
     );
 }
 
+#[test]
+fn a_repos_yes_to_a_merge_holds_until_the_pr_is_out_of_the_merge_queue() {
+    let lane = Risky::passed("[risk]\nhigh = [\"lib.rs\"]\norchestrator = \"none\"\n");
+    let gh = lane.dir.path().join("bin/gh");
+    let body = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let queue = |on: bool| {
+        let pr = json!({"id": "PR_1", "isMergeQueueEnabled": on, "isInMergeQueue": false});
+        let answers = "case \"$*\" in *enqueuePullRequest*) echo MQE_1; exit;;";
+        let script = format!("{answers}\n*isMergeQueueEnabled*) echo '{pr}'; exit;; esac\n{body}");
+        common::program(&gh, script);
+    };
+    let ledger = Ledger::open(&lane.dir.path().join("ledger.db")).unwrap();
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let run = |args: &[&str]| {
+        let (ok, out) = lane.shell(false, &ORCHESTRATOR, args);
+        assert!(ok, "{args:?}: {out}");
+        out
+    };
+    let ask = ["ask", "--repo=o/r", "--to=owner", "--reason=question.scope"];
+    let rest = ["May I?", "--recommend=yes", "--checked=c", "--blocks=all"];
+    let id = run(&[&ask[..], &rest, &["--"], &MERGE].concat())["event_id"].take();
+    let id = id.as_i64().unwrap();
+    let answered = ledger.question_answer(&owner, None, id, "yes", None, Some("terminal"));
+    answered.unwrap().unwrap();
+    let asked = id.to_string();
+    let merge = [&MERGE[..], &["--asked", &asked]].concat();
+    let shown = || ledger.questions(None).unwrap().iter().any(|q| q.id == id);
+    queue(true);
+    for time in ["first", "after the queue dropped it"] {
+        assert_eq!(run(&merge)["done_by"], "queued", "{time}");
+        assert!(shown(), "{time}");
+    }
+    queue(false);
+    assert_eq!(run(&merge)["merge_sha"], "e".repeat(40));
+    assert!(!shown());
+}
+
 /// (case path-door)
 #[test]
 fn the_built_in_one_way_paths_need_no_word_of_the_profile() {

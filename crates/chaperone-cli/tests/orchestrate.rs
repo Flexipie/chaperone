@@ -3972,6 +3972,12 @@ fn a_no_or_one_yes_to_a_one_way_command_runs_nothing_for_an_orchestrator() {
     s.ok(&who, &["decide", &about, "--why", "they said no"]);
     assert!(s.judge().is_empty());
 
+    let aside = s.repo_ask("scope");
+    s.owner_types(&aside, "yes");
+    let about = format!("answered:{aside}");
+    s.ok(&who, &["decide", &about, "--why", "not needed now"]);
+    s.not_run(&who, &aside, "was put aside");
+
     let first = s.repo_ask("one_way");
     s.owner_types(&first, "yes");
     s.not_run(&who, &first, "takes a second yes");

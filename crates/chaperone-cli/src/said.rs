@@ -27,7 +27,7 @@ use crate::decision;
 use crate::hook::sent_by_tool;
 use crate::machines::{Machines, Remote, SAID_FLAG};
 use crate::merge::{NAMELESS, from_another, in_agent_session};
-use crate::output::CliError;
+use crate::output::{CliError, Outcome};
 use crate::plans::Clock;
 use crate::work::resolve_repo;
 
@@ -126,9 +126,11 @@ impl Asked {
         }
     }
 
-    /// The command ran: a repo's question it was asked in waits no more.
-    pub fn ran(&self, db: &Path) {
-        if let (Some(id), Some(owner)) = (self.question, owner())
+    /// The command ran: a repo's question it was asked in waits no more. A merge that only joined a
+    /// merge queue may be dropped there, and is then tried again on the same yes.
+    pub fn ran(&self, db: &Path, done: &Outcome) {
+        let queued = matches!(done, Outcome::One(out) if out["done_by"] == "queued");
+        if let (false, Some(id), Some(owner)) = (queued, self.question, owner())
             && let Ok(ledger) = Ledger::open(db)
         {
             // The command is done either way; at worst its orchestrator is asked to decide on it.
@@ -162,12 +164,6 @@ impl Act {
         (self.ended.iter().any(after))
             .then_some("before a decision there was replaced or withdrawn")
     }
-}
-
-struct Used {
-    /// One yes is one run.
-    once: bool,
-    last: Option<String>,
 }
 
 struct Message {
@@ -261,12 +257,10 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
         act.ended = decision::ended(&ledger, &Machines::load(db)?, cmd)?;
     }
     // Its act names the commit, so the same one again is the same use.
-    let once = !matches!(cmd, Cmd::Merge { .. } | Cmd::Approve { .. });
-    let last = match once {
-        true => ledger.last_said(&act.what)?,
-        false => None,
+    let used = match cmd {
+        Cmd::Merge { .. } | Cmd::Approve { .. } => None,
+        _ => ledger.last_said(&act.what)?,
     };
-    let used = Used { once, last };
     let asks = shown(&act.what, &asked.typed);
     let mine = ledger.asked_by(&ActorArgs::default().resolve())?;
     let mut said = match (&asked.said, asked.question) {
@@ -478,7 +472,12 @@ pub fn starts_with(text: &str, word: &str) -> bool {
     first.is_some_and(|w| w.eq_ignore_ascii_case(word))
 }
 
-fn yes<'a>(q: &'a Question, act: &Act, asks: &str, used: &Used) -> Result<&'a Answer, String> {
+fn yes<'a>(
+    q: &'a Question,
+    act: &Act,
+    asks: &str,
+    used: &Option<String>,
+) -> Result<&'a Answer, String> {
     let id = q.id;
     match &q.act {
         None => return Err(format!("question {id} was asked without a command")),
@@ -507,8 +506,10 @@ fn yes<'a>(q: &'a Question, act: &Act, asks: &str, used: &Used) -> Result<&'a An
         ));
     }
     let older = |than: &Option<String>| than.as_ref().is_some_and(|at| answer.at <= *at);
-    // The command of a repo's may have changed nothing, and so written no event with the yes.
-    if older(&used.last) || used.once && q.work_id.is_none() && !answer.unread {
+    if let Some(over) = &q.over {
+        return Err(format!("the answer to question {id} {over}"));
+    }
+    if older(used) {
         return Err(format!("the answer to question {id} was already used"));
     }
     if let Some(why) = act.too_old(&answer.at, None) {
@@ -522,7 +523,7 @@ fn answered(
     id: i64,
     act: &Act,
     asks: &str,
-    used: Used,
+    used: Option<String>,
 ) -> Result<Said, CliError> {
     let no = |why: String| {
         refuse(format!(

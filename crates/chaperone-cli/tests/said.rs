@@ -1281,7 +1281,7 @@ fn a_message_that_ends_one_decision_does_not_bring_back_one_that_ended_after_it(
 }
 
 #[test]
-fn a_repos_yes_to_one_commit_holds_until_an_overrule_or_another_commit() {
+fn a_repos_yes_to_a_commit_ends_with_an_overrule_its_use_or_another_commit() {
     let chat = Chat::new();
     let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
     let owner = Actor {
@@ -1309,23 +1309,26 @@ fn a_repos_yes_to_one_commit_holds_until_an_overrule_or_another_commit() {
     let question = chat.ask("question.product");
     let choice = ["answer", &question, "Cut it.", "--why", "nobody uses it"];
     let choice = run(&choice)["event_id"].to_string();
-    let id = run(&[&ask[..], &rest, &APPROVE].concat())["event_id"].to_string();
-    chat.owner_answers(&id, "yes");
-    let approve = [&APPROVE[..], &["--asked", &id]].concat();
-    run(&approve);
-    run(&approve);
+    let ask = [&ask[..], &rest, &APPROVE].concat();
+    let refused = |id: &str, why: &str| {
+        let before = chat.approvals();
+        let args = [&APPROVE[..], &["--asked", id]].concat();
+        let (ok, said) = chat.run_with("orchestrator", &args, &envs);
+        assert!(!ok && said.to_string().contains(why), "{said}");
+        assert_eq!(chat.approvals(), before);
+    };
+    let yes = || {
+        let id = run(&ask)["event_id"].to_string();
+        chat.owner_answers(&id, "yes");
+        id
+    };
+    let id = yes();
     chat.ok("owner", &["overrule", &choice, "Keep it."]);
-    let approvals = chat.approvals();
-    let (ok, why) = chat.run_with("orchestrator", &approve, &envs);
-    assert!(
-        !ok && why.to_string().contains("before there was this"),
-        "{why}"
-    );
-    assert_eq!(chat.approvals(), approvals);
+    refused(&id, "before there was this");
+    let newer = yes();
+    run(&[&APPROVE[..], &["--asked", &newer]].concat());
+    refused(&newer, "was already used");
+    let last = yes();
     chat.hand_off("1", "o/r#11", &SHA.replace('1', "2"));
-    let (ok, why) = chat.run_with("orchestrator", &approve, &envs);
-    assert!(
-        !ok && why.to_string().contains("asked for something else"),
-        "{why}"
-    );
+    refused(&last, "asked for something else");
 }
