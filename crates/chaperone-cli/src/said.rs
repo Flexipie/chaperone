@@ -535,6 +535,7 @@ impl There {
         };
         let given = if !self.knows.iter().any(|known| same(known, &said)) {
             Given {
+                to: self.remote.name().into(),
                 act: Some(act.thing.clone()),
                 said,
                 terms: terms(act.one_way),
@@ -542,7 +543,7 @@ impl There {
             }
         } else if let Some((last, earlier)) = self.missing.split_last().filter(|_| act.one_way) {
             // It knows one of the two yeses this takes.
-            Given::of(last, earlier, &act.thing, true)
+            Given::of(self.remote.name(), last, earlier, &act.thing, true)
         } else {
             return Ok(());
         };
@@ -562,6 +563,8 @@ fn same(a: &Said, b: &Said) -> bool {
 /// A yes on its way to the machine that has the thing.
 #[derive(Clone, Deserialize, Serialize)]
 struct Given {
+    /// The machine that has the thing, as the sender calls it: it may not know that name itself.
+    to: String,
     /// What it was given to, when this was compared with that machine before.
     act: Option<String>,
     said: Said,
@@ -573,9 +576,12 @@ struct Given {
 }
 
 impl Given {
-    fn of(yes: &Yes, earlier: &[Yes], thing: &str, one_way: bool) -> Given {
-        let earlier = earlier.iter().map(|y| Given::of(y, &[], thing, one_way));
+    fn of(to: &str, yes: &Yes, earlier: &[Yes], thing: &str, one_way: bool) -> Given {
+        let earlier = earlier
+            .iter()
+            .map(|y| Given::of(to, y, &[], thing, one_way));
         Given {
+            to: to.into(),
             act: Some(thing.into()),
             said: yes.said.clone(),
             terms: Terms {
@@ -691,7 +697,7 @@ fn the_thing(
                 let machine = &mut yes.said.machine;
                 machine.get_or_insert_with(|| there.here.clone());
                 let known = there.knows.iter().any(|known| same(known, &yes.said));
-                // A yes from there that it no longer knows is over.
+                // A yes from there that it no longer knows is over: it is no first yes to one here.
                 if !known && yes.said.machine.as_deref() == Some(there.remote.name()) {
                     continue;
                 }
@@ -784,7 +790,7 @@ fn look_up(db: &Path, cmd: &Cmd, asked: &Asked, fetches: bool) {
 /// difference between them is allowed for (#682).
 fn take(ledger: &Ledger, db: &Path, command: &[String], given: &Given) -> Result<String, CliError> {
     let (cmd, asked) = parsed_here(command)?;
-    let (act, ..) = the_thing(ledger, db, &cmd, &asked, true)?;
+    let (act, all, _) = the_thing(ledger, db, &cmd, &asked, true)?;
     let said = &given.said;
     let no = |why: String| {
         refuse(format!(
@@ -802,7 +808,23 @@ fn take(ledger: &Ledger, db: &Path, command: &[String], given: &Given) -> Result
         return Err(no(format!("was given {why}")));
     }
     not_over(ledger, &cmd, &act, said)?;
-    for Given { said, terms, .. } in &given.earlier {
+    // An answer given on this machine is in this ledger, which knows what became of it: what comes
+    // back is a copy, and is never stored. A message is known by its id, wherever it was typed.
+    let own = |said: &Said| {
+        said.message.is_none()
+            && said.machine.as_ref() == Some(&given.to)
+            && said.question.is_some()
+    };
+    if own(said) {
+        let it = |y: &&Yes| y.said.machine.is_none() && y.said.question == said.question;
+        return match all.iter().find(it).filter(|y| act.lapsed(y).is_none()) {
+            Some(_) => Ok(act.thing),
+            None => Err(no(
+                "was given on this machine, where it counts no more".into()
+            )),
+        };
+    }
+    for Given { said, terms, .. } in given.earlier.iter().filter(|g| !own(&g.said)) {
         let late = act.too_old(&said.typed_at, said.message.as_deref());
         if late.is_none() && not_over(ledger, &cmd, &act, said).is_ok() {
             ledger.yes_given(&by_owner(), &act.thing, said, terms)??;
@@ -871,13 +893,11 @@ pub fn onward(ledger: &Ledger, id: i64) -> Result<Option<Onward>, CliError> {
     let Some(answer) = answer.filter(|y| y.no || stands(y)) else {
         return Ok(None);
     };
-    // It knows best what became of its own.
-    let its_own = |y: &Yes| y.said.machine.as_ref() == Some(&there.machine);
-    let before = |y: &&Yes| stands(y) && !its_own(y) && y.said.typed_at < answer.said.typed_at;
+    let before = |y: &&Yes| stands(y) && y.said.typed_at < answer.said.typed_at;
     let earlier: Vec<Yes> = all.iter().filter(before).cloned().collect();
     let on = elsewhere("", &there.machine);
     let thing = own.strip_suffix(&on).unwrap_or(&own);
-    let given = Given::of(answer, &earlier, thing, there.one_way);
+    let given = Given::of(&there.machine, answer, &earlier, thing, there.one_way);
     let no = answer.no;
     Ok(Some(Onward { there, given, no }))
 }
@@ -952,6 +972,7 @@ pub fn fetch(ledger: &Ledger, db: &Path) -> Result<Vec<String>, CliError> {
         };
         for k in kept {
             let given = Given {
+                to: machines.machine.clone(),
                 act: None,
                 said: of_there(k.said),
                 terms: Terms {

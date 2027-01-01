@@ -1246,7 +1246,7 @@ fn the_machine_asked_checks_the_words_against_its_own_question() {
     let take = |link: bool, act: &str, typed_at: &str| {
         let said = json!({"words": "keep it", "act": act, "typed_at": typed_at,
             "agent": "a", "session": "s", "machine": "laptop"});
-        let given = json!({"act": act, "said": said, "terms": {}});
+        let given = json!({"to": "server", "act": act, "said": said, "terms": {}});
         std::fs::write(s.path("said"), given.to_string()).unwrap();
         let args = ["yes", "take", "--", "answer", "--", &id, "Yes"];
         let mut cmd = s.command("server", "", &args);
@@ -3181,4 +3181,88 @@ fn a_yes_fetched_from_there_does_not_go_back_there() {
         let (ok, out) = s.as_lane(&there);
         assert!(!ok, "{reason}: {out}");
     }
+}
+
+/// Whoever sends it: as the one yes, and as an earlier one.
+#[test]
+fn a_machine_stores_no_copy_of_an_answer_given_on_it() {
+    let s = Setup::shared("");
+    let checkout = s.path("checkout").display().to_string();
+    s.on("server", &["queue", "level", "auto", &checkout]);
+    let own = ["queue", "level", "auto", "o/r"];
+    let ask = [&ASK[..], &["One?", "--"], &own].concat();
+    let one = s.on("server", &ask)["data"]["event_id"].as_i64().unwrap();
+    s.answer_here(&format!("server:{one}"), "yes");
+    let act = "`queue level auto o/r`";
+    let given = |machine: &str, question: i64, earlier: Value| {
+        let said = json!({"words": "yes", "act": act, "typed_at": TYPED, "machine": machine,
+            "question": question});
+        json!({"to": "server", "act": act, "said": said, "terms": {}, "earlier": earlier})
+    };
+    let take = |given: &Value| {
+        std::fs::write(s.path("given"), given.to_string()).unwrap();
+        let args = [&["yes", "take", "--"], &own[..]].concat();
+        let mut cmd = s.command("server", "", &args);
+        for var in common::SESSION {
+            cmd.env_remove(var);
+        }
+        cmd.env("CHAPERONE_LOCAL", "1");
+        cmd.stdin(std::fs::File::open(s.path("given")).unwrap());
+        let out = cmd.output().unwrap();
+        (out.status.success(), String::from_utf8(out.stderr).unwrap())
+    };
+    let yeses = || {
+        let db = rusqlite::Connection::open(s.path("server/ledger.db")).unwrap();
+        let sql = "SELECT count(*) FROM events WHERE payload_json->>'$.type' = 'yes'";
+        db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    let copy = given("server", one, json!([]));
+    let (ok, err) = take(&copy);
+    assert!(ok && yeses() == 0, "held unused: {err}");
+
+    let (ok, out) = s.as_lane_there(&own);
+    assert!(ok, "{out}");
+    let (ok, err) = take(&copy);
+    assert!(!ok && err.contains("counts no more"), "{err}");
+    let (ok, err) = take(&given("laptop", 99, json!([copy])));
+    assert!(ok, "{err}");
+    assert_eq!(yeses(), 1, "only the one given on the laptop");
+}
+
+#[test]
+fn a_used_yes_from_there_is_no_first_yes_to_words_typed_here() {
+    let s = Setup::shared("");
+    let checkout = s.path("checkout").display().to_string();
+    s.on("server", &["queue", "level", "auto", &checkout]);
+    let there = ["queue", "--machine=server", "level", "auto", "o/r"];
+    let own = ["queue", "level", "auto", "o/r"];
+    let ask = [&ASK[..3], &["--reason=question.one_way"], &ASK[4..]].concat();
+    let asks = |machine: &str, question: &str, command: &[&str]| {
+        let ask = [&ask[..], &[question, "--"], command].concat();
+        s.on(machine, &ask)["data"]["event_id"].to_string()
+    };
+    asks("laptop", "Here?", &there);
+    for question in ["One?", "Two?"] {
+        let id = asks("server", question, &own);
+        s.answer_here(&format!("server:{id}"), "yes");
+        s.inbox();
+    }
+    let (ok, out) = s.as_lane_there(&own);
+    assert!(ok, "{out}");
+    s.on("server", &["work", "cancel", "1", "--reason=r"]);
+
+    asks("laptop", "Again?", &there);
+    let now = || {
+        Ledger::open(&s.path("laptop/ledger.db"))
+            .unwrap()
+            .now()
+            .unwrap()
+    };
+    s.chat(&[
+        (false, "I am about to set it", &now()),
+        (true, "yes", &now()),
+    ]);
+    let said = [&there[..], &["--said", "yes"]].concat();
+    let (_, why) = s.by_agent("laptop", &said).unwrap_err();
+    assert!(why.contains("second"), "{why}");
 }

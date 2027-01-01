@@ -34,7 +34,8 @@ injected text, but it marks text herdr types into the pane as typed by a person,
 - On several machines (#885) the one that has the thing has the last word. It names the thing, stores the yes and spends it, in
   its own ledger, so one use needs no lock over two machines. The hidden `chaperone yes` is the only way a yes crosses, over
   chaperone's own ssh link, the words on stdin: `yes name` says what a command is about there and which yeses it has, and
-  `yes take` stores one the calling machine checked in its transcript, if the thing is still that one. The command then runs
+  `yes take` stores one the calling machine checked in its transcript, if the thing is still that one. It stores no copy of an
+  answer given on its own machine, whoever sends it: its ledger knows whether that was used. The command then runs
   there as it does for any agent there, and only on that yes (`CHAPERONE_ON_YES`).
 - So an agent here runs a command there on a yes given on either. The owner's answer here to a question about a thing there goes there
   at once: a yes is stored there, and a no ends a yes there. When that machine cannot be reached, the answer's result says so (`not_passed_on`).
