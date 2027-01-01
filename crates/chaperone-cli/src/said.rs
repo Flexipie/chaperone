@@ -690,12 +690,17 @@ fn the_thing(
             for mut yes in mine {
                 let machine = &mut yes.said.machine;
                 machine.get_or_insert_with(|| there.here.clone());
+                let known = there.knows.iter().any(|known| same(known, &yes.said));
+                // A yes from there that it no longer knows is over.
+                if !known && yes.said.machine.as_deref() == Some(there.remote.name()) {
+                    continue;
+                }
                 if yes.act == own {
                     yes.act.clone_from(&act.thing);
                 }
                 let stands = act.lapsed(&yes).is_none();
                 there.ids.extend(stands.then_some(yes.id));
-                if !there.knows.iter().any(|known| same(known, &yes.said)) {
+                if !known {
                     there.missing.extend(stands.then(|| yes.clone()));
                     all.push(yes);
                 }
@@ -866,7 +871,9 @@ pub fn onward(ledger: &Ledger, id: i64) -> Result<Option<Onward>, CliError> {
     let Some(answer) = answer.filter(|y| y.no || stands(y)) else {
         return Ok(None);
     };
-    let before = |y: &&Yes| stands(y) && y.said.typed_at < answer.said.typed_at;
+    // It knows best what became of its own.
+    let its_own = |y: &Yes| y.said.machine.as_ref() == Some(&there.machine);
+    let before = |y: &&Yes| stands(y) && !its_own(y) && y.said.typed_at < answer.said.typed_at;
     let earlier: Vec<Yes> = all.iter().filter(before).cloned().collect();
     let on = elsewhere("", &there.machine);
     let thing = own.strip_suffix(&on).unwrap_or(&own);

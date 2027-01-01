@@ -3142,3 +3142,43 @@ fn a_used_yes_that_is_passed_on_again_stays_used() {
     let (ok, out) = s.as_lane_there(&own);
     assert!(ok, "{out}");
 }
+
+/// The server's own yes is an answer there. This machine fetched it for its question, and does not
+/// know that the server used it since.
+#[test]
+fn a_yes_fetched_from_there_does_not_go_back_there() {
+    for reason in ["--reason=question.one_way", "--reason=question.scope"] {
+        let s = Setup::shared("");
+        let checkout = s.path("checkout").display().to_string();
+        s.on("server", &["queue", "level", "auto", &checkout]);
+        let there = ["queue", "--machine=server", "level", "auto", "o/r"];
+        let own = ["queue", "level", "auto", "o/r"];
+        let ask = [&ASK[..3], &[reason], &ASK[4..]].concat();
+        let asks = |machine: &str, question: &str, command: &[&str]| {
+            let ask = [&ask[..], &[question, "--"], command].concat();
+            s.on(machine, &ask)["data"]["event_id"].to_string()
+        };
+        asks("laptop", "Here?", &there);
+        let one = asks("server", "One?", &own);
+        s.answer_here(&format!("server:{one}"), "yes");
+        let inbox = s.inbox();
+        assert!(inbox.contains("yes, said elsewhere"), "{inbox}");
+        if reason.ends_with("one_way") {
+            let two = asks("server", "Two?", &own);
+            s.answer_here(&format!("server:{two}"), "yes");
+        }
+        let (ok, out) = s.as_lane_there(&own);
+        assert!(ok, "{out}");
+
+        if reason.ends_with("one_way") {
+            let id = asks("laptop", "Three?", &there);
+            s.answer_here(&id, "yes");
+            let (ok, out) = s.as_lane_there(&own);
+            assert!(!ok && out.contains("takes a second yes"), "{out}");
+        } else {
+            s.on("server", &["work", "cancel", "1", "--reason=r"]);
+        }
+        let (ok, out) = s.as_lane(&there);
+        assert!(!ok, "{reason}: {out}");
+    }
+}
