@@ -58,6 +58,54 @@ pub struct Suite {
     pub commands: Vec<Vec<String>>,
 }
 
+/// `[captures]`: what makes the captures of a UI change (#896); its own table, as `[size]` is.
+///
+/// `command` starts in the root of a fresh checkout, so it installs what it needs: first of the
+/// merge base, unless every screen is new, then of the lane's commit. It gets
+/// - `CHAPERONE_SCREENS`, a file with `[{n, label, open, moves}]`. A lane wrote `open`, one line of
+///   at most 200 characters: read it as data, such as a route, and refuse the rest. Never run it or
+///   give it to a shell. A new screen is only in the list of the second run.
+/// - `CHAPERONE_OUT`, an empty directory for one `<n>.<ext>` per screen: png, jpg or webp, with
+///   `moves` also mp4, mov or webm, each at most 50 MB.
+/// - `CHAPERONE_SLOT`, the slot it holds. A suite may run beside it: take ports of its own.
+///
+/// Exit 0 says they are made. Any other exit, a screen with no file and no time left go back to the
+/// lane with the output, and nothing runs again until it asks again. Only made-up data may be on
+/// the screens, and chaperone cannot see what is: use a simulator made for the run and the
+/// checkout's own backend. Nothing cleans up after a run that was out of time, so first delete what
+/// one before left.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shoot {
+    #[serde(default)]
+    pub needs: Needs,
+    /// One argv, run with no shell in a checkout of each commit to show.
+    pub command: Vec<String>,
+    /// For both commits together (default 1800).
+    pub timeout_secs: Option<u64>,
+}
+
+/// The base profile's `[captures]`.
+pub fn shoot(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Shoot>, Error> {
+    let Some(found) = base_profile(bin, dir, deadline)? else {
+        return Ok(None);
+    };
+    let bad = |why: &str| Error::Invalid(format!("profile {}: {why}", found.at()));
+    let mut profile: toml::Table = toml::from_str(&found.text).map_err(|e| bad(e.message()))?;
+    let shoot = profile.remove("captures").map(toml::Value::try_into);
+    let shoot: Option<Shoot> = shoot.transpose().map_err(|e| bad(e.message()))?;
+    let time = |t: u64| (1..=86_400).contains(&t);
+    if shoot
+        .as_ref()
+        .is_some_and(|s| s.command.is_empty() || !s.timeout_secs.is_none_or(time))
+    {
+        return Err(bad(
+            "[captures] needs a command (a non-empty argv), and timeout_secs is 1 to 86400",
+        ));
+    }
+    Ok(shoot)
+}
+
 /// The system this machine runs, `linux` or `macos`. Only a debug build takes another for a test.
 pub fn system() -> String {
     let test = cfg!(debug_assertions).then(|| std::env::var("CHAPERONE_TEST_SYSTEM").ok());

@@ -6,6 +6,9 @@ pub enum SuiteCmd {
     Wanted {
         #[arg(long)]
         system: String,
+        /// The captures lanes wait for, in place of the suites
+        #[arg(long)]
+        captures: bool,
     },
     /// On stdin what another machine could run now; prints the one it is to run
     Offer,

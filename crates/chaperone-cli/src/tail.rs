@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use chaperone_core::captures::Ask;
 use chaperone_core::checks::AttentionInput;
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Ledger, LedgerError, lock_lane};
@@ -18,6 +19,7 @@ use chaperone_core::work::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::captured;
 use crate::checks::{ask_words, harness_git, pr_of, pr_open, refuse, rewrite_body, run_input};
 use crate::lanes::{check_state, herdr_agents, no_machine, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
@@ -481,6 +483,27 @@ fn one_lane(
             ))
         }
         ci => ci,
+    };
+    let ask = captured::open(ledger, item, &wait.head)?;
+    let ci = match (ci, ask) {
+        (
+            Ci::Green(_) | Ci::Waits(_),
+            Some(Ask {
+                failed: Some(why), ..
+            }),
+        ) => {
+            let why = format!(
+                "no machine made its captures: {why}. `chaperone work captures {id} <file>` asks \
+                 again or gives the files"
+            );
+            Ci::Red(why, Failed::default())
+        }
+        // However long the machine sleeps, the lane can do nothing about it.
+        (Ci::Green(_), Some(ask)) => {
+            let at = suites::captures_at(ledger, item, &ask)?;
+            return Ok(("waits", format!("CI is green; {at}")));
+        }
+        (ci, _) => ci,
     };
     let mut job = None;
     let mut flake_left = false;

@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use chaperone_core::ledger::{Actor, lock_lane};
+use chaperone_core::ledger::{Actor, Ledger, lock_lane};
 use chaperone_core::review;
 use common::boxes;
 use common::git_with as git;
@@ -8387,4 +8387,71 @@ fn an_owner_finding_is_asked_of_the_owner_as_the_choice_it_holds() {
         "{why}"
     );
     lane.refused(&f, "is an `owner:` one");
+}
+
+#[test]
+fn verify_goes_on_beside_open_captures_and_the_ready_handoff_waits_for_them() {
+    let on = |failed: Option<&str>| {
+        let lane = tail_lane_on("[ui]\npaths = [\"lib.rs\"]\n");
+        lane.smoke();
+        std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+        let out = lane.hands_off();
+        assert_eq!(out["stopped"]["check"], "diff", "{out}");
+        let ask = |failed: Option<&str>| {
+            let ask = json!({"at": lane.head(), "before": "b".repeat(40), "branch": "captures/feat",
+                "screens": [{"label": "Home", "open": "/home", "new": false, "moves": null}],
+                "needs": {"system": "macos", "tools": []}, "failed": failed});
+            let ask = serde_json::from_value(ask).unwrap();
+            let ledger = Ledger::open(&lane.db).unwrap();
+            let stored = ledger.work_capture_ask(&actor("lane", "lane"), 1, &ask, false);
+            stored.unwrap().unwrap();
+        };
+        ask(None);
+        lane.words();
+        let out = lane.hands_off();
+        assert_eq!(out["hand_off"]["did"], "waits for CI", "{out}");
+        lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+        assert_eq!(lane.queue_run(), "waits");
+        // A machine that sleeps for a day is nothing the lane can act on.
+        let conn = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', at, '-1 day')";
+        conn.execute(sql, []).unwrap();
+        assert_eq!(lane.queue_run(), "waits");
+        assert_eq!(lane.told(), Vec::<String>::new());
+        let mut lanes = Command::new(BIN);
+        lanes.arg("--db").arg(&lane.db).arg("lanes");
+        let path = format!(
+            "{}:{}",
+            lane.dir.path().join("bin").display(),
+            common::path()
+        );
+        let out = lanes.env("PATH", path).output().unwrap();
+        let lanes: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let row = &lanes["data"]["items"][0];
+        let why = row["why"].as_str().unwrap_or_else(|| panic!("{lanes}"));
+        assert!(
+            row["lane"] == "working" && why.contains("needs a Mac"),
+            "{row}"
+        );
+        if failed.is_some() {
+            ask(failed);
+        }
+        lane
+    };
+    let lane = on(None);
+    let captures = json!({"at": lane.head(), "shows": lane.head(), "commit": null, "branch": null,
+        "files": [], "reason": null});
+    let captures = serde_json::from_value(captures).unwrap();
+    let ledger = Ledger::open(&lane.db).unwrap();
+    let stored = ledger.work_captures(&actor("lane", "lane"), 1, &captures, false);
+    stored.unwrap().unwrap();
+    assert_eq!(lane.queue_run(), "handed off");
+
+    let lane = on(Some("laptop: the captures command failed"));
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told().join("\n");
+    assert!(
+        told.contains("no machine made its captures: laptop: "),
+        "{told}"
+    );
 }

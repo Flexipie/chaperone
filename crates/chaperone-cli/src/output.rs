@@ -250,8 +250,8 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "captures.due",
-        "`chaperone work captures {work} <file>` with captures of the UI change, or `--none \"<why>\"` \
-         (its --help has the form), then `chaperone verify --work {work}`",
+        "`chaperone work captures {work} <file>` with captures of the UI change, or the screens \
+         another machine is to show, or `--none \"<why>\"` (its --help has the form), then `chaperone verify --work {work}`",
     ),
     ("tests.", "`chaperone verify --work {work}`"),
     ("verdict.", "`chaperone verify --work {work}`"),

@@ -370,7 +370,7 @@ pub fn run(
             let high_risk = high_risk::start(ledger, db);
             let quiet = quiet::nudge(ledger, &actor);
             // Before the reads of all rows, which a slow link does not end in time (#812).
-            let suites = suites::serve(db, machines);
+            let [suites, captures] = suites::serve(db, machines);
             // Kept for the lanes and the orchestrator here, which wait for no reading.
             let decisions = machines.ask(DECISIONS, true);
             let mut others = Others::read(ledger, db, true, |view| machines.ask(view, true))?;
@@ -389,6 +389,7 @@ pub fn run(
                 ran["ci"] = ci;
                 ran["high_risk"] = high_risk;
                 ran["suites"] = suites;
+                ran["captures"] = captures;
             }
             if let (Outcome::One(ran), Some(why)) = (&mut ran, asked)
                 && let Some(unchecked) = ran["unchecked"].as_array_mut()

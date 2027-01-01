@@ -29,13 +29,13 @@ stops a session for its account, and `tool-batch` and `stop` in a bot's run. No 
 form, to stop a mistake: every other way to build one is open. A lane that is done or cancelled keeps `pre-bash`.
 
 `suite wanted`: read; what `queue run` on another machine asks before it offers, `{items: [{work_id, repo, head, suite, needs}]}`.
-Hidden.
+`--captures`: the asks. Hidden.
 
 `suite offer`: write, no event; JSON on stdin. Only from another machine's chaperone, as the owner. No actor. Hidden.
 
 `suite record`: write; JSON on stdin. As `suite offer`; the event's actor is `queue`, `run`. No actor. Hidden.
 
 `suite run`: internal, `queue run` starts it as a process of its own; no ledger, writes `clones/`, `checkouts/suite` and
-`targets/suite-*` beside it, calls git, gh and ssh. Hidden.
+`targets/suite-*` beside it, calls git, gh and ssh. Hidden. `[captures]`: `Shoot` in `worktree.rs`.
 
 `reread-machines`: internal, another command starts it as a process of its own. Hidden.

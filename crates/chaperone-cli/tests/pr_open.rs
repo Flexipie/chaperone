@@ -1738,3 +1738,18 @@ fn captures_go_by_the_profile_github_has() {
     let (code, out) = lane.run("lane", &["work", "captures", "1", "--none", "why"]);
     assert_eq!(code, 0, "{out}");
 }
+
+#[test]
+fn a_file_github_would_not_take_is_refused_before_the_push() {
+    let lane = ui_lane(UI);
+    let big = lane.dir.path().join("a.png");
+    let file = std::fs::OpenOptions::new().write(true).open(&big).unwrap();
+    file.set_len((50 << 20) + 1).unwrap();
+    let (code, out) = capture(&lane, json!([{"label": "Home", "after": big, "new": true}]));
+    assert_ne!(code, 0, "{out}");
+    assert!(out.to_string().contains("larger than 50 MB"), "{out}");
+    let (code, out) = capture(&lane, json!([{"label": "Home", "open": "/home"}]));
+    assert_ne!(code, 0, "{out}");
+    assert!(out.to_string().contains("no `[captures]`"), "{out}");
+    assert_eq!(capture_tip(&lane), "");
+}

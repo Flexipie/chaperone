@@ -2,6 +2,7 @@
 //! a commit on a branch of their own, so a link goes by that commit.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::ledger::{Ledger, LedgerError, Payload};
 use crate::merge::short;
@@ -50,6 +51,39 @@ pub enum Kind {
 pub enum Side {
     Before,
     After,
+}
+
+impl Side {
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Before => "before",
+            Side::After => "after",
+        }
+    }
+}
+
+/// Screens a machine that has a simulator is to show (#896): `capture_ask` of `lane.updated`, open
+/// until a later `captures`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ask {
+    /// The lane's commit to show, and the one of the base it changes.
+    pub at: String,
+    pub before: String,
+    pub branch: String,
+    pub screens: Vec<Wanted>,
+    /// The `needs` of the base profile's `[captures]`.
+    pub needs: Value,
+    /// The machine whose run of the command failed, and how. No other run follows.
+    pub failed: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wanted {
+    pub label: String,
+    /// Which screen, in the words the repo's command reads: data, never a command.
+    pub open: String,
+    pub new: bool,
+    pub moves: Option<String>,
 }
 
 /// The captures as the card has them.
@@ -128,10 +162,7 @@ impl Shown {
 
 impl File {
     pub fn said(&self) -> String {
-        let side = match self.side {
-            Side::Before => "before",
-            Side::After => "after",
-        };
+        let side = self.side.name();
         let moves = self.moves.as_ref();
         let moves = moves.map_or_else(String::new, |what| format!(" ({what})"));
         format!("{}, {side}{moves}", self.label)
