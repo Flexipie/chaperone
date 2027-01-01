@@ -121,7 +121,7 @@ This guards honest agents: names and sessions are read as declared, and a proces
 - **The owner's yes.** The commands with `--said` in their help are the owner's, whole or in part. An agent runs one on their
   yes: `--said` with their words as typed in its chat ([ADR 0577](decisions/0577-the-owners-yes-in-chat.md)), or as it is, once, on
   a yes to exactly that from elsewhere, on any machine: a chat, or an answer to its question that starts with yes, ok or approved and is no other option. It runs as `owner`, by every gate.
-  The machine that has the thing stores and spends it.
+  The machine with the thing stores and spends it.
 - **A held lane.** `work update`, `work handoff` and its other writes take the pair with its live lease, else `conflict`.
 
 The repo's tier is `[risk] orchestrator` in the base branch's `.chaperone/profile.toml`: `none`, `low` (the default) or
