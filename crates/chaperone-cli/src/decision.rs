@@ -10,7 +10,7 @@ use crate::checks::refuse;
 use crate::cli::{ActorArgs, DecisionCmd};
 use crate::inbox::span;
 use crate::machines::{Asked, DECISIONS, Machines, Remote, unread};
-use crate::output::{CliError, Meta, Outcome};
+use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::work::{one, resolve_repo, value};
 
 const LANE_SHOWS: usize = 10;
@@ -160,6 +160,15 @@ fn holds_for(d: &Value, repo: Option<&str>) -> bool {
     }
 }
 
+fn unavailable(message: String) -> CliError {
+    CliError::Passed(ErrorBody {
+        code: "runtime_unavailable",
+        message,
+        retryable: true,
+        details: None,
+    })
+}
+
 /// When each decision that touches what `cmd` records ended, on any machine, and the owner's
 /// message it ended on. Refused when a machine cannot be read: words may be older than an ending there.
 pub fn ended(
@@ -173,7 +182,7 @@ pub fn ended(
     let (rows, read) = every(ledger, machines, machines.ask(DECISIONS, true), None, true)?;
     let mut read = read.iter().flat_map(Value::as_object).flatten();
     if let Some((name, why)) = read.find_map(|(name, fresh)| Some((name, unread(fresh)?))) {
-        return Err(refuse(format!(
+        return Err(unavailable(format!(
             "{name} not read: {why}. Whether the owner's words are older than a decision that ended \
              there is not known, so nothing was stored"
         )));
@@ -191,7 +200,7 @@ pub fn ended(
     let over = |d: &&Value| !stands(d) && holds_for(d, repo.as_deref());
     let when = |d: &Value| match text(&d["ended_at"]) {
         Some(at) => Ok((at, text(&d["ended_on"]))),
-        None => Err(refuse(format!(
+        None => Err(unavailable(format!(
             "{0}: its chaperone is too old to say when a decision ended, and nothing was stored: \
              update chaperone on {0}",
             d["machine"].as_str().unwrap_or_default()

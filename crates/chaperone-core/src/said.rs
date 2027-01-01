@@ -43,12 +43,31 @@ pub struct Yes {
     pub asked_at: Option<String>,
     /// Typed as the second yes to a one-way act: it needs no other.
     pub whole: bool,
+    /// It came from a question on another machine that says the act is one-way.
+    pub one_way: bool,
     /// A no of the owner's.
     pub no: bool,
     /// A command ran on it.
     pub used: bool,
     /// Why it cannot be used, whatever the thing is now.
     pub over: Option<String>,
+}
+
+/// What a stored yes has beside its words.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Terms {
+    /// It is the second of a one-way act.
+    pub whole: bool,
+    /// The owner was asked for it as one-way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_way: bool,
+    /// When the question on another machine that it answers was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<String>,
+    /// Its id on the machine that kept it for this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<i64>,
 }
 
 /// The yeses the command that runs uses up, with the first event it writes or, when it wrote none,
@@ -163,18 +182,9 @@ impl Ledger {
     }
 
     /// Stores the yes to `act` the owner typed in a chat, which the caller has checked, and answers
-    /// the open questions about it. `whole`: it is the second of a one-way act. `kept`: its id on the
-    /// machine that kept it for this one.
-    pub fn yes_given(
-        &self,
-        actor: &Actor,
-        act: &str,
-        said: &Said,
-        (whole, kept): (bool, Option<i64>),
-    ) -> Checked<i64> {
-        let kept = kept.map(|id| ("kept", json!(id)));
-        let more = [("whole", json!(whole))].into_iter().chain(kept);
-        let id = match self.yes_store(actor, act, said, more)? {
+    /// the open questions about it.
+    pub fn yes_given(&self, actor: &Actor, act: &str, said: &Said, terms: &Terms) -> Checked<i64> {
+        let id = match self.yes_store(actor, act, said, json!(terms))? {
             Ok(id) => id,
             Err(refused) => return Ok(Err(refused)),
         };
@@ -182,16 +192,10 @@ impl Ledger {
         Ok(Ok(id))
     }
 
-    /// Stores the yes another machine kept for this one under the id `kept`, which does not count now:
+    /// Stores the yes another machine kept for this one which does not count now:
     /// what it is for says why, once that is run.
-    pub fn yes_lapsed(
-        &self,
-        actor: &Actor,
-        act: &str,
-        said: &Said,
-        kept: Option<i64>,
-    ) -> Checked<i64> {
-        self.yes_store(actor, act, said, [("kept", json!(kept))])
+    pub fn yes_lapsed(&self, actor: &Actor, act: &str, said: &Said, terms: &Terms) -> Checked<i64> {
+        self.yes_store(actor, act, said, json!(terms))
     }
 
     /// Keeps the yes to `command` for `machine`, which has the thing and cannot be called from here.
@@ -202,7 +206,7 @@ impl Ledger {
         said: &Said,
         (machine, command): (&str, &[String]),
     ) -> Checked<i64> {
-        let more = [("for", json!(machine)), ("command", json!(command))];
+        let more = json!({"for": machine, "command": command});
         self.yes_store(actor, act, said, more)
     }
 
@@ -234,13 +238,7 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [machine], |r| r.get(0))?)
     }
 
-    fn yes_store(
-        &self,
-        actor: &Actor,
-        act: &str,
-        said: &Said,
-        more: impl IntoIterator<Item = (&'static str, Value)>,
-    ) -> Checked<i64> {
+    fn yes_store(&self, actor: &Actor, act: &str, said: &Said, more: Value) -> Checked<i64> {
         // An answer to another machine's question has no message: its question is the one yes.
         let question = said.question.map(|q| q.to_string());
         let message = said.message.clone().or(question).unwrap_or_default();
@@ -257,7 +255,9 @@ impl Ledger {
             ("act", json!(act)),
             ("said", json!(said)),
         ];
-        let fields = fields.into_iter().chain(more);
+        let more = more.as_object().into_iter().flatten();
+        let more = more.map(|(field, v)| (field.as_str(), v.clone()));
+        let fields: Vec<_> = fields.into_iter().chain(more).collect();
         let plan = |_: &Connection, _: &str| Ok(Ok(attention(None, None, fields)));
         let (applied, _) =
             self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
@@ -302,8 +302,9 @@ impl Ledger {
                 id: r.get(0)?,
                 act: p["act"].as_str().unwrap_or_default().into(),
                 said,
-                asked_at: None,
+                asked_at: p["asked_at"].as_str().map(String::from),
                 whole: p["whole"] == true,
+                one_way: p["one_way"] == true,
                 no: false,
                 used: r.get::<_, Option<String>>(2)?.is_some(),
                 over: r

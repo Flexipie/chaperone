@@ -419,6 +419,7 @@ impl Ledger {
                 act,
                 asked_at: Some(q.asked_at),
                 whole: false,
+                one_way: false,
                 no,
                 used: q.over.as_deref() == Some(USED),
                 over: q.over.or((!answer.owners).then(|| unsure.into())),

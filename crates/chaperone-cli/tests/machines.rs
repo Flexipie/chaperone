@@ -1246,7 +1246,7 @@ fn the_machine_asked_checks_the_words_against_its_own_question() {
     let take = |link: bool, act: &str, typed_at: &str| {
         let said = json!({"words": "keep it", "act": act, "typed_at": typed_at,
             "agent": "a", "session": "s", "machine": "laptop"});
-        let given = json!({"act": act, "said": said, "whole": false, "kept": null});
+        let given = json!({"act": act, "said": said, "terms": {}});
         std::fs::write(s.path("said"), given.to_string()).unwrap();
         let args = ["yes", "take", "--", "answer", "--", &id, "Yes"];
         let mut cmd = s.command("server", "", &args);
@@ -2867,7 +2867,7 @@ fn the_owners_words_here_switch_what_runs_there() {
 }
 
 /// A merge of lane 1 on the laptop that the server's lane asks about, while the two can call each other.
-fn asked_there_about_here() -> (Setup, String) {
+fn asked_there_about_here(reason: &str, command: &[&str]) -> (Setup, String) {
     let s = Setup::two_prs_there();
     s.config(
         "server",
@@ -2882,24 +2882,22 @@ fn asked_there_about_here() -> (Setup, String) {
     std::fs::write(s.path("handoff"), handoff.to_string()).unwrap();
     let file = s.path("handoff").display().to_string();
     s.on("laptop", &["work", "handoff", "1", &file]);
-    let approve = ["approve", "--machine=laptop", "--work=1"];
-    let asked = s.on(
-        "server",
-        &[&ASK[..], &["Approve it?", "--"], &approve].concat(),
-    );
+    let ask = [&ASK[..3], &[reason], &ASK[4..], &["May I?", "--"], command].concat();
+    let asked = s.on("server", &ask);
     s.script("server/chaperone", &real);
     (s, format!("server:{}", asked["data"]["event_id"]))
 }
 
 #[test]
 fn an_answer_from_here_to_a_question_there_about_a_thing_here_counts_here() {
-    let (s, id) = asked_there_about_here();
+    let approve = ["approve", "--machine=laptop", "--work=1"];
+    let (s, id) = asked_there_about_here(ASK[3], &approve);
     let out = s.answer_here(&id, "yes");
     assert!(!out.contains("does not know this answer"), "{out}");
     let (ok, out) = s.as_lane(&["approve", "--work=1"]);
     assert!(ok, "{out}");
 
-    let (s, id) = asked_there_about_here();
+    let (s, id) = asked_there_about_here(ASK[3], &approve);
     let now = Ledger::open(&s.path("laptop/ledger.db")).unwrap().now();
     s.chat(&[(true, "yes", &now.unwrap())]);
     // No verdict on it yet, so the yes stays.
@@ -2994,4 +2992,82 @@ fn an_answer_typed_in_another_folder_reaches_the_repo_that_was_asked_about() {
     assert!(!out.contains("does not know this answer"), "{out}");
     let (ok, out) = s.as_lane_there(&["decision", "add", "tabs", "--why=y", "--repo=o/r"]);
     assert!(ok, "{out}");
+}
+
+/// Each machine keeps the other's decisions for all repos.
+#[test]
+fn a_decision_there_that_is_kept_here_takes_an_answer_from_here() {
+    let add = ["decision", "add", "tabs", "--why=y", "--all-repos"];
+    let (s, id) = asked_there_about_here(ASK[3], &add);
+    let out = s.answer_here(&id, "yes");
+    assert!(!out.contains("does not know this answer"), "{out}");
+    let db = rusqlite::Connection::open(s.path("laptop/ledger.db")).unwrap();
+    let sql = "SELECT count(*) FROM events WHERE payload_json->>'$.type' = 'yes'";
+    assert_eq!(db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+}
+
+#[test]
+fn the_second_yes_to_a_one_way_there_may_be_an_answer_here() {
+    let approve = ["approve", "--machine=laptop", "--work=1"];
+    let (s, id) = asked_there_about_here("--reason=question.one_way", &approve);
+    s.answer_here(&id, "yes");
+    let (ok, out) = s.as_lane(&["approve", "--work=1"]);
+    assert!(!ok && out.contains("takes a second yes"), "{out}");
+    let ask = [&ASK[..3], &["--reason=question.one_way"], &ASK[4..]].concat();
+    let sure = [&ask[..], &["Sure?", "--", "approve", "--work=1"]].concat();
+    let id = s.on("laptop", &sure)["data"]["event_id"].to_string();
+    s.answer_here(&id, "yes");
+    let (ok, out) = s.as_lane(&["approve", "--work=1"]);
+    assert!(ok, "{out}");
+
+    let s = Setup::two_prs_there();
+    let first = s.on(
+        "server",
+        &[&ask[..], &["One?", "--", "approve", "--work=1"]].concat(),
+    );
+    s.answer_here(&format!("server:{}", first["data"]["event_id"]), "yes");
+    let second = [&ask[..], &["Two?", "--"], &APPROVE_THERE].concat();
+    let second = s.on("laptop", &second)["data"]["event_id"].to_string();
+    let (ok, _) = s.as_lane_there(&["approve", "--work=1"]);
+    assert!(!ok);
+    s.answer_here(&second, "yes");
+    let (ok, out) = s.as_lane_there(&["approve", "--work=1"]);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_kept_yes_waits_for_a_machine_it_is_compared_with() {
+    let box_there = "[[remote]]\nmachine = 'box'\nssh = 'box'\n";
+    let s = Setup::new(&format!("{BOTH}{box_there}"));
+    let ssh = std::fs::read_to_string(s.path("ssh.body")).unwrap();
+    let only = |rest: &str| {
+        let d = s.dir.path().display();
+        format!(
+            "case \"$*\" in *' box env'*) {rest};; esac\n{}",
+            ssh.replace("$d", &d.to_string())
+        )
+    };
+    s.script("ssh", &only("echo 'no route' >&2; exit 255"));
+    let old = s.decide("laptop", &["add", "spaces", "--why=y", "--repo=o/laptop"]);
+    let id = old.trim_start_matches("laptop:").to_string();
+    let replace = ["decision", "replace", &id, "tabs", "--why=y"];
+    let asked = s.run(
+        "laptop",
+        "lane",
+        &[&ASK[..], &["Tabs?", "--"], &replace].concat(),
+    );
+    assert!(asked.status.success(), "{asked:?}");
+    s.chat(&[(true, "tabs", TYPED)]);
+    let there = [
+        "decision", "replace", &old, "tabs", "--why=y", "--said", "tabs",
+    ];
+    let (_, why) = s.by_agent("server", &there).unwrap_err();
+    assert!(why.contains("kept here"), "{why}");
+    assert!(s.inbox().contains("question "), "{}", s.inbox());
+    s.script(
+        "ssh",
+        &only("echo '{\"ok\": true, \"data\": {\"items\": []}}'; exit 0"),
+    );
+    let inbox = s.inbox();
+    assert!(!inbox.contains("question "), "{inbox}");
 }

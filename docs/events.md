@@ -136,7 +136,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `why`, `leads_to`, `advised`, `act` (what a yes runs), `elsewhere` (its machine) |
 | `answered` | Its answer; the first stands | `answers` (the `asked`), and from `answer` `to_lane`, optional `why` (a choice for the owner), `from`; from a lane's chat `prompt` (the `prompted`); `yes` (which it passes on) |
 | `closed` | By its asker | `answers` |
-| `yes`, `withdrawn` | A yes in a chat; taken back | `act`, `whole` (a one-way's second); for another machine `for`, `command`; `kept`, the id there |
+| `yes`, `withdrawn` | A yes in a chat; taken back | `act`, `whole` (a one-way's second); for another machine `for`, `command`; `kept`, `asked_at`, `one_way`: from it |
 | `used` | A yes ran its command | `answers`, `agent`, `session` |
 | `told` | `decide --tell` told a lane | `about` (the wake line), `to_lane` (true), `why`, or `changes_nothing` |
 | `read` | Its answer reached the lane | `answers` |
