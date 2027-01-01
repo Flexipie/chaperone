@@ -214,6 +214,28 @@ pub enum WorkCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// Store and push what a lane's UI change looks like, or why nothing shows it
+    ///
+    /// The JSON: {`screens`: [{`label`, `before`, `after`, `new`, `moves`}]}, `before` and `after` each
+    /// the path of a picture (png, jpg, webp) or a video (mp4, mov, webm), kept out of the lane's
+    /// commits. A changed screen has both, one with `new` true only `after`. A video needs `moves`,
+    /// what moves: where nothing does, give a picture. Only made-up data on the screens.
+    ///
+    /// The files alone are pushed, in a commit of their own to `captures/<the lane's branch>`, never
+    /// with force: this needs no yes of the owner's. The newest stand, on the card and in the PR text.
+    /// Where the base profile's `[ui] paths` names a file the lane changes, it is not ready without
+    /// captures or a reason, and a later UI change of its own asks for new ones; a merge of the base
+    /// does not. A reason keeps the captures of an earlier commit beside it, and withdraws those of this one. That this machine cannot make them is no reason. Refused in a repo with no `[ui]`
+    Captures {
+        id: i64,
+        /// Path to the JSON, or - for stdin; omit to read stdin
+        file: Option<PathBuf>,
+        /// Why no capture can show this change, in one line
+        #[arg(long, conflicts_with = "file")]
+        none: Option<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
     /// Every handoff on an item, oldest first
     Handoffs { id: i64 },
     /// The item's ledger, oldest first
@@ -272,14 +294,14 @@ pub enum WorkCmd {
     },
     /// Let a lane that stopped because its Claude account is full go on now, on
     /// paid credits if need be, until that limit resets (5 hours when no time is
-    /// known), and prompt it. The owner's: an agent's session needs --said or --asked
+    /// known), and prompt it. The owner's: an agent's session needs their yes
     GoOn {
         id: i64,
         #[command(flatten)]
         actor: ActorArgs,
     },
     /// The owner's rating of a merged item; the newest stands. Refused
-    /// without --said or --asked from any session or agent that has held it
+    /// without their yes from any session or agent that has held it
     Rate {
         id: i64,
         #[arg(value_parser = PossibleValuesParser::new(RATINGS))]
@@ -291,7 +313,7 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// Override whether the item is ready: --yes, --no, or --clear to go
-    /// back to its handoffs. Refused without --said or --asked from any session that has held it
+    /// back to its handoffs. Refused without their yes from any session that has held it
     #[command(hide = true, group = clap::ArgGroup::new("verdict").required(true).args(["yes", "no", "clear"]))]
     Ready {
         id: i64,

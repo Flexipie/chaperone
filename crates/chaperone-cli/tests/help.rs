@@ -40,6 +40,10 @@ fn help_matches_snapshots() {
         ),
         (&["work", "words"], include_str!("snapshots/work-words.txt")),
         (
+            &["work", "captures"],
+            include_str!("snapshots/work-captures.txt"),
+        ),
+        (
             &["work", "handoffs"],
             include_str!("snapshots/work-handoffs.txt"),
         ),
@@ -54,6 +58,10 @@ fn help_matches_snapshots() {
         (&["queue"], include_str!("snapshots/queue.txt")),
         (&["bots"], include_str!("snapshots/bots.txt")),
         (&["bots", "list"], include_str!("snapshots/bots-list.txt")),
+        (
+            &["bots", "numbers"],
+            include_str!("snapshots/bots-numbers.txt"),
+        ),
         (&["bots", "run"], include_str!("snapshots/bots-run.txt")),
         (&["bots", "pause"], include_str!("snapshots/bots-pause.txt")),
         (
@@ -168,6 +176,8 @@ fn help_matches_snapshots() {
             include_str!("snapshots/attention-record.txt"),
         ),
         (&["ask"], include_str!("snapshots/ask.txt")),
+        (&["withdraw"], include_str!("snapshots/withdraw.txt")),
+        (&["close"], include_str!("snapshots/close.txt")),
         (&["inbox"], include_str!("snapshots/inbox.txt")),
         (&["answer"], include_str!("snapshots/answer.txt")),
         (&["step"], include_str!("snapshots/step.txt")),

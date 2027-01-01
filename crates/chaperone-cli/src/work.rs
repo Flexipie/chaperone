@@ -20,6 +20,7 @@ use chaperone_core::{cases, git, merge, procs, review, work};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::captured;
 use crate::checks::refuse;
 use crate::cleanup;
 use crate::cli::{ActorArgs, WorkCmd};
@@ -231,6 +232,18 @@ pub fn run(ledger: &Ledger, db: &Path, cmd: WorkCmd, meta: &mut Meta) -> Result<
             words.commit = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
             ledger.work_words(&actor.resolve(), id, &words, dry(dry_run))??;
             one(json!({"work_id": id, "commit": words.commit}))
+        }
+        WorkCmd::Captures {
+            id,
+            file,
+            none,
+            actor,
+        } => {
+            let screens = match none {
+                Some(why) => Err(why),
+                None => Ok(read_json(file)?),
+            };
+            captured::store(ledger, db, id, screens, &actor.resolve())
         }
         WorkCmd::Handoffs { id } => items(ledger.work_handoffs(id)?),
         WorkCmd::Merged {

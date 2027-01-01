@@ -6,6 +6,7 @@ mod common;
 
 use chaperone_core::checks::AttentionInput;
 use chaperone_core::ledger::{Applied, EventKind, Ledger, Mutation, Payload, Refusal};
+use chaperone_core::said::Spend;
 use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput};
 use common::{actor, count, read_only};
 
@@ -290,4 +291,42 @@ fn a_quiet_lanes_prompt_uses_up_no_resume() {
             .unwrap();
         assert_eq!(ledger.nudge_streak(id).unwrap().1, streak, "{key}");
     }
+}
+
+#[test]
+fn a_yes_is_spent_with_the_first_event_or_the_write_is_refused_whole() {
+    let (_dir, path, ledger) = common::ledger();
+    let used = "SELECT count(*) FROM events WHERE idempotency_key = 'yes_used:7'";
+    let all = "SELECT count(*) FROM events";
+    let db = read_only(&path);
+    let counts = || (count(&db, used), count(&db, all));
+    let create = |ledger: &Ledger, at: &str, key: &str| {
+        let applied = ledger.apply(&actor("1"), Some(key), at, common::create_lane(key));
+        applied.unwrap()
+    };
+    let spends = |ledger: &Ledger| {
+        let spend = Spend::new(vec![7], actor("1"));
+        ledger.spend(Box::leak(Box::new(spend)));
+    };
+
+    spends(&ledger);
+    let refused = create(&ledger, "today", "a");
+    assert!(matches!(
+        refused,
+        Applied::Refused(Refusal::InvalidInput(_))
+    ));
+    assert_eq!(counts(), (0, 0), "a refused command leaves the yes");
+    common::committed(create(&ledger, common::AT, "a"));
+    assert_eq!(counts(), (1, 2));
+    common::committed(create(&ledger, common::AT, "b"));
+    assert_eq!(counts(), (1, 3), "the command's later events spend nothing");
+
+    let second = Ledger::open(&path).unwrap();
+    spends(&second);
+    let Applied::Refused(Refusal::Conflict { message, .. }) = create(&second, common::AT, "c")
+    else {
+        panic!("a yes ran two commands");
+    };
+    assert!(message.contains("already used"), "{message}");
+    assert_eq!(counts(), (1, 3));
 }

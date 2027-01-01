@@ -337,9 +337,10 @@ fn questions(
 ) -> Result<Vec<Question>, LedgerError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT coalesce(q.payload_json->>'about', q.payload_json->>'note', q.payload_json->>'reason'), q.at,
-                iif({TOLD}, json_array(q.payload_json->>'note'), (SELECT json_group_array(a.payload_json->>'note' ORDER BY a.id) FROM events a
+                iif({TOLD}, json_array(q.payload_json->>'note'), (SELECT json_group_array(iif(a.payload_json->>'type' = 'closed', 'none, its asker closed it: ', '')
+                    || (a.payload_json->>'note') ORDER BY a.id) FROM events a
                   WHERE a.lane_id = ?1 AND a.kind = 'attention.recorded'
-                    AND a.payload_json->>'type' = 'answered'
+                    AND a.payload_json->>'type' IN ('answered', 'closed')
                     AND a.payload_json->>'answers' = q.id)), {CLOSED},
                 (SELECT a.payload_json->'$.said' FROM events a
                   WHERE a.lane_id = ?1 AND a.kind = 'attention.recorded'

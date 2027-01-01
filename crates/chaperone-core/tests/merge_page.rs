@@ -891,7 +891,7 @@ fn the_card_is_the_same_everywhere_and_an_empty_part_says_so() {
         json!(card),
         json!({"problem": "Ann waits", "solution": "she does not", "choices": [],
             "goal": "g", "from": {"problem": "lane", "goal": "lane"},
-            "effects": {"users": NOT_SAID, "data": NOT_SAID, "money": "none",
+            "captures": null, "effects": {"users": NOT_SAID, "data": NOT_SAID, "money": "none",
                 "backend_cost": NOT_SAID, "could_go_wrong": NOT_SAID},
             "steps": [{"what": "back it up", "when": "before", "deadline": null},
                 {"what": "look", "when": "before", "deadline": null},
@@ -905,7 +905,9 @@ fn the_card_is_the_same_everywhere_and_an_empty_part_says_so() {
     assert_eq!(decide(&lane).by_hand, steps);
     // (case old-card)
     let mut older = json!(card);
-    older.as_object_mut().unwrap().remove("choices");
+    for newer in ["choices", "captures"] {
+        older.as_object_mut().unwrap().remove(newer);
+    }
     assert_eq!(serde_json::from_value::<Card>(older).unwrap(), card);
     let page = lane.page();
     for step in steps {

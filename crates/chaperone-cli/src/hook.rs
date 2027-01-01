@@ -33,6 +33,7 @@ use crate::merge::in_agent_session;
 use crate::old_hooks;
 use crate::orchestrate;
 use crate::plans::session_full;
+use crate::said;
 use crate::tui::ASKS_FOR_WORK;
 use crate::work::observed_head;
 use crate::worktree::outside_review;
@@ -353,17 +354,18 @@ fn answer(
             let ready = ["chaperone", "work", "ready"];
             let said = |arg: &&str| {
                 let flag = arg.split('=').next();
-                matches!(flag, Some("--said" | "--asked"))
+                flag == Some("--said")
             };
             let reason = if merges(&run) {
                 format!(
                     "The owner merges. Once they said yes in this chat: `chaperone merge --work \
                      {work} --said \"<their words>\"`. {ONLY_TEXT}"
                 )
-            } else if parts
-                .iter()
-                .any(|p| p.starts_with(&ready) && p.contains(&"--yes") && !p.iter().any(said))
-            {
+            } else if parts.iter().any(|p| {
+                let id = || p.get(3).and_then(|id| id.parse().ok());
+                let yes = || id().is_some_and(|id| said::readies(&ledger, id));
+                p.starts_with(&ready) && p.contains(&"--yes") && !p.iter().any(said) && !yes()
+            }) {
                 format!(
                     "`work ready --yes` is the owner's override. Run `chaperone verify --work \
                      {work}` and hand off ready, or once they said yes in this chat add `--said \

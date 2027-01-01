@@ -10,12 +10,13 @@ use chaperone_core::ledger::Ledger;
 use chaperone_core::merge;
 use chaperone_core::tidy;
 use chaperone_core::work::{
-    GITHUB, LaneRow, Mark, MergePage, Point, QUIET_MINS, WAITS_FOR_CI, pr_ref_ok, repo_refusal,
-    repo_slug_ok,
+    CARD, GITHUB, LaneRow, Mark, MergePage, Point, QUIET_MINS, WAITS_FOR_CI, pr_ref_ok,
+    repo_refusal, repo_slug_ok,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::captured;
 use crate::holds;
 use crate::inbox;
 use crate::machines::{ALL_LANES, LANES, Machines, unread};
@@ -764,6 +765,16 @@ pub fn fill(page: &mut MergePage) {
         if let Some(section) = section {
             section.rows = rows;
         }
+    }
+    let repo = page.pr.as_deref().and_then(|pr| pr.rsplit_once('#'));
+    let Some(card) = &mut page.card else {
+        return;
+    };
+    if let (Some(shown), Some((repo, _))) = (&mut card.captures, repo)
+        && captured::ask(shown, repo).is_ok()
+        && let Some(section) = page.sections.iter_mut().find(|s| s.name == CARD)
+    {
+        section.rows = card.rows();
     }
 }
 

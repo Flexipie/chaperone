@@ -507,6 +507,13 @@ struct Generated {
     globs: Vec<String>,
 }
 
+/// The files a change to which is a change of what users see; its own table, as `[size]` is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ui {
+    paths: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ci {
@@ -586,6 +593,8 @@ pub struct BaseCode {
     pub snapshots: Vec<String>,
     /// A merge of the base that conflicts only in these is not reviewed again (#716).
     pub generated: Vec<String>,
+    /// A lane that changes one is ready only with captures, or a reason for none (#897).
+    pub ui: Vec<String>,
     /// Jobs that must pass where a merge of the base leaves the tests to CI (#653).
     pub ci_tests: Vec<String>,
     /// This machine is a Mac that runs a suite of `[tests]`, which those jobs do not (#728).
@@ -654,6 +663,17 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         .transpose()
         .map_err(bad)?
         .map_or_else(Vec::new, |g| g.globs);
+    let ui = profile.remove("ui").map(toml::Value::try_into::<Ui>);
+    let ui = ui.transpose().map_err(bad)?.map(|ui| ui.paths);
+    if ui
+        .as_ref()
+        .is_some_and(|paths| paths.is_empty() || paths.iter().any(|path| path.trim().is_empty()))
+    {
+        return Err(Error::Invalid(format!(
+            "profile {}: [ui] paths must name the UI's files, each a path glob",
+            found.at()
+        )));
+    }
     let ci = profile.remove("ci").map(toml::Value::try_into::<Ci>);
     let ci = ci.transpose().map_err(bad)?;
     let blank = |list: &[String]| list.iter().any(|entry| entry.trim().is_empty());
@@ -753,6 +773,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         assets,
         snapshots,
         generated,
+        ui: ui.unwrap_or_default(),
         ci_tests,
         mac_suite_here,
         ci_config,

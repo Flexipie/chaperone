@@ -25,7 +25,7 @@ use crate::worktree::system;
 
 /// This machine's name without a machines.toml.
 pub const UNNAMED: &str = "local";
-const READ_TIMEOUT: Duration = Duration::from_secs(20);
+pub const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// `answer` prompts the lane through herdr before it returns.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longer than a `merge` that waits for a slot and then builds the PR with its base.
@@ -215,10 +215,11 @@ impl Machines {
     pub fn ask_unkept(
         &self,
         args: &[String],
+        limit: Duration,
     ) -> Vec<(String, JoinHandle<Result<Value, CliError>>)> {
         let read = |r: &Remote| {
             let (remote, args) = (r.clone(), args.to_vec());
-            let read = std::thread::spawn(move || remote.call(&args, READ_TIMEOUT, ""));
+            let read = std::thread::spawn(move || remote.call(&args, limit, ""));
             (r.machine.clone(), read)
         };
         self.remote.iter().map(read).collect()
@@ -255,13 +256,17 @@ impl Machines {
     /// Starts [`Machines::reread`] in a process of its own, which outlives
     /// this one.
     pub fn refresh(&self, (view, args): View) -> std::io::Result<()> {
+        self.leave(&[&["reread-machines", view, "--"], args].concat())
+    }
+
+    /// Starts `chaperone <args>` in a process of its own, when there is another machine.
+    pub fn leave(&self, args: &[&str]) -> std::io::Result<()> {
         if self.remote.is_empty() {
             return Ok(());
         }
         Command::new(std::env::current_exe()?)
             .arg("--db")
             .arg(&self.db)
-            .args(["reread-machines", view, "--"])
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -466,6 +471,19 @@ impl Remote {
         let unknown = ". Whether it was done there is not known: `chaperone bots list --live` \
                        shows the bot as it is";
         self.call(args, WRITE_TIMEOUT, unknown)
+    }
+
+    /// Whether a bot that reads every repo is on there. A chaperone that knows none says nothing of it.
+    pub fn reads_every_repo(&self) -> Result<bool, CliError> {
+        let args: Vec<String> = BOTS.1.iter().map(|a| a.to_string()).collect();
+        let rows = self.call(&args, READ_TIMEOUT, "")?;
+        let mut rows = rows["items"].as_array().into_iter().flatten();
+        Ok(rows.any(|r| r["reads_every_repo"] == true && !r["every_days"].is_null()))
+    }
+
+    pub fn take_numbers(&self, numbers: &Value) -> Result<Value, CliError> {
+        let (args, input) = (["bots", "take"].map(String::from), numbers.to_string());
+        self.call_fed(&args, None, Some(input.as_bytes()), WRITE_TIMEOUT, "")
     }
 
     pub fn level(&self, args: &[String]) -> Result<Value, CliError> {
@@ -702,7 +720,7 @@ fn shown(mut last: Value) -> Read {
 }
 
 /// The folder of `kept`, never the ledger's own.
-fn make_dir(kept: &Path) -> std::io::Result<()> {
+pub(crate) fn make_dir(kept: &Path) -> std::io::Result<()> {
     match std::fs::create_dir(kept.with_file_name("")) {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
         made => made,
@@ -714,7 +732,7 @@ pub(crate) fn now() -> u64 {
     since.unwrap_or_default().as_secs()
 }
 
-fn keep(path: &Path, rows: &Value) -> std::io::Result<()> {
+pub(crate) fn keep(path: &Path, rows: &Value) -> std::io::Result<()> {
     make_dir(path)?;
     replace(path, rows)
 }

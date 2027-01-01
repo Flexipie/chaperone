@@ -10,10 +10,10 @@ use chaperone_core::checks::{
     ATTEMPTS_WAIVER, RECHECK_WAIVER, ROUNDS_WAIVER, SECOND_REVIEW_WAIVER, SIZE_WAIVER,
 };
 use chaperone_core::ledger::{Actor, EventKind, Ledger, LedgerError, Refusal};
-use chaperone_core::questions::{Answer, Question};
-use chaperone_core::queue::{approves, approving};
+use chaperone_core::questions::starts_with;
+use chaperone_core::queue::approving;
 use chaperone_core::risk::orchestrates;
-use chaperone_core::said::Said;
+use chaperone_core::said::{Said, Spend, Yes};
 use clap::parser::ValueSource;
 use clap::{ArgMatches, Command, FromArgMatches, ValueEnum};
 use serde_json::{Value, json};
@@ -25,11 +25,12 @@ use crate::cli::{
 };
 use crate::decision;
 use crate::hook::sent_by_tool;
+use crate::inbox;
 use crate::machines::{Machines, Remote, SAID_FLAG};
 use crate::merge::{NAMELESS, from_another, in_agent_session};
 use crate::output::{CliError, Outcome};
 use crate::plans::Clock;
-use crate::work::resolve_repo;
+use crate::work::{one, resolve_repo};
 
 /// herdr's API methods that put text or keys into a pane.
 const SENDS: &[&str] = &["agent.prompt", "agent.start", ".send_", "pane.input"];
@@ -37,6 +38,12 @@ const SENDS: &[&str] = &["agent.prompt", "agent.start", ".send_", "pane.input"];
 const SENT_WITHIN: &str = "-3 seconds";
 
 static SPOKEN: OnceLock<Said> = OnceLock::new();
+/// The yeses the command uses up.
+static SPEND: OnceLock<Spend> = OnceLock::new();
+/// The thing the owner's words are for, once they are stored.
+static STORED: OnceLock<String> = OnceLock::new();
+/// Why no yes of the owner's counts for the command.
+static LAPSED: OnceLock<String> = OnceLock::new();
 
 /// Commands only the owner runs; [`open_to_agents`] says which an agent may run without words.
 pub const OWNERS: &[&str] = &[
@@ -70,11 +77,11 @@ pub const OWNERS: &[&str] = &[
     "work ready",
 ];
 
+const THREADS: &str = ", over people's threads";
 const WHOSE: &[&str] = &["the owner", "has held", "only the lane"];
 
 pub struct Asked {
     pub said: Option<String>,
-    question: Option<i64>,
     checked: bool,
     who: ActorArgs,
     typed: String,
@@ -91,17 +98,7 @@ impl Asked {
         for arg in cmd.get_arguments() {
             let id = arg.get_id().as_str();
             let given = m.value_source(id) == Some(ValueSource::CommandLine);
-            if !given
-                || [
-                    "said",
-                    "asked",
-                    "said_stdin",
-                    "agent",
-                    "actor_agent",
-                    "session",
-                ]
-                .contains(&id)
-            {
+            if !given || ["said", "said_stdin", "agent", "actor_agent", "session"].contains(&id) {
                 continue;
             }
             typed.extend(arg.get_long().map(|long| format!("--{long}")));
@@ -117,7 +114,6 @@ impl Asked {
         Asked {
             typed: typed.join(" "),
             said: own(text("said")),
-            question: m.try_get_one("asked").ok().flatten().copied(),
             checked: m.try_get_one("said_stdin").ok().flatten() == Some(&true),
             who: ActorArgs {
                 agent: own(agent),
@@ -126,25 +122,71 @@ impl Asked {
         }
     }
 
-    /// The command ran: a repo's question it was asked in waits no more. A merge that only joined a
-    /// merge queue may be dropped there, and is then tried again on the same yes.
-    pub fn ran(&self, db: &Path, done: &Outcome) {
-        let queued = matches!(done, Outcome::One(out) if out["done_by"] == "queued");
-        if let (false, Some(id), Some(owner)) = (queued, self.question, owner())
-            && let Ok(ledger) = Ledger::open(db)
-        {
-            // The command is done either way; at worst its orchestrator is asked to decide on it.
-            let _ = ledger.repo_answer_used(&owner, id);
+    pub fn yes(&self) -> bool {
+        self.said.is_some() || self.checked
+    }
+}
+
+/// The command ended. When it `ran`, its yes is used, also when it wrote nothing with it; a merge
+/// that only joined a merge queue may be dropped there, and is then tried again on the same yes.
+/// Whoever asked for that yes is told either way.
+pub fn ended(db: &Path, ran: Option<&Outcome>) {
+    let queued = |out: &Outcome| matches!(out, Outcome::One(out) if out["done_by"] == "queued");
+    if SPEND.get().is_none() {
+        return;
+    }
+    let Ok(ledger) = Ledger::open(db) else {
+        return;
+    };
+    if let (Some(spend), Some(owner)) = (SPEND.get(), owner())
+        && ran.is_some_and(|out| !queued(out))
+    {
+        // The command is done either way; at worst its yes still shows.
+        let _ = ledger.yes_use(&owner, spend);
+    }
+    if let Some(thing) = STORED.get() {
+        let _ = tell(&ledger, thing, None);
+    }
+}
+
+/// Tells the sessions whose question about `thing` a yes given elsewhere answered.
+pub fn tell(ledger: &Ledger, thing: &str, but: Option<i64>) -> Result<(), CliError> {
+    let me = through();
+    for q in ledger.questions(None)? {
+        let unread = q.answer.as_ref().is_some_and(|a| a.unread);
+        if q.act.as_deref() != Some(thing) || !unread || but == Some(q.id) {
+            continue;
+        }
+        let Some(work) = q.work_id else {
+            Machines::load(&ledger.file().unwrap_or_default())?
+                .wake(ledger, q.repo.as_deref().unwrap_or_default());
+            continue;
+        };
+        let item = ledger.work_get(work, &ledger.now()?)??;
+        match (&item.agent, &item.session) == (&me.agent, &me.session) {
+            true => drop(ledger.answers_read(&me, work, Some(q.id))?),
+            // One that is not told now is told by its next hook.
+            false => drop(inbox::tell(ledger, q.id, work)),
         }
     }
+    Ok(())
+}
 
-    pub fn yes(&self) -> bool {
-        self.said.is_some() || self.question.is_some() || self.checked
+/// Who runs the command, also when it runs as the owner.
+fn through() -> Actor {
+    let var = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    Actor {
+        agent: var("DAISY_AGENT"),
+        session: var("DAISY_SESSION"),
     }
 }
 
 struct Act {
     what: String,
+    /// `what` with the arguments it leaves out: a yes to it is a yes to nothing else.
+    thing: String,
+    /// When the owner last said no to it, or took a yes to it back.
+    no: Option<String>,
     /// When what is approved came to be: the message must be newer.
     since: Option<String>,
     /// When each decision there ended, and the message that ended it, which may also add one.
@@ -154,7 +196,81 @@ struct Act {
 }
 
 impl Act {
+    fn new(what: String, since: Option<String>) -> Act {
+        Act {
+            thing: what.clone(),
+            what,
+            no: None,
+            since,
+            ended: Vec::new(),
+            one_way: false,
+        }
+    }
+
+    /// With what the ledger knows of it, and what the owner said to it so far.
+    fn known(mut self, ledger: &Ledger, typed: &str) -> Result<(Act, Vec<Yes>), LedgerError> {
+        self.thing = shown(&self.what, typed);
+        let all = ledger.yeses(&self.thing)?;
+        let (no, one_way) = ledger.asked_about(&self.thing)?;
+        self.no = no.max(ledger.yes_withdrawn(&self.what)?);
+        self.one_way |= one_way;
+        Ok((self, all))
+    }
+
+    /// Why `yes` does not count for it.
+    fn lapsed(&self, yes: &Yes) -> Option<String> {
+        let words = match (yes.said.question, yes.no) {
+            (Some(id), _) => format!(
+                "the owner's answer to question {id}, \"{}\"",
+                yes.said.words
+            ),
+            _ => format!(
+                "the owner's \"{}\", typed at {}",
+                yes.said.words, yes.said.typed_at
+            ),
+        };
+        if yes.act != self.thing {
+            return Some(format!("{words}, was to something else: {}", yes.act));
+        }
+        if let Some(over) = &yes.over {
+            return Some(format!("{words}, {over}"));
+        }
+        if yes.no {
+            return Some(format!(
+                "{words}, is no yes: only its yes option is, or an answer that starts with {}",
+                approving()
+            ));
+        }
+        let why = self.too_old(&yes.said.typed_at, yes.said.message.as_deref())?;
+        Some(format!("{words}, was given {why}"))
+    }
+
+    /// The yes that lets it run, with every one it uses up, or why there is none.
+    fn standing(&self, all: &[Yes]) -> Result<(Said, Vec<i64>), Option<String>> {
+        let good: Vec<_> = all.iter().filter(|y| self.lapsed(y).is_none()).collect();
+        let second = |y: &Yes| {
+            let after = |first: &&Yes| y.asked_at.as_ref() > Some(&first.said.typed_at);
+            y.whole || good.iter().any(after)
+        };
+        match good.iter().rfind(|y| !self.one_way || second(y)) {
+            Some(yes) => {
+                let act = self.what.clone();
+                let said = Said { act, ..yes.said.clone() };
+                Ok((said, good.iter().map(|y| y.id).collect()))
+            }
+            None if !good.is_empty() => Err(Some(
+                "this one is one-way, so it takes a second yes: say what you are about to do, in a \
+                 question asked after that answer"
+                    .into(),
+            )),
+            None => Err(all.iter().rev().find_map(|y| self.lapsed(y))),
+        }
+    }
+
     fn too_old(&self, at: &str, message: Option<&str>) -> Option<&'static str> {
+        if self.no.as_deref().is_some_and(|no| at <= no) {
+            return Some("before they said no to it or took their yes back");
+        }
         if self.since.as_deref().is_some_and(|since| at <= since) {
             return Some("before there was this to approve");
         }
@@ -188,6 +304,10 @@ pub fn open(db: &Path) -> Result<Ledger, LedgerError> {
     let ledger = Ledger::open(db)?;
     if let Some(said) = SPOKEN.get() {
         ledger.approve_with(said.clone());
+        // A merge names its commit, which merges once: its yes is used when it is done.
+        if let Some(spend) = SPEND.get().filter(|_| !merges(&said.act)) {
+            ledger.spend(spend);
+        }
     }
     Ok(ledger)
 }
@@ -206,8 +326,20 @@ pub fn refusal(what: &str) -> CliError {
     refuse(format!(
         "`{what}` is the owner's, and only the owner has an agent run it: once they said yes in \
          this chat, run it with `--said \"<their words>\"`, or ask them with `chaperone ask ... -- \
-         <this command>` and run it with `--asked <question id>`"
+         <this command>` and run it as it is once they said yes{}",
+        lapsed()
     ))
+}
+
+pub fn lapsed() -> String {
+    let why = LAPSED.get();
+    why.map_or(String::new(), |why| {
+        format!(". No yes counts for it now: {why}")
+    })
+}
+
+fn merges(what: &str) -> bool {
+    what.starts_with("the merge of ")
 }
 
 /// Whether an agent's session asks, which needs the owner's words for what is theirs.
@@ -224,7 +356,18 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
             asked.who.or_owner()?;
         }
         let name = name.filter(|n| OWNERS.contains(n));
-        let kept = name.filter(|_| !open_to_agents(cmd));
+        let merge = matches!(cmd, Cmd::Merge { .. } | Cmd::Approve { .. });
+        // The owner's own merge in a terminal is not one on words, which needs green CI.
+        if name.is_some() && !from_another() && (by_agent(&asked.who) || !merge) {
+            look_up(db, cmd, &asked.typed);
+            if SPOKEN.get().is_some() {
+                return Ok(());
+            }
+        }
+        // An orchestrator readies a lane up to its risk tier.
+        let readies = matches!(cmd, Cmd::Work(WorkCmd::Ready { yes: true, .. }))
+            && !orchestrates(&asked.who.resolve(), None);
+        let kept = name.filter(|_| readies || !open_to_agents(cmd));
         return match kept {
             Some(name) if by_agent(&asked.who) => {
                 asked.who.or_owner()?;
@@ -248,32 +391,91 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     }
     here(db, cmd)?;
     let ledger = Ledger::open(db)?;
-    let there = decided_there(db, cmd)?;
-    let (mut act, machine) = match there {
-        Some((act, machine)) => (act, Some(machine)),
-        None => (act(&ledger, cmd, &asked.typed)?, None),
+    let (act, all, machine) = the_thing(&ledger, db, cmd, (&asked.typed, true))?;
+    let good = all.iter().filter(|y| act.lapsed(y).is_none());
+    let yeses = good.clone().map(|y| y.said.typed_at.clone()).collect();
+    let mut said = spoken(asked.said.as_deref().unwrap_or_default(), &act, yeses)?;
+    not_over(&ledger, cmd, &act, &said)?;
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
     };
-    if let Cmd::Decision(cmd) = cmd {
-        act.ended = decision::ended(&ledger, &Machines::load(db)?, cmd)?;
-    }
-    // Its act names the commit, so the same one again is the same use.
-    let used = match cmd {
-        Cmd::Merge { .. } | Cmd::Approve { .. } => None,
-        _ => ledger.last_said(&act.what)?,
-    };
-    let asks = shown(&act.what, &asked.typed);
-    let mine = ledger.asked_by(&ActorArgs::default().resolve())?;
-    let mut said = match (&asked.said, asked.question) {
-        (_, Some(id)) => answered(&mine, id, &act, &asks, used)?,
-        (words, _) => {
-            let yeses = mine.iter().filter_map(|q| yes(q, &act, &asks, &used).ok());
-            let yeses = yeses.map(|a| a.at.clone()).collect();
-            spoken(words.as_deref().unwrap_or_default(), &act, yeses)?
-        }
-    };
+    let id = ledger.yes_given(&owner, &act.thing, &said, act.one_way)??;
+    let ids = good.map(|y| y.id).filter(|good| *good != id);
+    let _ = SPEND.set(Spend::new(ids.chain([id]).collect(), through()));
+    let _ = STORED.set(act.thing);
     said.machine = machine;
     let _ = SPOKEN.set(said);
     Ok(())
+}
+
+/// One message lets a command run once, also as the answer to a question about it.
+fn not_over(ledger: &Ledger, cmd: &Cmd, act: &Act, said: &Said) -> Result<(), CliError> {
+    let asked = match cmd {
+        Cmd::Answer { id, .. } => ledger.asks_for(id.1)?,
+        _ => None,
+    };
+    let of = asked.as_deref().unwrap_or(&act.thing);
+    let over = ledger.message_over(of, said.message.as_deref())?;
+    match over.filter(|(_, used)| !used || !merges(of)) {
+        Some((over, _)) => Err(refuse(format!(
+            "the owner's \"{}\" {over}: one yes runs it once. Not approved: {}",
+            said.words, act.thing
+        ))),
+        None => Ok(()),
+    }
+}
+
+type Thing = (Act, Vec<Yes>, Option<String>);
+
+/// Other machines are asked what ended there only when there are words, or a yes, to compare with it.
+fn the_thing(
+    ledger: &Ledger,
+    db: &Path,
+    cmd: &Cmd,
+    (typed, words): (&str, bool),
+) -> Result<Thing, CliError> {
+    let (act, machine) = match decided_there(db, cmd)? {
+        Some((act, machine)) => (act, Some(machine)),
+        None => (act(ledger, cmd, typed)?, None),
+    };
+    let (mut act, all) = act.known(ledger, typed)?;
+    if let Cmd::Decision(cmd) = cmd
+        && (words || !all.is_empty())
+    {
+        act.ended = decision::ended(ledger, &Machines::load(db)?, cmd)?;
+    }
+    Ok((act, all, machine))
+}
+
+/// Finds the yes the owner gave to this, wherever they gave it. What cannot be read is no yes, and
+/// the command then says what is wrong with it.
+fn look_up(db: &Path, cmd: &Cmd, typed: &str) {
+    let found = || -> Result<_, CliError> {
+        here(db, cmd)?;
+        let ledger = Ledger::open(db)?;
+        let (act, mut all, machine) = the_thing(&ledger, db, cmd, (typed, false))?;
+        if let Cmd::Approve { .. } = cmd {
+            // The same approval again replays.
+            all.iter_mut()
+                .filter(|y| y.used)
+                .for_each(|y| y.over = None);
+        }
+        Ok((act.standing(&all), machine))
+    };
+    match found() {
+        Ok((Ok((mut said, ids)), machine)) => {
+            said.machine = machine;
+            let me = through();
+            if said.question.is_some() {
+                (said.agent, said.session) = (me.agent.clone(), me.session.clone());
+            }
+            let _ = SPEND.set(Spend::new(ids, me));
+            let _ = SPOKEN.set(said);
+        }
+        Ok((Err(Some(why)), _)) => drop(LAPSED.set(why)),
+        _ => {}
+    }
 }
 
 pub fn passed_on() -> Option<&'static Said> {
@@ -293,12 +495,7 @@ fn decided_there(db: &Path, cmd: &Cmd) -> Result<Option<(Act, String)>, CliError
     let argv = std::iter::once("chaperone".into()).chain(args);
     let m = cli::command().try_get_matches_from(argv);
     let m = m.map_err(|e| CliError::from_clap(&e))?;
-    let act = Act {
-        what: format!("`{}`", Asked::of(&cli::command(), &m).typed),
-        since: None,
-        ended: Vec::new(),
-        one_way: false,
-    };
+    let act = Act::new(format!("`{}`", Asked::of(&cli::command(), &m).typed), None);
     Ok(Some((act, machines.machine)))
 }
 
@@ -318,12 +515,7 @@ fn act_there(db: &Path, cmd: &Cmd) -> Result<Option<(Act, String)>, CliError> {
         Cmd::Step {
             outcome, pr, step, ..
         } => named(&pr.0)?.map(|(here, _)| {
-            let act = Act {
-                what: step_act(outcome, &pr.1, step),
-                since: None,
-                ended: Vec::new(),
-                one_way: false,
-            };
+            let act = Act::new(step_act(outcome, &pr.1, step), None);
             (act, here.machine)
         }),
         _ => None,
@@ -337,12 +529,7 @@ fn step_act(outcome: &str, pr: &str, step: &str) -> String {
 fn handed_there(remote: &Remote, cmd: &Cmd, work: i64) -> Result<Act, CliError> {
     let (pr, handoffs) = remote.handed_off(work)?;
     let (what, since) = merge(cmd, work, pr, newest(handoffs))?;
-    Ok(Act {
-        what,
-        since,
-        ended: Vec::new(),
-        one_way: false,
-    })
+    Ok(Act::new(what, since))
 }
 
 fn asked_there(remote: &Remote, id: i64, text: &str) -> Result<Act, CliError> {
@@ -385,6 +572,9 @@ fn sent_here(ledger: &Ledger, db: &Path, cmd: &Cmd, typed: &str) -> Result<Said,
             _ => format!("the owner typed that {why}"),
         }));
     }
+    if let Cmd::Answer { .. } = cmd {
+        not_over(ledger, cmd, &act, &said)?;
+    }
     if let Cmd::Decision(_) = cmd {
         // By the message or the question: the other machine's clock may be ahead of this one's.
         let same = json!({"said.act": said.act, "said.machine": said.machine,
@@ -423,13 +613,7 @@ fn here(db: &Path, cmd: &Cmd) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The owner reads it beside the lane's question.
-pub fn asks_for(
-    ledger: &Ledger,
-    db: &Path,
-    command: &[String],
-    options: &[String],
-) -> Result<String, CliError> {
+fn parsed(command: &[String]) -> Result<(Cmd, String), CliError> {
     let typed = command.iter().skip_while(|w| *w == "chaperone");
     let argv = std::iter::once("chaperone").chain(typed.map(String::as_str));
     let usage = |e: clap::Error| CliError::from_clap(&e);
@@ -439,127 +623,82 @@ pub fn asks_for(
     let cmd = cmd.filter(owners).ok_or_else(|| {
         refuse("the command after `--` is not one kept for the owner: it needs no yes".into())
     })?;
-    if !options.is_empty() && options.iter().filter(|o| says_yes(o)).count() != 1 {
+    Ok((cmd, Asked::of(&cli::command(), &m).typed))
+}
+
+/// The owner reads it beside the lane's question. Refused when they said yes to it already.
+pub fn asks_for(
+    ledger: &Ledger,
+    db: &Path,
+    command: &[String],
+    (options, reason): (&[String], &str),
+) -> Result<String, CliError> {
+    let (cmd, typed) = parsed(command)?;
+    if !options.is_empty() && options.iter().filter(|o| starts_with(o, "yes")).count() != 1 {
         return Err(refuse(
             "with a command, exactly one --option starts with \"yes\": the one that lets it run"
                 .into(),
         ));
     }
     here(db, &cmd)?;
-    let typed = Asked::of(&cli::command(), &m).typed;
-    let act = match decided_there(db, &cmd)? {
-        Some((act, _)) => act,
-        None => act(ledger, &cmd, &typed)?,
+    let (mut act, all, _) = the_thing(ledger, db, &cmd, (&typed, false))?;
+    act.one_way |= reason == "question.one_way";
+    match act.standing(&all) {
+        Ok((said, _)) => Err(refuse(format!(
+            "there is nothing to ask: the owner said yes to {} at {}, in {}: \"{}\". Run the command \
+             as it is",
+            act.thing,
+            said.typed_at,
+            place(&said),
+            said.words
+        ))),
+        Err(_) => Ok(act.thing),
+    }
+}
+
+fn place(said: &Said) -> String {
+    match (&said.agent, said.question) {
+        (Some(agent), None) => format!("{agent}'s chat"),
+        (None, None) => "an agent's chat".into(),
+        (_, Some(id)) => format!(
+            "their answer to question {id}, from {}",
+            said.from.as_deref().unwrap_or("a chat")
+        ),
+    }
+}
+
+pub fn withdraw(
+    ledger: &Ledger,
+    db: &Path,
+    command: &[String],
+    why: &str,
+    actor: &ActorArgs,
+) -> Result<Outcome, CliError> {
+    let (cmd, typed) = parsed(command)?;
+    here(db, &cmd)?;
+    let (act, ..) = the_thing(ledger, db, &cmd, (&typed, false))?;
+    let work = match cmd {
+        Cmd::Merge { work, .. } | Cmd::Approve { work, .. } => Some(work),
+        _ => None,
     };
-    Ok(shown(&act.what, &typed))
+    one(ledger.yes_withdraw(&actor.or_owner()?, &act.what, work, why)??)
+}
+
+/// Whether a yes stands to `work ready <work> --yes`, whose own check then compares the rest.
+pub fn readies(ledger: &Ledger, work: i64) -> bool {
+    let ready = format!("`work ready {work} --yes`");
+    let all = ledger.yeses(&ready).unwrap_or_default();
+    all.iter()
+        .any(|y| y.act.starts_with(&ready) && y.over.is_none() && !y.no)
 }
 
 /// What a yes allows, with the flags `what` leaves out: a waiver's kind, why a merge goes over threads.
 fn shown(what: &str, typed: &str) -> String {
-    match what.contains(typed) {
+    // `merge` and `approve` of a commit are one thing, unless it goes over people's threads.
+    match what.contains(typed) || merges(what) && !what.ends_with(THREADS) {
         true => what.into(),
         false => format!("{what}, by `{typed}`"),
     }
-}
-
-pub fn says_yes(option: &str) -> bool {
-    starts_with(option, "yes")
-}
-
-pub fn starts_with(text: &str, word: &str) -> bool {
-    let mut words = text.split(|c: char| !c.is_alphanumeric());
-    let first = words.find(|w| !w.is_empty());
-    first.is_some_and(|w| w.eq_ignore_ascii_case(word))
-}
-
-fn yes<'a>(
-    q: &'a Question,
-    act: &Act,
-    asks: &str,
-    used: &Option<String>,
-) -> Result<&'a Answer, String> {
-    let id = q.id;
-    match &q.act {
-        None => return Err(format!("question {id} was asked without a command")),
-        Some(other) if other != asks => {
-            return Err(format!("question {id} asked for something else: {other}"));
-        }
-        _ => {}
-    }
-    let answer = q.answer.as_ref();
-    let answer = answer.ok_or_else(|| format!("question {id} is not answered yet"))?;
-    if !answer.owners {
-        return Err(format!(
-            "chaperone cannot tell that the owner answered question {id}: it counts from the UI or \
-             their own terminal, and what they typed in this chat goes with --said"
-        ));
-    }
-    let text = |t: &str| flat(t).to_lowercase();
-    let mut options = q.options.iter();
-    let picked = options.find(|o| text(o) == text(&answer.text));
-    if picked.is_some_and(|o| !says_yes(o)) || !approves(&answer.text) {
-        return Err(format!(
-            "the owner answered question {id} with \"{}\": only its yes option, or an answer that \
-             starts with {}, lets the command run",
-            answer.text,
-            approving()
-        ));
-    }
-    let older = |than: &Option<String>| than.as_ref().is_some_and(|at| answer.at <= *at);
-    if let Some(over) = &q.over {
-        return Err(format!("the answer to question {id} {over}"));
-    }
-    if older(used) {
-        return Err(format!("the answer to question {id} was already used"));
-    }
-    if let Some(why) = act.too_old(&answer.at, None) {
-        return Err(format!("the owner answered question {id} {why}"));
-    }
-    Ok(answer)
-}
-
-fn answered(
-    mine: &[Question],
-    id: i64,
-    act: &Act,
-    asks: &str,
-    used: Option<String>,
-) -> Result<Said, CliError> {
-    let no = |why: String| {
-        refuse(format!(
-            "{why}. Not approved: {}. Ask the owner with `chaperone ask ... -- <this command>`, \
-             and pass that question's id once they answered",
-            asks
-        ))
-    };
-    let q = mine.iter().find(|q| q.id == id).ok_or_else(|| {
-        no(format!(
-            "question {id} is not one this session asked on an open lane it holds, or an \
-             orchestrator asked of the repo it is the orchestrator of"
-        ))
-    })?;
-    let answer = yes(q, act, asks, &used).map_err(no)?;
-    let mut others = mine.iter().filter_map(|q| yes(q, act, asks, &used).ok());
-    let one_way = act.one_way || q.reason.as_deref() == Some("question.one_way");
-    if one_way && !others.any(|first| first.at < q.asked_at) {
-        return Err(no(
-            "this one is one-way, so it takes a second yes: say what you are about to do, in a \
-             question asked after that answer"
-                .into(),
-        ));
-    }
-    let through = ActorArgs::default().resolve();
-    Ok(Said {
-        words: answer.text.clone(),
-        act: act.what.clone(),
-        message: None,
-        question: Some(id),
-        typed_at: answer.at.clone(),
-        agent: through.agent,
-        session: through.session,
-        chat: None,
-        machine: None,
-    })
 }
 
 pub fn hint(e: CliError, name: Option<&str>, asked: &Asked) -> CliError {
@@ -584,8 +723,9 @@ pub fn hint(e: CliError, name: Option<&str>, asked: &Asked) -> CliError {
             if owners && !asked.yes() && in_agent_session() && whose(&why) =>
         {
             refuse(format!(
-                "{why}. Once the owner said yes to it in this chat, run it with `--said \"<their words>\"`, \
-                 or to the question you asked for it, with `--asked <question id>`"
+                "{why}. Once the owner said yes to it in this chat, run it with `--said \"<their words>\"`; \
+                 a yes they gave elsewhere is found by itself{}",
+                lapsed()
             ))
         }
         e => e,
@@ -629,7 +769,7 @@ fn spoken(words: &str, act: &Act, yeses: Vec<String>) -> Result<Said, CliError> 
     let no = |why: String| {
         refuse(format!(
             "{why}. Not approved: {}. Ask the owner about it here, and pass what they type",
-            act.what
+            act.thing
         ))
     };
     let chat = std::env::var("CLAUDE_CODE_SESSION_ID").unwrap_or_default();
@@ -673,6 +813,7 @@ fn spoken(words: &str, act: &Act, yeses: Vec<String>) -> Result<Said, CliError> 
         agent: through.agent,
         session: through.session,
         chat: Some(chat),
+        from: None,
         machine: None,
     })
 }
@@ -830,10 +971,8 @@ fn flat(text: &str) -> String {
 fn answering(id: i64, text: &str, asked: Option<(String, Option<&str>)>) -> Act {
     let (since, reason) = asked.unzip();
     Act {
-        what: format!("the answer \"{text}\" to question {id}"),
-        since,
-        ended: Vec::new(),
         one_way: reason.flatten() == Some("question.one_way"),
+        ..Act::new(format!("the answer \"{text}\" to question {id}"), since)
     }
 }
 
@@ -853,7 +992,12 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         }
         Cmd::Answer { id, text, .. } => {
             let id = id.1;
-            let asked = ledger.questions(None)?.into_iter().find(|q| q.id == id);
+            let closed = ledger.settled_questions()?;
+            let asked = ledger
+                .questions(None)?
+                .into_iter()
+                .chain(closed)
+                .find(|q| q.id == id);
             let asked = asked.as_ref();
             let asked = asked.map(|q| (q.asked_at.clone(), q.reason.as_deref()));
             return Ok(answering(id, text, asked));
@@ -912,12 +1056,7 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
                 FindingCmd::Waive(w) => ("waive", &w.finding),
                 FindingCmd::Label(_) | FindingCmd::List { .. } => {
                     let (what, since) = as_typed()?;
-                    return Ok(Act {
-                        what,
-                        since,
-                        ended: Vec::new(),
-                        one_way: false,
-                    });
+                    return Ok(Act::new(what, since));
                 }
             };
             let lane = ledger.finding_lane(f.event, &f.key)?;
@@ -979,12 +1118,7 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         },
         _ => as_typed()?,
     };
-    Ok(Act {
-        what,
-        since,
-        ended: Vec::new(),
-        one_way: false,
-    })
+    Ok(Act::new(what, since))
 }
 
 type Queued = Option<(String, Option<String>)>;
@@ -1035,7 +1169,7 @@ fn queued(ledger: &Ledger, cmd: &QueueCmd) -> Result<Queued, CliError> {
             let ready = ready.map_or(String::new(), |n| format!(" --ready {n}"));
             (
                 format!("`queue level {} {repo}{ready}`", level.name()),
-                None,
+                ledger.level_ended(&repo)?,
             )
         }
         QueueCmd::Limit { lanes, repo, .. } => {
@@ -1111,7 +1245,7 @@ fn merge(
             head,
             despite_threads: Some(_),
             ..
-        } => (head, ", over people's threads"),
+        } => (head, THREADS),
         Cmd::Merge { head, .. } | Cmd::Approve { head, .. } => (head, ""),
         _ => (&None, ""),
     };

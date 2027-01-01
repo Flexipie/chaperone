@@ -255,7 +255,7 @@ fn activity(conn: &Connection, lane: &Lane, day: &Day) -> Result<Activity, Ledge
             }
             ("session.held", _) => did.waits(Wait::Held, p["on"] == true, at),
             ("attention.recorded", Some("asked")) => did.waits(Wait::Question(id), true, at),
-            ("attention.recorded", Some("answered")) => {
+            ("attention.recorded", Some("answered" | "closed")) => {
                 let asked = p["answers"].as_i64().unwrap_or_default();
                 did.waits(Wait::Question(asked), false, at);
             }

@@ -81,7 +81,8 @@ pub fn approves(work: i64) -> Result<(), Refusal> {
     }
     Err(Refusal::InvalidInput(format!(
         "only the owner approves a merge, and this is an agent's session: once they said yes in \
-         this chat, pass their words, `chaperone approve --work {work} --said \"<their words>\"`"
+         this chat, pass their words, `chaperone approve --work {work} --said \"<their words>\"`{}",
+        said::lapsed()
     )))
 }
 
@@ -131,11 +132,11 @@ impl ActorArgs {
             return Ok((who, Some("orchestrator".into())));
         }
         if lane {
-            return Err(Refusal::InvalidInput(
+            return Err(Refusal::InvalidInput(format!(
                 "a lane's session merges nothing on its own: once the owner said yes in this \
-                 chat, run it with `--said \"<their words>\"`"
-                    .into(),
-            ));
+                 chat, run it with `--said \"<their words>\"`{}",
+                said::lapsed()
+            )));
         }
         Ok((self.or_owner()?, by))
     }

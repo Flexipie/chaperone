@@ -1,6 +1,6 @@
 Approve a lane's PR at its commit, for the orchestrator to merge
 
-Approve the merge of a lane's PR at the commit it handed off, as the owner: the repo's orchestrator then merges that commit above its risk tier too, once every check passed. From a terminal outside any agent's session, or with --said or --asked from one. A later commit needs its own approval, unless it only merges the base, at no higher risk. An overrule ends it
+Approve the merge of a lane's PR at the commit it handed off, as the owner: the repo's orchestrator then merges that commit above its risk tier too, once every check passed. From a terminal outside any agent's session, or on their yes from one. A later commit needs its own approval, unless it only merges the base, at no higher risk. An overrule ends it
 
 Usage: chaperone approve [OPTIONS] --work <WORK>
 
@@ -24,10 +24,7 @@ Options:
           The commit you approve (default: the lane's handoff head)
 
       --said <WORDS>
-          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
-
-      --asked <QUESTION>
-          In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner. A yes they gave in another chat, the UI or a terminal needs no flag: run the command as it is
 
   -h, --help
           Print help (see a summary with '-h')

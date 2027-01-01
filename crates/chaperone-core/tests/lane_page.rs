@@ -105,6 +105,7 @@ fn lane_page_reads_handoff_and_gates() {
             ("verdict_on_head", false),
             ("pr_review_labelled", true),
             ("wording_settled", true),
+            ("captures_or_no_ui", false),
         ]
     );
 

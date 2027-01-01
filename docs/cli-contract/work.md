@@ -24,6 +24,8 @@ The user's own skills and plugins stay on there, whatever `plugins` and `skills`
 
 `work words`: write, `--dry-run`.
 
+`work captures`: write, pushes.
+
 `work handoffs`: read.
 
 `work events`: read. Hidden.

@@ -75,22 +75,11 @@ pub fn command() -> Command {
 fn takes_said(at: Command, path: &&str) -> Command {
     let (name, rest) = path.split_once(' ').unwrap_or((path, ""));
     at.mut_subcommand(name, |c| match rest {
-        "" => c
-            .arg(Arg::new("said").long("said").value_name("WORDS").help(
-                "The owner's words, as they typed them in this agent session's chat: the command \
-                 then runs as the owner",
-            ))
-            .arg(
-                Arg::new("asked")
-                    .long("asked")
-                    .value_name("QUESTION")
-                    .value_parser(clap::value_parser!(i64))
-                    .conflicts_with("said")
-                    .help(
-                        "In place of --said, the id of the question this session asked with this \
-                         command (`ask ... -- <command>`) and the owner answered with a yes",
-                    ),
-            ),
+        "" => c.arg(Arg::new("said").long("said").value_name("WORDS").help(
+            "The owner's words, as they typed them in this agent session's chat: the command \
+                 then runs as the owner. A yes they gave in another chat, the UI or a terminal \
+                 needs no flag: run the command as it is",
+        )),
         rest => takes_said(c, &rest),
     })
 }
@@ -188,6 +177,35 @@ pub enum Cmd {
     /// Every text is one line of at most 500 characters, redacted at write.
     /// The same question again with nothing new on the lane replays
     Ask(AskArgs),
+    /// Close a question you asked that settled itself
+    ///
+    /// For the session that asked it, or the one its lane or repo has now. The lane goes on. It is no
+    /// yes: what the question asked for still needs one. The owner sees the question with your reason,
+    /// and can still answer it; until then a one-way one keeps the merge theirs. A question that
+    /// decides a plan cannot be closed
+    Close {
+        /// The question's id
+        id: i64,
+        /// What settled it: one line, at most 500 characters
+        #[arg(long)]
+        why: String,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Record that the owner took back their yes to a command
+    ///
+    /// No yes they gave to it before now counts, nor an approval of that merge. It lets nothing run,
+    /// so any agent may record it
+    Withdraw {
+        /// What they said: one line, at most 500 characters
+        #[arg(long)]
+        why: String,
+        /// The command, as it would run
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
     /// What needs you, across repos and machines
     ///
     /// What needs you, across repos, one line each, under an open question and a PR ready to
@@ -215,11 +233,15 @@ pub enum Cmd {
     /// machine, picks one yourself. Until it passed the lane `waits for a Mac` and `merge` refuses it
     ///
     /// `card`, on each row of a lane here and in `lanes`, and in `lane --format json`: `{problem, goal,
-    /// solution, effects, steps, from}`, as `work words --help` has them, a part nobody wrote as `not
-    /// known: <why>`. Until the lane says its problem and goal they are the words of its issue or
-    /// plan, cut, or why it was queued: `from` has who says each, `lane`, `issue`, `plan` or `queue`.
-    /// `now` is what the lane does, in one line. A row of an older chaperone has `older`, which says
-    /// so, and `no_card` where a PR to merge has none
+    /// solution, effects, steps, from, captures}`, as `work words --help` has them, a part nobody wrote
+    /// as `not known: <why>`. Until the lane says its problem and goal they are the words of its issue
+    /// or plan, cut, or why it was queued: `from` has who says each, `lane`, `issue`, `plan` or
+    /// `queue`. `captures`: null, or `at` and `shows` (the lane's commits they were stored on and are
+    /// of), `commit` and `branch` (what holds the files), `files` [{`path`, `url`, `kind`, `side`,
+    /// `label`, `moves`}] and a `reason` why there are none of `at`, `out_of_date`, and `gone`: whether
+    /// the branch lost them, null but in `lane --merge --format json`, which asks GitHub. `now` is what
+    /// the lane does, in one line. A row of an older chaperone has `older`, which says so, and
+    /// `no_card` where a PR to merge has none
     ///
     /// A question has `why_asked` and, for each of its `options`, `outcomes` `{option, leads_to,
     /// advised}` (`advised` null: the asker marked none). A lane's open questions are its `asks` in
@@ -295,7 +317,7 @@ pub enum Cmd {
     ///
     /// Say that a step by hand after a merge is done or not needed: until then `inbox` shows it.
     /// Once: the other answer is a conflict that shows the first. Chaperone never runs a step.
-    /// The owner's: an agent's session needs --said or --asked, and what they said is kept
+    /// The owner's: an agent's session needs their yes, and what they said is kept
     Step {
         #[arg(value_parser = PossibleValuesParser::new(STEP_OUTCOMES))]
         outcome: String,
@@ -390,7 +412,7 @@ pub enum Cmd {
     /// Overrule a choice an orchestrator made for the owner, once: its lane is
     /// told what to do instead as `answer` tells it. With no lane left to
     /// tell, the repo's orchestrator judges what follows. The owner's: an agent's
-    /// session needs --said or --asked
+    /// session needs their yes
     Overrule {
         /// The choice's id, as `inbox` and `brief` show it: `<machine>:<id>`
         /// for one on another machine
@@ -648,7 +670,7 @@ pub enum Cmd {
     /// `pr.merged`, then the done handoff unless the lane's lease is
     /// live and its agent runs, when `herdr agent prompt` tells it to hand
     /// off done.
-    /// Refused without --said or --asked from any lane's session and any session or agent that has
+    /// Refused without their yes from any lane's session and any session or agent that has
     /// held the lane, with either until CI has passed; and always on
     /// a person's unresolved thread and on an unread required review; `warnings`
     /// name other open PRs on the same files and the deploy order
@@ -686,7 +708,7 @@ pub enum Cmd {
     /// Approve the merge of a lane's PR at the commit it handed off, as the
     /// owner: the repo's orchestrator then merges that commit above its risk
     /// tier too, once every check passed. From a terminal outside any agent's
-    /// session, or with --said or --asked from one. A later commit needs its own
+    /// session, or on their yes from one. A later commit needs its own
     /// approval, unless it only merges the base, at no higher risk. An overrule ends it
     Approve {
         #[arg(long)]
@@ -748,7 +770,7 @@ pub enum Cmd {
 pub enum HookEvent {
     /// The lane's state, gates not passing yet and commands, as context
     SessionStart,
-    /// Deny `gh pr merge`, and `chaperone work ready --yes` without --said or --asked
+    /// Deny `gh pr merge`, and `chaperone work ready --yes` without their yes
     PreBash,
     /// End the turn before the next model call while the session's Claude
     /// login is full; `queue run` goes on with it once there is room
@@ -796,6 +818,7 @@ impl Cmd {
             Cmd::Work(WorkCmd::Cancel { .. }) => Some("work cancel"),
             Cmd::Work(WorkCmd::Handoff { .. }) => Some("work handoff"),
             Cmd::Work(WorkCmd::Words { .. }) => Some("work words"),
+            Cmd::Work(WorkCmd::Captures { .. }) => Some("work captures"),
             Cmd::Work(WorkCmd::Ready { .. }) => Some("work ready"),
             Cmd::Work(WorkCmd::Merged { .. }) => Some("work merged"),
             Cmd::Work(WorkCmd::SweepMerged { .. }) => Some("work sweep-merged"),
@@ -824,7 +847,12 @@ impl Cmd {
                 BotsCmd::Run { .. } => Some("bots run"),
                 BotsCmd::Pause(_) => Some("bots pause"),
                 BotsCmd::Resume(_) => Some("bots resume"),
-                BotsCmd::List { .. } => None,
+                BotsCmd::Take => Some("bots take"),
+                BotsCmd::Send => Some("bots send"),
+                BotsCmd::Numbers {
+                    scan_reverts: true, ..
+                } => Some("bots numbers --scan-reverts"),
+                BotsCmd::List { .. } | BotsCmd::Numbers { .. } => None,
             },
             Cmd::Spec(SpecCmd::Create { .. }) => Some("spec create"),
             Cmd::Spec(SpecCmd::Update { .. }) => Some("spec update"),
@@ -839,6 +867,8 @@ impl Cmd {
                 DecisionCmd::List { .. } => None,
             },
             Cmd::Ask(_) => Some("ask"),
+            Cmd::Close { .. } => Some("close"),
+            Cmd::Withdraw { .. } => Some("withdraw"),
             Cmd::Answer { .. } => Some("answer"),
             Cmd::Step { .. } => Some("step"),
             Cmd::Orchestrate { .. } => Some("orchestrate"),
@@ -959,8 +989,7 @@ pub struct AskArgs {
     #[arg(long, group = "on")]
     pub key: Option<String>,
     /// For the repo's running orchestrator, to ask for a yes to a command: the question is on no
-    /// lane. The answer wakes the repo's orchestrator, and whichever session is that then may run
-    /// the command on it
+    /// lane. The answer wakes the repo's orchestrator
     #[arg(long, group = "on")]
     pub repo: Option<String>,
     /// Who it goes to. One with a command or --reason question.one_way is always the owner's. Any other
@@ -999,8 +1028,8 @@ pub struct AskArgs {
     /// Where to read more: a URL or a file:line
     #[arg(long)]
     pub link: Option<String>,
-    /// The command of the owner's that their yes lets this session run, as it will run it, with
-    /// `--asked <event_id>` then added. They see what it does
+    /// The command of the owner's that their yes lets an agent run, as it will run it: once, by any
+    /// session on this machine. They see what it does. Refused when they said yes to it already
     #[arg(last = true, value_name = "COMMAND")]
     pub command: Vec<String>,
     #[command(flatten)]

@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chaperone_core::questions::starts_with;
 use chaperone_core::queue::Level;
 use chaperone_core::work::{LaneStory, Point, pr_ref_ok};
 use ratatui::crossterm::event::{
@@ -15,11 +16,10 @@ use serde_json::{Value, json};
 
 use super::data::{Job, NONE_OPEN, Read, Snapshot, now, says, str, works};
 use super::theme::Theme;
-use crate::inbox::decide;
+use crate::inbox::{CLOSED, decide};
 use crate::issues;
 use crate::lanes::MERGING;
 use crate::machines::{Machines, UNNAMED};
-use crate::said::{says_yes, starts_with};
 use crate::suites;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -827,7 +827,8 @@ impl App {
         let inbox = self.all(Tab::Inbox).iter();
         let of_lane = inbox.filter(|r| self.at().is_some_and(|l| lane_id(r) == Some(l)));
         (selected.into_iter().chain(of_lane)).find(|r| {
-            r["group"] == group && r["state"] == state && (act != Act::Merge || self.may_merge(r))
+            let is = r["state"] == state || state == "open" && r["state"] == CLOSED;
+            r["group"] == group && is && (act != Act::Merge || self.may_merge(r))
         })
     }
 
@@ -1602,7 +1603,9 @@ impl App {
         }
         self.act(Act::Answer);
         if let Some(Dialog::Answer { text, at, .. }) = &mut self.dialog {
-            let yeses = options.iter().filter(|o| o.as_str().is_some_and(says_yes));
+            let yeses = options
+                .iter()
+                .filter(|o| o.as_str().is_some_and(|o| starts_with(o, "yes")));
             let plan = decide(&row).is_some_and(|d| d.plan);
             let takes_yes = yeses.count() == 1 || (options.is_empty() && plan);
             let said = match act {
