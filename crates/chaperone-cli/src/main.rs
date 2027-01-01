@@ -30,6 +30,7 @@ mod orchestrate;
 mod output;
 mod plans;
 mod plugin;
+mod private;
 mod queue;
 mod quiet;
 mod report;

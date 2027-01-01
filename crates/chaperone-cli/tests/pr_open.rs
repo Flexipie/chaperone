@@ -1738,3 +1738,149 @@ fn captures_go_by_the_profile_github_has() {
     let (code, out) = lane.run("lane", &["work", "captures", "1", "--none", "why"]);
     assert_eq!(code, 0, "{out}");
 }
+
+/// A run of the bot that reads every repo, beside a lane of the private repo `acme/secret-app`, whose
+/// checkout has a commit by Ada Byron and one by `t`, who also commits here.
+fn run_beside_a_private_repo() -> Lane {
+    let lane = lane(&["--repo", "o/r"], "");
+    let theirs = lane.dir.path().join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    git(&theirs, &["init", "-q"], &[]);
+    let empty = ["commit", "-q", "--allow-empty", "-m", "x"];
+    git(&theirs, &empty, &[]);
+    let by = "--author=Ada Byron <7+adab@users.noreply.github.com>";
+    git(&theirs, &[&empty[..], &[by]].concat(), &[]);
+    let ledger = Ledger::open(&lane.db).unwrap();
+    let who = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    for (repo, at) in [("o/r", &lane.wt), ("Acme/secret-app", &theirs)] {
+        let auto = chaperone_core::queue::Level::Auto;
+        let set = ledger.level_set(&who, repo, auto, at.to_str().unwrap(), None, false);
+        set.unwrap().unwrap();
+    }
+    let other = ["work", "create", "--title", "u", "--source", "linear"];
+    let other = [
+        &other[..],
+        &["--source-id", "SEC-12", "--repo", "Acme/secret-app"],
+    ]
+    .concat();
+    assert_eq!(lane.run("other", &other).0, 0);
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let sql = "UPDATE lanes SET source = 'bot', source_id = 'bot/changes-261229112739354/o/r#1' WHERE id = 1";
+    db.execute(sql, []).unwrap();
+    lane
+}
+
+#[test]
+fn a_run_that_reads_every_repo_pushes_no_private_name() {
+    let lane = run_beside_a_private_repo();
+    let open = ["pr", "open", "--work", "1"];
+    let titled = |title: &str| lane.run("lane", &[&open[..], &["--title", title]].concat());
+    for (title, word) in [
+        ("slower in ACME/Secret-App", "acme/secret-app"),
+        ("slower at acme's", "acme"),
+        ("slower in secret-app", "secret-app"),
+        ("as sec-3400 showed", "sec-3400"),
+        ("Ada Byron asked", "ada byron"),
+        ("adab asked", "adab"),
+    ] {
+        let (code, err) = titled(title);
+        let why = err["message"].as_str().unwrap();
+        assert!(
+            code == 1 && why.contains(&format!("{word:?}")),
+            "{title}: {why}"
+        );
+    }
+    let said = [
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "faster\n\n- for SEC-12",
+    ];
+    git(&lane.wt, &said, &[]);
+    assert!(titled("t").1["message"].to_string().contains("sec-12"));
+    git(&lane.wt, &["reset", "-q", "--hard", "HEAD~1"], &[]);
+    // Taken out again, but both commits are pushed.
+    for text in ["see secret-app\n", "a\nb\n"] {
+        git(
+            &lane.wt,
+            &["commit", "-qam", "x"],
+            &[("lib.rs", text.as_bytes())],
+        );
+    }
+    assert!(titled("t").1["message"].to_string().contains("secret-app"));
+    git(&lane.wt, &["reset", "-q", "--hard", "HEAD~2"], &[]);
+    assert_eq!(lane.pushed(), "", "nothing left the machine");
+    assert!(!lane.file("gh.log").contains("create"));
+
+    titled("sector 12 of o/r, by t: a section-3 thing, secret-apps");
+    assert_ne!(lane.pushed(), "", "none of these is private");
+}
+
+#[test]
+fn names_that_cannot_be_read_stop_the_push_of_a_run_that_reads_every_repo() {
+    let lane = run_beside_a_private_repo();
+    let open = ["pr", "open", "--work", "1"];
+    let file = lane.db.with_file_name("machines.toml");
+    let text = "machine = 'here'\n[[remote]]\nmachine = 'there'\nssh = 'host'\n";
+    std::fs::write(&file, text).unwrap();
+    let why = lane.run("lane", &open).1["message"].to_string();
+    assert!(why.contains("those of there were never read"), "{why}");
+    std::fs::remove_file(&file).unwrap();
+
+    let last = lane.db.with_file_name("machines-last");
+    std::fs::create_dir(&last).unwrap();
+    let last = last.join("mac-numbers.json");
+    std::fs::write(&last, "{").unwrap();
+    let why = lane.run("lane", &open).1["message"].to_string();
+    assert!(why.contains("those of mac"), "{why}");
+    let sent = |names: Value| {
+        let kept = json!({"at": 1, "numbers": names}).to_string();
+        std::fs::write(&last, kept).unwrap();
+    };
+    sent(json!({"lanes": []}));
+    let why = lane.run("lane", &open).1["message"].to_string();
+    assert!(why.contains("those of mac"), "no names came: {why}");
+    sent(json!({"names": {"b/hidden": {"keys": [], "people": null}}}));
+    let why = lane.run("lane", &open).1["message"].to_string();
+    assert!(why.contains("who commits to b/hidden"), "{why}");
+    // Of a repo read here the other machine need not have read them.
+    sent(json!({"names": {"b/hidden": {"keys": [], "people": []},
+        "acme/secret-app": {"keys": [], "people": null}}}));
+    let why = lane.run("lane", &[&open[..], &["--title", "as in hidden"]].concat());
+    assert!(why.1["message"].to_string().contains("hidden"), "{why:?}");
+    std::fs::remove_file(&last).unwrap();
+
+    std::fs::remove_dir_all(lane.dir.path().join("theirs")).unwrap();
+    assert_eq!(lane.run("lane", &open).0, 1);
+    assert_eq!(lane.pushed(), "", "the authors there were not read");
+
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let sql = "UPDATE lanes SET source_id = 'bot/checks-261229112739354/o/r#1' WHERE id = 1";
+    db.execute(sql, []).unwrap();
+    lane.run("lane", &[&open[..], &["--title", "SEC-12"]].concat());
+    assert_ne!(lane.pushed(), "", "another bot's run is not checked");
+}
+
+#[test]
+fn a_run_that_reads_every_repo_pushes_no_picture() {
+    let lane = ui_lane(UI);
+    let png = lane.dir.path().join("a.png");
+    let shot = json!([{"label": "Home", "after": png, "new": true}]);
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let run_of = |bot: &str| {
+        let sql =
+            "UPDATE lanes SET source = 'bot', source_id = 'bot/' || ?1 || '-261229112739354/o/r#1'";
+        db.execute(sql, [bot]).unwrap();
+    };
+    run_of("changes");
+    let (code, err) = capture(&lane, shot.clone());
+    let why = err["message"].as_str().unwrap();
+    assert!(code == 1 && why.contains("what a picture shows"), "{err}");
+    assert_eq!(capture_tip(&lane), "");
+    run_of("checks");
+    assert_eq!(capture(&lane, shot).0, 0);
+}

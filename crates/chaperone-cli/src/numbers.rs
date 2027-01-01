@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::bots::{self, BOTS};
 use chaperone_core::ledger::{Ledger, LedgerError};
 use chaperone_core::stats::Merge;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::checks::{harness_git, refuse, scan_reverts};
@@ -18,6 +18,7 @@ use crate::cli::ActorArgs;
 use crate::machines::{Machines, READ_TIMEOUT, keep, make_dir, now};
 use crate::merge::{from_another, in_agent_session};
 use crate::output::{CliError, ErrorBody, Outcome};
+use crate::private;
 
 const SEND_EVERY_SECS: u64 = 6 * 60 * 60;
 const SENT_DAYS: u16 = 30;
@@ -30,16 +31,17 @@ const SUFFIX: &str = "-numbers.json";
 const PLAIN: [&str; 4] = ["pipeline_id", "profile", "status", "version"];
 
 /// What of a repo may not be posted elsewhere (#901).
-#[derive(Default, Serialize)]
-struct Names {
+#[derive(Default, Serialize, Deserialize)]
+pub struct Names {
     /// What its issue keys start with, `ABC` of `ABC-12`.
-    keys: BTreeSet<String>,
+    pub keys: BTreeSet<String>,
     /// Its issues' authors, and the names, emails and logins of who committed in the last year. None:
     /// they could not be read, or no checkout of it is known.
-    people: Option<BTreeSet<String>>,
+    pub people: Option<BTreeSet<String>>,
 }
 
-fn names(ledger: &Ledger) -> Result<BTreeMap<String, Names>, CliError> {
+/// By repo, in lower case.
+pub fn names(ledger: &Ledger) -> Result<BTreeMap<String, Names>, CliError> {
     let paths = ledger.bot_repos()?.into_iter();
     let paths: BTreeMap<String, String> = paths.map(|(r, p)| (r.to_lowercase(), p)).collect();
     let start = |key: &String| {
@@ -80,6 +82,23 @@ fn committers(checkout: &Path) -> Option<BTreeSet<String>> {
 
 fn file(machines: &Machines, name: &str) -> PathBuf {
     machines.beside("machines-last").join(name)
+}
+
+/// Each other machine's last numbers and when they came, null where its file cannot be read.
+pub fn kept(machines: &Machines) -> Result<Vec<(String, Value)>, CliError> {
+    let dir = match std::fs::read_dir(machines.beside("machines-last")) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        dir => dir.map_err(LedgerError::from)?,
+    };
+    let mut kept = Vec::new();
+    for entry in dir {
+        let entry = entry.map_err(LedgerError::from)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(machine) = name.strip_suffix(SUFFIX) {
+            kept.push((machine.into(), stored(&entry.path())));
+        }
+    }
+    Ok(kept)
 }
 
 fn stored(path: &Path) -> Value {
@@ -164,20 +183,10 @@ pub fn run(
             ),
         }
     }
-    let dir = match std::fs::read_dir(machines.beside("machines-last")) {
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        dir => Some(dir.map_err(LedgerError::from)?),
-    };
-    for entry in dir.into_iter().flatten() {
-        let entry = entry.map_err(LedgerError::from)?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(machine) = name.strip_suffix(SUFFIX) else {
-            continue;
-        };
-        let mut last = stored(&entry.path());
+    for (machine, mut last) in kept(machines)? {
         let (at, mut numbers) = (last["at"].as_u64(), last["numbers"].take());
         let (Some(at), Some(of)) = (at, numbers.as_object_mut()) else {
-            missed(machine, format!("{name} cannot be read"));
+            missed(&machine, format!("{machine}{SUFFIX} cannot be read"));
             continue;
         };
         of.remove("names");
@@ -188,8 +197,10 @@ pub fn run(
     let note = "no other machine is named here and none ever sent its numbers: if there is one, it is \
                 missing in these";
     let alone = all.len() == 1 && not_read.is_empty();
+    let cannot_post = private::names(ledger, machines).err();
+    let cannot_post = cannot_post.map(|e| ErrorBody::from_cli(&e).message);
     Ok(Outcome::One(json!({ "machines": all, "not_read": not_read,
-        "note": alone.then_some(note) })))
+        "note": alone.then_some(note), "cannot_post": cannot_post })))
 }
 
 /// `queue run`'s part: leaves [`send`] behind when a machine was sent none for hours.

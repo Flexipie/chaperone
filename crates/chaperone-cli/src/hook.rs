@@ -369,6 +369,12 @@ fn answer(
                      {work}` and hand off ready, or once they said yes in this chat add `--said \
                      \"<their words>\"`. {ONLY_TEXT}"
                 )
+            } else if bots::reads_every_repo(&item) && posts(&run) {
+                format!(
+                    "This run reads private repos, so only what checks the text for their names \
+                     posts: `chaperone verify --work {work}` pushes and opens the PR, `chaperone bots \
+                     propose` opens its one issue. {ONLY_TEXT}"
+                )
             } else if starts(&["chaperone", "verify"]) {
                 let ask = ask_words(&ledger, work).ok()?.unwrap_or_default();
                 let context = format!("Commit nothing until verify ends. {ask}");
@@ -741,6 +747,34 @@ fn merges(command: &str) -> bool {
         .iter()
         .any(|c| merge(c) || scripts(c).any(merge))
         || commands(command).iter().any(|p| api_merges(p, command))
+}
+
+/// Whether a command pushes, or has `gh` do more than read. It stops a mistake, not a disguise.
+fn posts(command: &str) -> bool {
+    const READS: [&str; 7] = [
+        "view", "list", "diff", "checks", "status", "watch", "download",
+    ];
+    let writes = |w: &&str| {
+        let fields = [
+            "-X",
+            "-f",
+            "-F",
+            "--method",
+            "--field",
+            "--raw-field",
+            "--input",
+        ];
+        fields.iter().any(|f| w.starts_with(f))
+    };
+    let part = |p: Vec<&str>| match p[..] {
+        ["git", ..] => p.contains(&"push"),
+        ["gh", "api", ..] => p.iter().any(writes),
+        ["gh", "search" | "status" | "help" | "--version", ..] => false,
+        ["gh", _, act, ..] => !READS.contains(&act),
+        _ => false,
+    };
+    let mut all = scripts(command).chain([command]);
+    all.any(|c| commands(c).into_iter().any(part))
 }
 
 /// The variables a command sets to a plain word.

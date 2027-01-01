@@ -1,4 +1,4 @@
-What a bot compares: per machine, for every repo, the lanes merged in the last days with their times in minutes, tokens and what judged them, those not merged, the silent ones, the questions and the last runs of the bots that read every repo. Another machine's are asked for, or are what it sent last, with their `age_secs`; `not_read` names one that was not read. Read-only without --scan-reverts
+What a bot compares: per machine, for every repo, the lanes merged in the last days with their times in minutes, tokens and what judged them, those not merged, the silent ones, the questions and the last runs of the bots that read every repo. Another machine's are asked for, or are what it sent last, with their `age_secs`; `not_read` names one that was not read, and `cannot_post` says why a run of such a bot could post nothing now. Read-only without --scan-reverts
 
 Usage: chaperone bots numbers [OPTIONS]
 

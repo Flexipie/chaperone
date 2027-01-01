@@ -118,7 +118,9 @@ impl Setup {
 
     fn list(&self) -> (Vec<Value>, Value) {
         let mut v = self.on("laptop", &["bots", "list", "--live"]);
-        let rows = v["data"]["items"].as_array().unwrap().clone();
+        let mut rows = v["data"]["items"].as_array().unwrap().clone();
+        // Each repo has a row for the other bot too.
+        rows.retain(|r| r["id"] != "changes");
         (rows, v["meta"]["source_freshness"].take())
     }
 }
@@ -912,7 +914,7 @@ fn a_machine_with_a_bot_that_reads_every_repo_is_sent_no_text_of_a_repo_kept_fro
     std::fs::write(s.path("laptop/machines.toml"), MACHINES).unwrap();
     let send = || s.ok(&["bots", "send"])["server"].take();
     let off = "no bot that reads every repo is on there";
-    assert_eq!(send(), off, "the real one, which ships none");
+    assert_eq!(send(), off, "the real one, where none is on");
     for bot in [
         json!({"id": "checks", "every_days": 2}),
         json!({"id": "b", "reads_every_repo": true, "every_days": null}),
@@ -1115,4 +1117,81 @@ fn a_question_of_a_repo_is_in_the_numbers_with_its_answer() {
         (&of_repo["question"], &of_repo["answered_at"]),
         (&json!("merge it?"), &json!(now))
     );
+}
+
+#[test]
+fn the_next_run_reads_what_a_stopped_one_without_a_pr_found() {
+    let s = Setup::new();
+    let run = s.ok(&["bots", "run", "changes", "--repo", "o/r"]);
+    s.ok(&["queue", "run"]);
+    let file = s.path("done.json");
+    let found = json!({"status": "active", "summary": "too few to tell, look again on 4 January"});
+    std::fs::write(&file, found.to_string()).unwrap();
+    let who = ["--agent", "lane", "--session", "w"];
+    s.ok(&[&["work", "handoff", "1", file.to_str().unwrap()], &who[..]].concat());
+    s.ok(&[&["work", "cancel", "1"], &who[..]].concat());
+    let runs = numbers(&s, "laptop")["machines"][0]["runs"].take();
+    let one = (&runs[0]["key"], &runs[0]["status"], &runs[0]["said"]);
+    assert_eq!(one, (&run["key"], &json!("cancelled"), &found["summary"]));
+}
+
+#[test]
+fn a_run_proposes_one_issue_and_none_that_names_a_private_repo() {
+    let s = Setup::new();
+    merged(&s, "laptop", "acme/secret-app", "SEC-12");
+    let why = numbers(&s, "laptop")["cannot_post"].take();
+    assert!(why.as_str().unwrap().contains("acme/secret-app"), "{why}");
+    let d = s.dir.path().display().to_string();
+    s.auto("laptop", "acme/secret-app", &d);
+    assert_eq!(numbers(&s, "laptop")["cannot_post"], Value::Null);
+    s.ok(&["bots", "run", "changes", "--repo", "o/r"]);
+    s.ok(&["queue", "run"]);
+    s.script(
+        "bin/gh",
+        &format!(
+            "case $2 in list) cat '{d}/issues' 2>/dev/null || echo '[]';;
+             create) echo \"$*\" >> '{d}/created'; echo https://github.com/o/r/issues/9;; esac"
+        ),
+    );
+    let text = s.path("text.md");
+    let propose_as = |who: &str, work: &str, title: &str| {
+        let db = s.path("laptop/ledger.db");
+        let mut cmd = Command::new(BIN);
+        cmd.arg("--db")
+            .arg(&db)
+            .args(["bots", "propose", "--title", title, "--file"]);
+        cmd.arg(&text)
+            .env("PATH", common::bare_path(&s.path("bin")));
+        cmd.env("CHAPERONE_WORK", work)
+            .env("DAISY_AGENT", who)
+            .env("DAISY_SESSION", "w");
+        let out = cmd.output().unwrap();
+        String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+    };
+    let propose = |work: &str, title: &str| propose_as("lane", work, title);
+    std::fs::write(&text, "It got slower, as SEC-12 shows").unwrap();
+    let run = s.ledger().bot_runs().unwrap().remove(0);
+    let work = s.ok(&["work", "list"])["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["source"] == "bot")
+        .unwrap()["id"]
+        .to_string();
+    assert!(propose(&work, "t").contains("sec-12"));
+    std::fs::write(&text, "It got slower").unwrap();
+    assert!(propose(&work, "in secret-app").contains("secret-app"));
+    assert!(propose_as("other", "1", "t").contains("only the session of a run"));
+    assert!(!s.path("created").exists(), "nothing was posted");
+
+    assert!(propose(&work, "t").contains("issues/9"));
+    let created = std::fs::read_to_string(s.path("created")).unwrap();
+    assert!(
+        created.contains("-R o/r --title t") && created.contains(&run.key),
+        "{created}"
+    );
+    let listed = json!([{"url": "https://github.com/o/r/issues/9", "body": created}]);
+    std::fs::write(s.path("issues"), listed.to_string()).unwrap();
+    assert!(propose(&work, "t again").contains("\"created\": false"));
+    assert_eq!(std::fs::read_to_string(s.path("created")).unwrap(), created);
 }

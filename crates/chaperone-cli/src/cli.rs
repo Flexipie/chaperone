@@ -821,6 +821,7 @@ impl Cmd {
                 BotsCmd::Run { .. } => Some("bots run"),
                 BotsCmd::Pause(_) => Some("bots pause"),
                 BotsCmd::Resume(_) => Some("bots resume"),
+                BotsCmd::Propose { .. } => Some("bots propose"),
                 BotsCmd::Take => Some("bots take"),
                 BotsCmd::Send => Some("bots send"),
                 BotsCmd::Numbers {

@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
 
+use chaperone_core::bots;
 use chaperone_core::captures::{Captures, File, Kind, Shown, Side};
 use chaperone_core::card::Card;
 use chaperone_core::child;
@@ -92,6 +93,11 @@ pub fn store(
             let screens: Screens = serde_json::from_str(&screens)
                 .map_err(|e| refuse(format!("captures JSON: {e}")))?;
             let sources = checked(screens, &mut captures.files)?;
+            if bots::reads_every_repo(&item) {
+                let why = "this run reads private repos, and no check reads what a picture shows: give \
+                           `--none \"<why>\"`";
+                return Err(refuse(why.into()));
+            }
             // Before the push, which cannot be taken back.
             ledger.work_captures(actor, id, &captures, true)??;
             push(db, &item, wt, &sources, &mut captures)?;
