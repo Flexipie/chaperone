@@ -1160,6 +1160,11 @@ fn a_question_that_settled_itself_is_closed_by_its_asker_and_is_no_yes() {
         .iter()
         .find(|r| r["state"] == "closed");
     assert_eq!(row.unwrap()["settled"], "CI ran after all");
+    let now = row.unwrap()["now"].as_str().unwrap();
+    assert!(!now.contains("question"), "{now}");
+    assert!(row.unwrap()["card"]["problem"].is_string());
+    let lanes = chat.ok("owner", &["lanes"]);
+    assert_eq!(lanes["items"][0]["asks"], serde_json::json!([]));
     chat.owner_answers(&id, "yes");
     let answered = ledger.questions(None).unwrap();
     assert!(answered[0].answer.as_ref().unwrap().unread);

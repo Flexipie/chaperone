@@ -133,7 +133,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Type | What happened | Its fields |
 | --- | --- | --- |
-| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets an agent run) |
+| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `why`, `leads_to`, `advised`, `act` (what a yes runs) |
 | `answered` | Its answer; the first stands | `answers` (the `asked`), and from `answer` `to_lane`, optional `why` (a choice for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` with the words); `yes` (which it passes on) |
 | `closed` | By its asker | `answers` |
 | `yes`, `withdrawn` | A yes in a chat; taken back | `act`, `whole` (a one-way's second) |

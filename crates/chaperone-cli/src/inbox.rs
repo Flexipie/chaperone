@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use chaperone_core::card::{Card, NO_CARD};
+use chaperone_core::card::{Card, NO_CARD, OLDER};
 use chaperone_core::checks::{AskInput, AttentionInput, line_break};
 use chaperone_core::decide::{Decide, not_known};
 use chaperone_core::holds::Hold;
@@ -19,7 +19,7 @@ use chaperone_core::risk::orchestrates;
 use chaperone_core::room;
 use chaperone_core::standing::StandingMerge;
 use chaperone_core::steps::one_spaced;
-use chaperone_core::work::{LaneRow, WorkItem, is_terminal, pr_ref_ok};
+use chaperone_core::work::{LaneRow, WorkItem, is_terminal, now_line, pr_ref_ok};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -87,6 +87,9 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
             options: args.option,
             blocks: args.blocks,
             link: args.link,
+            why: args.why,
+            leads_to: args.leads_to,
+            advise: args.advise,
         }),
         ..AttentionInput::default()
     };
@@ -320,40 +323,39 @@ pub fn rows(
         repo.is_some_and(|repo| on.iter().any(|o| o.repo.eq_ignore_ascii_case(repo)))
     };
     let mut rows = Vec::new();
-    for lane in ledger.lanes(&ledger.now()?, false, None)? {
+    let lanes = ledger.lanes(&ledger.now()?, false, None)?;
+    for lane in &lanes {
         if lane.merged_at.is_some() {
             continue;
         }
         let asked = questions.iter().any(|q| q.work_id == Some(lane.item.id));
         if let Some(why) = &lane.refused {
-            rows.push(lane_row(&lane, "needs you", Some(why)));
-        } else if let Some((state, why)) = suites::of_lane(ledger, &lane)? {
-            let mut row = lane_row(&lane, state, Some(&why));
+            rows.push(lane_row(lane, "needs you", Some(why)));
+        } else if let Some((state, why)) = suites::of_lane(ledger, lane)? {
+            let mut row = lane_row(lane, state, Some(&why));
             if state == suites::WAITS {
                 row["group"] = json!("ready");
-                row["card"] = card(ledger, &lane)?;
             }
             rows.push(row);
         } else if lane.board.as_ref().is_some_and(|b| b.ready) {
-            let mut row = lane_row(&lane, "ready", lane.item.pr_ref.as_deref());
+            let mut row = lane_row(lane, "ready", lane.item.pr_ref.as_deref());
             row["order"] = json!(overlap::said(&orders, lane.item.id).map(|(_, text)| text));
             row["decide"] = value(Decide::merge(ledger, &lane.item)?)?;
-            row["card"] = card(ledger, &lane)?;
             rows.push(row);
-        } else if let Some((state, why, _)) = open_risk_or_waits(ledger, &lane, asked)? {
+        } else if let Some((state, why, _)) = open_risk_or_waits(ledger, lane, asked)? {
             let again = why.split_once(review::RUN_AGAIN);
             let waits = again.is_some_and(|(_, at)| *at > *now);
             if !full.is_empty() && waits && why.starts_with(review::USED_UP) {
                 held += 1;
                 continue;
             }
-            rows.push(lane_row(&lane, state, Some(&why)));
-        } else if let Some((why, _)) = watch.stays_quiet(ledger, &lane)? {
+            rows.push(lane_row(lane, state, Some(&why)));
+        } else if let Some((why, _)) = watch.stays_quiet(ledger, lane)? {
             if !is_on(lane.item.id) {
-                rows.push(lane_row(&lane, "quiet", Some(&why)));
+                rows.push(lane_row(lane, "quiet", Some(&why)));
             }
-        } else if agents.is_some_and(|agents| orchestrate::is_gone(&lane, agents)) {
-            rows.push(lane_row(&lane, "stopped", Some(orchestrate::GONE)));
+        } else if agents.is_some_and(|agents| orchestrate::is_gone(lane, agents)) {
+            rows.push(lane_row(lane, "stopped", Some(orchestrate::GONE)));
         }
     }
     for left in cleanup::kept(db)? {
@@ -370,7 +372,7 @@ pub fn rows(
             rows.push(item_row(&w, "not cleaned up", &why));
         }
     }
-    for q in questions {
+    for mut q in questions {
         let queued = match q.work_id {
             Some(work) => ledger
                 .work_get(work, &now)?
@@ -378,23 +380,18 @@ pub fn rows(
             None => false,
         };
         if q.answer.is_none() || !queued {
-            let mut row = question_row(ledger, &q)?;
-            if q.to == "orchestrator"
-                && q.answer.is_none()
-                && let Some(work) = q.work_id
-                && !ledger.orchestrator_on(work)?
-            {
-                let nobody =
-                    "no orchestrator runs for its repo: the lane waits for one, or for you";
-                row["nobody"] = json!(nobody);
-                // Every reader lists by `to` what needs the owner. Who may answer stays as it is.
-                row["to"] = json!("owner");
-            }
-            rows.push(row);
+            ledger.shown_to(&mut q)?;
+            rows.push(question_row(ledger, &q)?);
         }
     }
     for q in ledger.settled_questions()? {
         rows.push(question_row(ledger, &q)?);
+    }
+    let asks = ledger.open_questions(None)?;
+    for row in &mut rows {
+        if let Some(lane) = lanes.iter().find(|l| row["work_id"] == l.item.id) {
+            tell_lane(ledger, lane, &asks, row)?;
+        }
     }
     let queued = queue
         .items
@@ -511,8 +508,13 @@ pub fn merge_queues(
         let mut row = lane_row(lane, state, Some(&why));
         if state == MERGING {
             row["group"] = json!("ready");
-            row["card"] = card(ledger, lane)?;
         }
+        tell_lane(
+            ledger,
+            lane,
+            &ledger.open_questions(Some(lane.item.id))?,
+            &mut row,
+        )?;
         match at {
             Some(at)
                 if state == MERGING
@@ -538,6 +540,7 @@ pub fn gather(rows: &mut Vec<Value>, machines: &Machines, others: Asked) -> Opti
     for row in rows.iter_mut().filter(older) {
         row["no_card"] = json!(NO_CARD);
     }
+    mark_older(rows);
     for name in machines.others() {
         if !(rows.iter()).any(|r| r["group"] == "repo" && r["machine"] == name) {
             rows.push(json!({"group": "repo", "state": "not known", "machine": name}));
@@ -687,7 +690,7 @@ fn item_row(w: &WorkItem, state: &str, why: &str) -> Value {
     json!({
         "group": group, "state": state, "why": why, "work_id": w.id,
         "key": w.source_id, "repo": w.repo_slug, "title": w.title, "pr": w.pr_ref,
-        "card": null,
+        "card": null, "now": null,
     })
 }
 
@@ -710,6 +713,7 @@ pub(crate) fn question_row(ledger: &Ledger, q: &Question) -> Result<Value, CliEr
     row["decide"] = value(decide)?;
     row["group"] = json!("question");
     row["state"] = json!(state);
+    (row["card"], row["now"]) = (Value::Null, Value::Null);
     Ok(row)
 }
 
@@ -734,10 +738,30 @@ pub(crate) fn merged_row(m: &StandingMerge) -> Result<Value, CliError> {
     Ok(row)
 }
 
-fn card(ledger: &Ledger, lane: &LaneRow) -> Result<Value, CliError> {
+/// Puts on `row` what the owner reads of its lane: the card, and what it does now.
+pub(crate) fn tell_lane(
+    ledger: &Ledger,
+    lane: &LaneRow,
+    asks: &[Question],
+    row: &mut Value,
+) -> Result<(), CliError> {
     let handoff = lane.board.as_ref().and_then(|b| b.handoff.as_ref());
     let head = handoff.and_then(|h| h.handoff.commit.as_deref());
-    value(Card::of(ledger, lane.item.id, head)?)
+    row["card"] = value(Card::of(ledger, lane.item.id, head)?)?;
+    row["now"] = json!(now_line(&lane.item, &lane.progress, asks));
+    Ok(())
+}
+
+/// Every row of a lane has `now`, but for one a chaperone from before it wrote.
+pub(crate) fn mark_older(rows: &mut [Value]) {
+    let of_lane = |r: &Value| match r["group"].as_str() {
+        Some(group) => ["question", "ready", "blocked"].contains(&group),
+        None => true,
+    };
+    let older = |r: &&mut Value| r.get("now").is_none() && of_lane(r);
+    for row in rows.iter_mut().filter(older) {
+        row["older"] = json!(OLDER);
+    }
 }
 
 pub(crate) fn by_hand(row: &Value) -> Vec<String> {
