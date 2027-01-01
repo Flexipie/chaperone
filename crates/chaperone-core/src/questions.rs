@@ -329,11 +329,6 @@ impl Ledger {
         Ok(out)
     }
 
-    /// Returns the first answer, also after its lane has read it.
-    pub fn stored_answer(&self, id: i64) -> Result<Option<String>, LedgerError> {
-        Ok(first_answer(self.conn(), id)?.map(|(first, _)| first))
-    }
-
     /// The answers to the questions with a command `of` accepts, as far as their lane or repo is open.
     pub(crate) fn yes_or_no(&self, of: impl Fn(&str) -> bool) -> Result<Vec<Yes>, LedgerError> {
         let mut asked = self.questions(None)?;
@@ -386,6 +381,15 @@ impl Ledger {
         let sql = "SELECT json_extract(payload_json, '$.act') FROM events WHERE id = ?1";
         let act = self.conn().query_row(sql, [id], |r| r.get(0)).optional()?;
         Ok(act.flatten())
+    }
+
+    /// The command question `id` asks a yes to, when its thing is on another machine.
+    pub fn asks_there(&self, id: i64) -> Result<Option<Vec<String>>, LedgerError> {
+        let sql = "SELECT json_extract(payload_json, '$.command') FROM events WHERE id = ?1";
+        let row = self.conn().query_row(sql, [id], |r| r.get(0)).optional()?;
+        let text: Option<String> = row.flatten();
+        let command = text.map(|t| serde_json::from_str(&t)).transpose();
+        Ok(command.map_err(std::io::Error::other)?)
     }
 
     /// When the owner last answered no to `act`, and whether a question about it that is not over says

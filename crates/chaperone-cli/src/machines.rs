@@ -134,6 +134,10 @@ impl Machines {
         Ok(remote.map(|r| (machines, r)))
     }
 
+    pub fn db(&self) -> &Path {
+        &self.db
+    }
+
     pub fn linked(&self) -> &[Remote] {
         &self.remote
     }

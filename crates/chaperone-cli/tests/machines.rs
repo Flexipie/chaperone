@@ -2595,26 +2595,42 @@ fn a_yes_taken_back_here_counts_there_no_more() {
     assert_eq!(s.merges(), "");
 }
 
-/// (case answer-here-to-a-question-about-there, thing-changed-says-what)
-#[test]
-fn an_answer_here_lets_one_merge_there_run() {
-    let s = Setup::two_prs_there();
-    let answered = |work: &str| {
-        let merge = ["merge", "--machine=server", work];
-        let question = format!("Merge {work}?");
-        let ask = [&ASK[..], &[&question, "--"], &merge].concat();
-        let id = s.on("laptop", &ask)["data"]["event_id"].to_string();
-        let db = s.path("laptop/ledger.db").display().to_string();
-        let mut cmd = common::in_terminal(BIN, &["--db", &db, "answer", &id, "yes"]);
+impl Setup {
+    /// The owner types `text` in a terminal on the laptop, to a question of its lane with `command`.
+    fn answers(&self, command: &[&str], text: &str) -> String {
+        let question = format!("May I {}?", command.join(" "));
+        let ask = [&ASK[..], &[&question, "--"], command].concat();
+        let id = self.on("laptop", &ask)["data"]["event_id"].to_string();
+        self.answer_here(&id, text)
+    }
+
+    fn answer_here(&self, id: &str, text: &str) -> String {
+        let db = self.path("laptop/ledger.db").display().to_string();
+        let mut cmd = common::in_terminal(BIN, &["--db", &db, "answer", id, text]);
         for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
             cmd.env_remove(var);
         }
         let path = std::env::var("PATH").unwrap();
-        cmd.env("PATH", format!("{}:{path}", s.dir.path().display()));
-        assert!(cmd.output().unwrap().status.success());
-    };
-    answered("--work=1");
-    answered("--work=2");
+        cmd.env("PATH", format!("{}:{path}", self.dir.path().display()));
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn as_lane_there(&self, args: &[&str]) -> (bool, String) {
+        let mut cmd = self.command("server", "lane", args);
+        let out = cmd.env("CHAPERONE_WORK", "1").output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    }
+}
+
+/// (case answer-here-to-a-question-about-there, thing-changed-says-what)
+#[test]
+fn an_answer_here_lets_one_merge_there_run() {
+    let s = Setup::two_prs_there();
+    s.answers(&MERGE_THERE, "yes");
+    s.answers(&["merge", "--machine=server", "--work=2"], "yes");
     s.hand_off_there(2, MOVED);
     let (ok, out) = s.as_lane(&MERGE_THERE);
     assert!(ok, "{out}");
@@ -2624,6 +2640,102 @@ fn an_answer_here_lets_one_merge_there_run() {
         "{out}"
     );
     assert_eq!(s.merges(), "1\n");
+}
+
+#[test]
+fn an_answer_here_is_known_to_the_agents_there() {
+    let s = Setup::two_prs_there();
+    s.on(
+        "server",
+        &[&ASK[..], &["There?", "--", "merge", "--work=1"]].concat(),
+    );
+    s.answers(&MERGE_THERE, "yes");
+    let there = s.run("server", "owner", &["inbox"]);
+    let there = String::from_utf8(there.stdout).unwrap();
+    assert!(!there.contains("question "), "{there}");
+    let (ok, out) = s.as_lane_there(&["merge", "--work=1"]);
+    assert!(ok, "{out}");
+    assert_eq!(s.merges(), "1\n");
+}
+
+#[test]
+fn a_no_here_ends_the_yes_there() {
+    let s = Setup::two_prs_there();
+    let ask = [&ASK[..], &["Merge it?", "--"], &MERGE_THERE].concat();
+    let id = s.on("laptop", &ask)["data"]["event_id"].to_string();
+    let now = Ledger::open(&s.path("server/ledger.db")).unwrap().now();
+    s.chat(&[(true, "yes", &now.unwrap())]);
+    s.ci(1, "FAILURE");
+    s.by_agent("server", &["merge", "--work=1", "--said", "yes"])
+        .unwrap_err();
+    s.ci(1, "SUCCESS");
+    s.answer_here(&id, "no, wait");
+    let (ok, out) = s.as_lane_there(&["merge", "--work=1"]);
+    assert!(!ok && out.contains("took their yes back"), "{out}");
+    assert_eq!(s.merges(), "");
+
+    let second = ["merge", "--machine=server", "--work=2"];
+    let ask = [&ASK[..], &["Merge two?", "--"], &second].concat();
+    let id = s.on("laptop", &ask)["data"]["event_id"].to_string();
+    s.down(true);
+    let out = s.answer_here(&id, "no");
+    assert!(
+        out.contains("does not know this answer: server did not answer"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_yes_for_this_machines_command_is_none_for_the_same_one_there() {
+    let s = Setup::new(BOTH);
+    let level = ["queue", "level", "watch", "o/r"];
+    s.answers(&level, "yes");
+    let there = ["queue", "--machine=server", "level", "watch", "o/r"];
+    let (ok, out) = s.as_lane(&there);
+    assert!(!ok && out.contains("is the owner's"), "{out}");
+    assert!(!s.told_there().contains("'take'"), "{}", s.told_there());
+    s.on(
+        "laptop",
+        &[&ASK[..], &["There too?", "--"], &there].concat(),
+    );
+}
+
+#[test]
+fn a_yes_to_a_tracker_key_there_queues_it() {
+    let s = Setup::new(&format!("{BOTH}[repos]\n'o/r' = ['server']\n"));
+    s.chat(&[(true, "yes", TYPED)]);
+    let add = [
+        "queue",
+        "--machine=server",
+        "add",
+        "CORE-7",
+        "--repo=o/r",
+        "--title=t",
+        "--direct",
+    ];
+    s.pass_on(&add, "yes").unwrap();
+    let list = ["queue", "list", "--live", "--machine=server"];
+    assert_eq!(s.on("laptop", &list)["data"]["items"][0]["key"], "CORE-7");
+}
+
+#[test]
+fn a_lane_whose_reading_fetched_its_answer_is_still_told() {
+    let s = Setup::two_prs_there();
+    s.on(
+        "laptop",
+        &[&ASK[..], &["Merge it?", "--"], &MERGE_THERE].concat(),
+    );
+    s.chat(&[(true, "yes", TYPED)]);
+    s.ci(1, "FAILURE");
+    s.by_agent("server", &["merge", "--work=1", "--said", "yes"])
+        .unwrap_err();
+    assert!(s.as_lane(&["inbox", "--live"]).0);
+    let ledger = Ledger::open(&s.path("laptop/ledger.db")).unwrap();
+    let lane = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    assert_eq!(ledger.answers_read(&lane, 1, None).unwrap().len(), 1);
 }
 
 /// (case kept-for-a-machine-that-cannot-be-called, machine-not-read-is-named, used-once-over-both,

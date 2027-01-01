@@ -218,7 +218,7 @@ pub enum Cmd {
     /// whose PR is in GitHub's merge queue says its position, one thrown out of
     /// it the reason. From this machine's ledger and that of each other machine in machines.toml, over
     /// ssh: its rows as last read, with their age, while a new reading for the
-    /// next call is taken in the background. Read-only
+    /// next call is taken in the background, which also stores the yeses they have for this one
     ///
     /// machines.toml, beside the ledger, has `machine = "<this one's name>"`, for each other one a
     /// `[[remote]]` table with `machine`, `ssh` (its host) and, if wanted, `terminal = "mosh"`, and
@@ -1023,7 +1023,7 @@ pub struct AskArgs {
     #[arg(long)]
     pub link: Option<String>,
     /// The command of the owner's that their yes lets an agent run, as it will run it: once, by any
-    /// session on this machine. They see what it does. Refused when they said yes to it already
+    /// session on any of their machines. They see what it does. Refused when they said yes to it already
     #[arg(last = true, value_name = "COMMAND")]
     pub command: Vec<String>,
     #[command(flatten)]

@@ -408,6 +408,10 @@ pub fn machine() -> String {
 pub fn follow_machines(machines: &Machines) {
     loop {
         reread(machines, &[INBOX, LANES, QUEUE, DAILY]);
+        if let Ok(ledger) = Ledger::open(machines.db()) {
+            // A machine that is not read is named by its rows.
+            let _ = crate::said::fetch(&ledger, machines.db());
+        }
         thread::sleep(REREAD_MACHINES);
     }
 }
@@ -525,9 +529,14 @@ impl Job {
                     owner,
                 )
                 .map_err(said)?;
-                Ok(match one(out)["tell_error"].as_str() {
+                let out = one(out);
+                let told = match out["tell_error"].as_str() {
                     None => "Answered, and the lane was told".into(),
                     Some(why) => format!("Answered, not yet read: {why}"),
+                };
+                Ok(match out["not_passed_on"].as_str() {
+                    None => told,
+                    Some(why) => format!("{told}; {why}"),
                 })
             }
             Job::Overrule { machine, id, text } => {

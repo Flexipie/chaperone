@@ -101,7 +101,17 @@ impl Asked {
         for arg in cmd.get_arguments() {
             let id = arg.get_id().as_str();
             let given = m.value_source(id) == Some(ValueSource::CommandLine);
-            if !given || ["said", "machine", "agent", "actor_agent", "session"].contains(&id) {
+            if !given
+                || [
+                    "said",
+                    "machine",
+                    "agent",
+                    "actor_agent",
+                    "session",
+                    "source_text_stdin",
+                ]
+                .contains(&id)
+            {
                 continue;
             }
             let long = arg.get_long().map(|long| format!("--{long}"));
@@ -119,8 +129,8 @@ impl Asked {
                 Some(long) => args.extend(values.iter().map(|v| format!("{long}={v}"))),
                 None => rest.extend(values.iter().cloned()),
             }
-            // Whose words they are is no part of the thing.
-            if id != "by" {
+            // Whose words they are is no part of the thing, nor is a title only this machine could read.
+            if !["by", "title"].contains(&id) {
                 typed.extend(long.into_iter().chain(values));
             }
         }
@@ -167,10 +177,26 @@ pub fn ended(db: &Path, ran: Option<&Outcome>) {
     }
     if let Some(thing) = STORED.get() {
         let _ = tell(&ledger, thing, None);
+        let _ = told_here(&ledger, thing);
     }
 }
 
-/// Tells the sessions whose question about `thing` a yes given elsewhere answered.
+/// The session that runs the command needs no telling of the yes it runs on.
+fn told_here(ledger: &Ledger, thing: &str) -> Result<(), CliError> {
+    let me = through();
+    for q in ledger.questions(None)? {
+        if let Some(work) = q.work_id.filter(|_| q.act.as_deref() == Some(thing)) {
+            let item = ledger.work_get(work, &ledger.now()?)??;
+            if (&item.agent, &item.session) == (&me.agent, &me.session) {
+                ledger.answers_read(&me, work, Some(q.id))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Tells the other sessions whose question about `thing` a yes given elsewhere answered; this one's
+/// next hook tells it.
 pub fn tell(ledger: &Ledger, thing: &str, but: Option<i64>) -> Result<(), CliError> {
     let me = through();
     for q in ledger.questions(None)? {
@@ -184,10 +210,9 @@ pub fn tell(ledger: &Ledger, thing: &str, but: Option<i64>) -> Result<(), CliErr
             continue;
         };
         let item = ledger.work_get(work, &ledger.now()?)??;
-        match (&item.agent, &item.session) == (&me.agent, &me.session) {
-            true => drop(ledger.answers_read(&me, work, Some(q.id))?),
+        if (&item.agent, &item.session) != (&me.agent, &me.session) {
             // One that is not told now is told by its next hook.
-            false => drop(inbox::tell(ledger, q.id, work)),
+            let _ = inbox::tell(ledger, q.id, work);
         }
     }
     Ok(())
@@ -618,7 +643,11 @@ fn the_thing(
                 }
             }
             let own = there.name(&act);
-            for mut yes in act.known(ledger, &own)? {
+            let on = elsewhere("", there.remote.name());
+            let mut mine = act.known(ledger, &own)?;
+            // One to the same command on this machine is another thing.
+            mine.retain(|yes| yes.act.ends_with(&on));
+            for mut yes in mine {
                 let machine = &mut yes.said.machine;
                 machine.get_or_insert_with(|| there.here.clone());
                 if yes.act == own {
@@ -763,12 +792,41 @@ pub fn link(ledger: &Ledger, db: &Path, cmd: YesCmd) -> Result<Outcome, CliError
     }))
 }
 
+/// Passes the owner's answer to question `id` on to the machine that has the thing it is about: a yes
+/// once it lets the command run, and a no, which ends a yes there.
+pub fn carry(ledger: &Ledger, id: i64) -> Result<(), CliError> {
+    let Some(command) = ledger.asks_there(id)? else {
+        return Ok(());
+    };
+    let (cmd, asked) = parsed(&command)?;
+    let db = ledger.file().unwrap_or_default();
+    let (act, all, there) = the_thing(ledger, &db, &cmd, &asked, false)?;
+    let Some(there) = there else {
+        return Ok(());
+    };
+    let mut mine = ledger.yeses(&there.name(&act))?.into_iter();
+    match mine.find(|y| y.said.question == Some(id)) {
+        Some(answer) if answer.no => {
+            (there.remote.withdraw(&answer.said.words, &there.args)).map(drop)
+        }
+        Some(_) => match act.standing(&all) {
+            Ok((said, _)) => there.hand(&act, &said),
+            Err(_) => Ok(()),
+        },
+        None => Ok(()),
+    }
+}
+
 /// Takes the yeses other machines kept for this one, and answers the questions here that are about a
 /// thing there which the owner said yes to there. Returns why one was not taken or not read.
 pub fn fetch(ledger: &Ledger, db: &Path) -> Result<Vec<String>, CliError> {
     let (machines, mut not) = (Machines::load(db)?, Vec::new());
+    if std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1") {
+        return Ok(not);
+    }
     let mut open = ledger.questions(None)?;
     open.retain(|q| q.answer.is_none());
+    let mut reads = Vec::new();
     for remote in machines.linked() {
         let on = elsewhere("", remote.name());
         let about = |q: &Question| {
@@ -781,7 +839,13 @@ pub fn fetch(ledger: &Ledger, db: &Path) -> Result<Vec<String>, CliError> {
         let about: Vec<&String> = asked.iter().map(|(act, _)| act).collect();
         let after = ledger.yes_fetched(remote.name())?.to_string();
         let args = [machines.machine.clone(), after];
-        let read = remote.yes("kept", &args, &json!(about));
+        let (there, about) = (remote.clone(), json!(about));
+        let read = std::thread::spawn(move || there.yes("kept", &args, &about));
+        reads.push((remote, asked, read));
+    }
+    for (remote, asked, read) in reads {
+        let stopped = |_| Err(refuse(format!("{}: the read stopped", remote.name())));
+        let read = read.join().unwrap_or_else(stopped);
         let read = read.and_then(|mut read| {
             Ok((
                 read_as(read["kept"].take())?,
@@ -845,13 +909,14 @@ fn parsed(command: &[String]) -> Result<(Cmd, Asked), CliError> {
     Ok((cmd, Asked::of(&cli::command(), &m)))
 }
 
-/// The owner reads it beside the lane's question. Refused when they said yes to it already.
+/// What a question with `command` asks a yes to, which the owner reads beside it, and whether that is
+/// on another machine. Refused when they said yes to it already.
 pub fn asks_for(
     ledger: &Ledger,
     db: &Path,
     command: &[String],
     (options, reason): (&[String], &str),
-) -> Result<String, CliError> {
+) -> Result<(String, bool), CliError> {
     let (cmd, asked) = parsed(command)?;
     if !options.is_empty() && options.iter().filter(|o| starts_with(o, "yes")).count() != 1 {
         return Err(refuse(
@@ -870,7 +935,10 @@ pub fn asks_for(
             place(&said),
             said.words
         ))),
-        Err(_) => Ok(there.map_or(act.thing.clone(), |there| there.name(&act))),
+        Err(_) => Ok(match there {
+            Some(there) => (there.name(&act), true),
+            None => (act.thing, false),
+        }),
     }
 }
 
@@ -1227,7 +1295,7 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
                 .into_iter()
                 .chain(closed)
                 .find(|q| q.id == id);
-            if asked.is_none() && ledger.stored_answer(id)?.is_none() {
+            if asked.is_none() && ledger.event_at(id)?.is_none() {
                 let entity = "question";
                 return Err(Refusal::NotFound { entity, id }.into());
             }

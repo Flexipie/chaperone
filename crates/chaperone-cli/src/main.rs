@@ -320,12 +320,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         } => said::withdraw(&open(&path)?, &path, &command, &why, &actor),
         Cmd::Inbox { json, live } => {
             let machines = Machines::load(&path)?;
-            let ledger = open(&path)?;
-            if live && !read_only {
-                // A machine that is not read is named by its rows.
-                said::fetch(&ledger, &path)?;
-            }
-            inbox::inbox(&ledger, &path, &machines, json, live, meta)
+            inbox::inbox(&open(&path)?, &path, &machines, json, live, meta)
         }
         Cmd::Answer {
             id,
@@ -353,7 +348,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         }
         Cmd::RereadMachines { view, args } => {
             let read = Machines::load(&path)?.reread(&view, &args);
-            if read && view == machines::INBOX.0 && !read_only {
+            if read && view == machines::INBOX.0 {
                 said::fetch(&open(&path)?, &path)?;
             }
             Ok(Outcome::Written)

@@ -9,7 +9,7 @@ Arguments:
           The question, readable with no other context
 
   [COMMAND]...
-          The command of the owner's that their yes lets an agent run, as it will run it: once, by any session on this machine. They see what it does. Refused when they said yes to it already
+          The command of the owner's that their yes lets an agent run, as it will run it: once, by any session on any of their machines. They see what it does. Refused when they said yes to it already
 
 Options:
       --db <DB>

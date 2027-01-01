@@ -31,7 +31,7 @@ use crate::lanes::{MERGE_QUEUE, MERGING, SHARED_SECS, herdr_agents, merge_queue,
 use crate::machines::{Asked, INBOX, Machines, quote};
 use crate::old_hooks;
 use crate::orchestrate;
-use crate::output::{CliError, Meta, Outcome};
+use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::{CLAUDE_LEFT, claude_left};
 use crate::queue::Others;
 use crate::quiet::Watch;
@@ -64,19 +64,19 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
         (None, Some(key)) => orchestrate::work_for(ledger, &actor, key)?,
         (None, None) => 0,
     };
-    let act = match args.command.is_empty() {
-        true => None,
-        false => Some(said::asks_for(
-            ledger,
-            db,
-            &args.command,
-            (&args.option, &args.reason),
-        )?),
+    let (act, command) = match args.command.is_empty() {
+        true => (None, None),
+        false => {
+            let options = (&args.option[..], &*args.reason);
+            let (act, there) = said::asks_for(ledger, db, &args.command, options)?;
+            (Some(act), there.then_some(args.command))
+        }
     };
     let input = AttentionInput {
         work,
         repo,
         act,
+        command,
         kind: "asked".into(),
         by: args.to,
         reason: Some(args.reason),
@@ -184,6 +184,8 @@ pub fn answer_as(
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
     let answered = ledger.question_answer(actor, by, id, text, builds, from)??;
+    // Before the lane is told, which may run the command at once.
+    let carried = said::carry(ledger, id);
     let mut asked = ledger.questions(None)?.into_iter();
     if let Some(act) = asked.find(|q| q.id == id).and_then(|q| q.act) {
         let _ = said::tell(ledger, &act, Some(id));
@@ -205,6 +207,12 @@ pub fn answer_as(
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());
     out["tell_error"] = json!(told.err());
+    if let Err(e) = carried {
+        let why = ErrorBody::from_cli(&e).message;
+        out["not_passed_on"] = json!(format!(
+            "the other machine does not know this answer: {why}"
+        ));
+    }
     one(out)
 }
 
@@ -249,6 +257,10 @@ pub fn inbox(
     meta: &mut Meta,
 ) -> Result<Outcome, CliError> {
     let others = machines.ask(INBOX, live);
+    if live {
+        // A machine that is not read is named by its rows.
+        said::fetch(ledger, db)?;
+    }
     let queues = Others::read(ledger, db, false, |view| machines.last(view, None))?;
     let lanes = ledger.lanes(&ledger.now()?, false, None)?;
     let nudged = lanes.iter().any(|l| l.progress.nudged.is_some());
