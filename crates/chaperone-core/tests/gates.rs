@@ -3,6 +3,7 @@
 
 mod gated;
 
+use chaperone_core::card::Card;
 use chaperone_core::checks::{CheckInput, FindingMove, SECOND_REVIEW_WAIVER};
 use chaperone_core::ledger::{Applied, EventKind, Mutation, Refusal};
 use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
@@ -629,4 +630,37 @@ fn the_rulings_a_crash_left_of_the_high_risk_review_are_written_later() {
             .unwrap();
         assert_eq!(blocks(), 0);
     }
+}
+
+/// Captures, or a reason for none, count on the commit they are of and where a diff carries them.
+#[test]
+fn ready_needs_captures_of_a_ui_change() {
+    let lane = Gated::on("lean9", "code");
+    let due = |head: &str, from: Value| {
+        let fields = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0,
+            "ui_files": 1, "captures_carried_from": from});
+        lane.run("diff", head, fields);
+        let facts = lane.ledger.project(1, Some(head)).unwrap();
+        facts.get("captures.due").clone()
+    };
+    let captured = |shows: &str| {
+        let none = json!({"at": shows, "shows": shows, "commit": null, "branch": null, "files": [],
+            "reason": "nothing to see"});
+        let captures = serde_json::from_value(none).unwrap();
+        let stored = lane.ledger.work_captures(&lane.lane, 1, &captures, false);
+        stored.unwrap().unwrap();
+    };
+    assert_eq!(due(HEAD, Value::Null), Fact::Bool(true));
+    captured(HEAD);
+    let card = Card::of(&lane.ledger, 1, Some(&HEAD[..7])).unwrap();
+    assert!(!card.captures.unwrap().out_of_date);
+    assert_eq!(due(HEAD, Value::Null), Fact::Bool(false));
+    assert_eq!(due(OTHER, Value::Null), Fact::Bool(true));
+    assert_eq!(due(THIRD, json!(HEAD)), Fact::Bool(false));
+    let card = Card::of(&lane.ledger, 1, Some(&THIRD[..7])).unwrap();
+    assert!(!card.captures.unwrap().out_of_date);
+    let gates = pipeline::by_id("lean9").unwrap();
+    let on = |head| lane.ledger.project(1, Some(head)).unwrap();
+    assert_eq!(gates.holds("captures_or_no_ui", &on(OTHER)), Some(false));
+    assert_eq!(gates.holds("captures_or_no_ui", &on(THIRD)), Some(true));
 }

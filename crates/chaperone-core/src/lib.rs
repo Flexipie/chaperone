@@ -4,6 +4,7 @@
 
 pub mod backend;
 pub mod bots;
+pub mod captures;
 pub mod card;
 pub mod cases;
 pub mod checks;

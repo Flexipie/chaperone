@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use rusqlite::{Connection, OptionalExtension, Row, ToSql};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -33,6 +34,7 @@ pub use self::step::{
     WAITS_FOR_CI, may_wait_for_ci, step_name, waits_for,
 };
 use crate::bots;
+use crate::captures::Captures;
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
 use crate::full_send;
@@ -629,7 +631,27 @@ impl Ledger {
         if let Err(r) = words.validate() {
             return Ok(Err(r));
         }
-        let stored = serde_json::to_value(words).map_err(std::io::Error::other)?;
+        self.say(actor, id, ("words", words), dry_run)
+    }
+
+    pub fn work_captures(
+        &self,
+        actor: &Actor,
+        id: i64,
+        captures: &Captures,
+        dry_run: bool,
+    ) -> Checked<WorkItem> {
+        self.say(actor, id, ("captures", captures), dry_run)
+    }
+
+    fn say(
+        &self,
+        actor: &Actor,
+        id: i64,
+        (field, said): (&str, &impl Serialize),
+        dry_run: bool,
+    ) -> Checked<WorkItem> {
+        let stored = serde_json::to_value(said).map_err(std::io::Error::other)?;
         self.write_lane(actor, id, None, dry_run, |_, item| {
             if is_terminal(&item.status) {
                 return Ok(Err(Refusal::InvalidInput(format!(
@@ -641,27 +663,40 @@ impl Ledger {
                 return Ok(Err(r));
             }
             let mut p = Payload::default();
-            p.rest.insert("words".into(), stored);
+            p.rest.insert(field.into(), stored);
             Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
         })
     }
 
+    pub fn lane_captures(&self, id: i64) -> Result<Option<Captures>, LedgerError> {
+        self.newest_said(id, "$.captures")
+    }
+
     pub fn lane_words(&self, id: i64) -> Result<Option<Words>, LedgerError> {
+        self.newest_said(id, "$.words")
+    }
+
+    /// At `field` of the lane's `lane.updated` events since it was last reopened.
+    fn newest_said<T: DeserializeOwned>(
+        &self,
+        id: i64,
+        field: &str,
+    ) -> Result<Option<T>, LedgerError> {
         let newest: Option<String> = self
             .conn()
             .query_row(
-                "SELECT json_extract(payload_json, '$.words') FROM events
+                "SELECT json_extract(payload_json, ?2) FROM events
                  WHERE lane_id = ?1 AND kind = 'lane.updated'
-                   AND json_extract(payload_json, '$.words') IS NOT NULL
+                   AND json_extract(payload_json, ?2) IS NOT NULL
                    AND id > coalesce((SELECT max(id) FROM events
                      WHERE lane_id = ?1 AND kind = 'lane.reopened'), 0)
                  ORDER BY id DESC LIMIT 1",
-                [id],
+                rusqlite::params![id, field],
                 |r| r.get(0),
             )
             .optional()?;
-        let words = newest.map(|w| serde_json::from_str(&w)).transpose();
-        Ok(words.map_err(std::io::Error::other)?)
+        let said = newest.map(|said| serde_json::from_str(&said)).transpose();
+        Ok(said.map_err(std::io::Error::other)?)
     }
 
     /// `head` starts the wait for its CI, which what came after event `from` ends, or with
