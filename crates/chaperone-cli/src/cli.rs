@@ -77,8 +77,8 @@ fn takes_said(at: Command, path: &&str) -> Command {
     at.mut_subcommand(name, |c| match rest {
         "" => c.arg(Arg::new("said").long("said").value_name("WORDS").help(
             "The owner's words, as they typed them in this agent session's chat: the command \
-                 then runs as the owner. A yes they gave in another chat, the UI or a terminal \
-                 needs no flag: run the command as it is",
+                 then runs as the owner. A yes they gave in another chat, the UI or a terminal, on \
+                 any of their machines, needs no flag: run the command as it is",
         )),
         rest => takes_said(c, &rest),
     })
@@ -254,8 +254,6 @@ pub enum Cmd {
         /// Wait for a new reading of the other machines, 20 s at most
         #[arg(long)]
         live: bool,
-        #[arg(long, hide = true)]
-        question: Option<i64>,
     },
     /// What the commands that go by kept readings leave running for the next call
     #[command(hide = true)]
@@ -267,6 +265,9 @@ pub enum Cmd {
     /// What two machines say to each other about a suite only one of them can run
     #[command(subcommand, hide = true)]
     Suite(SuiteCmd),
+    /// What two machines say to each other about a yes of the owner's
+    #[command(subcommand, hide = true)]
+    Yes(YesCmd),
     #[command(hide = true)]
     WakeOrchestrator {
         repo: String,
@@ -300,8 +301,6 @@ pub enum Cmd {
         /// The answer changes nothing that gets built, so it is on no card. Not sure: --why
         #[arg(long, conflicts_with = "why")]
         changes_nothing: bool,
-        #[arg(long, hide = true)]
-        said_stdin: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -319,8 +318,6 @@ pub enum Cmd {
         pr: (Option<String>, String),
         /// The step itself, in the words `inbox` shows
         step: String,
-        #[arg(long, hide = true)]
-        said_stdin: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -688,8 +685,6 @@ pub enum Cmd {
         /// kept in the ledger. The owner's only
         #[arg(long, value_name = "WHY")]
         despite_threads: Option<String>,
-        #[arg(long, hide = true)]
-        said_stdin: bool,
         #[command(flatten)]
         by: ByArgs,
         #[command(flatten)]
@@ -712,8 +707,6 @@ pub enum Cmd {
         /// The commit you approve (default: the lane's handoff head)
         #[arg(long)]
         head: Option<String>,
-        #[arg(long, hide = true)]
-        said_stdin: bool,
     },
     #[command(subcommand, hide = true)]
     Pipeline(PipelineCmd),
@@ -756,6 +749,23 @@ pub enum Cmd {
     /// and wakes it. The plugin's shim keeps every failure silent
     #[command(hide = true)]
     Hook { event: HookEvent },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum YesCmd {
+    /// What the command is about here, and the yeses there are to it
+    Name {
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Store the yes on stdin, checked against what the command is about now
+    Take {
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// The yeses kept here for a machine this one cannot call, after the one with this id, and those
+    /// given here to what its open questions, on stdin, are about
+    Kept { machine: String, after: i64 },
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
@@ -898,6 +908,8 @@ impl Cmd {
             | Cmd::Suite(SuiteCmd::Wanted { .. })
             | Cmd::Timer(TimerCmd::Check) => None,
             Cmd::Suite(_) => Some("suite"),
+            Cmd::Yes(YesCmd::Take { .. }) => Some("yes take"),
+            Cmd::Yes(_) => None,
             Cmd::Timer(TimerCmd::Install) => Some("timer install"),
             Cmd::Timer(TimerCmd::Remove) => Some("timer remove"),
         }

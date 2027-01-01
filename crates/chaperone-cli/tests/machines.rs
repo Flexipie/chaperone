@@ -956,11 +956,12 @@ fn an_approval_for_a_lane_there_is_recorded_there_alone() {
         let rows = stmt.query_map([], |r| r.get(0)).unwrap();
         rows.map(Result::unwrap).collect()
     };
-    let calls = s.calls();
     for marker in common::SESSION {
         let said = approve(true, Some(marker));
         assert!(said.contains("this is an agent's session"), "{said}");
     }
+    assert!(!s.told_there().contains("chaperone 'approve'"));
+    let calls = s.calls();
     let said = approve(false, None);
     assert!(said.contains("typed in a terminal"), "{said}");
     assert_eq!(s.calls(), calls);
@@ -1036,8 +1037,12 @@ impl Setup {
     }
 
     fn pass_on(&self, args: &[&str], words: &str) -> Result<Value, (String, String)> {
-        let args = [args, &["--said", words]].concat();
-        let mut cmd = self.command("laptop", "orchestrator", &args);
+        self.by_agent("laptop", &[args, &["--said", words]].concat())
+    }
+
+    /// `args` as an orchestrator on `machine` runs them.
+    fn by_agent(&self, machine: &str, args: &[&str]) -> Result<Value, (String, String)> {
+        let mut cmd = self.command(machine, "orchestrator", args);
         cmd.env("CLAUDE_CONFIG_DIR", self.dir.path())
             .env("CLAUDE_CODE_SESSION_ID", "chat")
             .env("HERDR_SOCKET_PATH", self.path("herdr.sock"));
@@ -1093,10 +1098,10 @@ fn the_owners_words_here_answer_a_question_there() {
     let there = format!("server:{}", s.ask("server", "And this?"));
     let answer = ["answer", &there, "Yes"];
     let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
-    let lost = "case \"$*\" in *--said-stdin*) exec >/dev/null;; esac";
+    let lost = "case $1 in answer) exec >/dev/null;; esac";
     s.script("server/chaperone", &format!("{lost}\n{real}"));
-    let (code, _) = s.pass_on(&answer, "keep that tabel").unwrap_err();
-    assert_eq!(code, "runtime_unavailable");
+    let (code, why) = s.pass_on(&answer, "keep that tabel").unwrap_err();
+    assert_eq!(code, "runtime_unavailable", "{why}");
     s.script("server/chaperone", &real);
     let again = s.pass_on(&answer, "keep that tabel").unwrap();
     assert_eq!(again["replayed"], true, "{again}");
@@ -1157,7 +1162,7 @@ fn a_lost_reply_for_a_queued_item_there_is_safe_to_run_again() {
     let answer = ["answer", &there, "Yes"];
     s.chat(&[(true, "keep it", TYPED)]);
     let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
-    let lost = "case \"$*\" in *--said-stdin*) exec >/dev/null;; esac";
+    let lost = "case $1 in answer) exec >/dev/null;; esac";
     s.script("server/chaperone", &format!("{lost}\n{real}"));
     let (_, why) = s.pass_on(&answer, "keep it").unwrap_err();
     assert!(why.contains("run the same again"), "{why}");
@@ -1175,7 +1180,11 @@ fn words_that_do_not_answer_a_question_there_are_never_sent() {
     let refused = |id: &str, words: &str, why: &str| {
         let (code, said) = s.pass_on(&["answer", id, "Yes"], words).unwrap_err();
         assert!(said.contains(why), "{said}");
-        assert!(!s.told_there().contains("answer"), "{}", s.told_there());
+        let told = s.told_there();
+        assert!(
+            !told.contains("'take'") && !told.contains("chaperone 'answer'"),
+            "{told}"
+        );
         assert!(s.answers_there().is_empty());
         code
     };
@@ -1183,13 +1192,13 @@ fn words_that_do_not_answer_a_question_there_are_never_sent() {
     refused(&there, "drop it", "no message the owner typed");
     refused(&there, "keep it", "before there was this to approve");
     s.chat(&[(true, "keep it", TYPED)]);
-    refused(&none, "keep it", "lists no question");
+    refused(&none, "keep it", "not found");
     s.down(true);
     let code = refused(&there, "keep it", "server did not answer");
     assert_eq!(code, "runtime_unavailable");
     s.down(false);
     let overrule = s.pass_on(&["overrule", &there, "Yes"], "keep it");
-    assert!(overrule.unwrap_err().1.contains("cannot read"));
+    assert!(overrule.unwrap_err().1.contains("not found"));
 }
 
 #[test]
@@ -1215,10 +1224,11 @@ fn an_older_chaperone_there_answers_nothing() {
     let there = format!("server:{}", s.ask("server", "Keep it?"));
     s.chat(&[(true, "keep it", TYPED)]);
     let error = json!({"ok": false, "error": {"code": "usage",
-        "message": "error: unexpected argument --said-stdin found"}});
+        "message": "error: unrecognized subcommand 'yes'"}});
+    let error = error.to_string().replace('\'', "'\\''");
     let db = s.path("server/ledger.db").display().to_string();
     let older = format!(
-        "case \"$*\" in *--said-stdin*) echo '{error}' >&2; exit 2;; esac
+        "case $1 in yes) echo '{error}' >&2; exit 2;; esac
          exec '{BIN}' --db {db} \"$@\""
     );
     s.script("server/chaperone", &older);
@@ -1236,8 +1246,10 @@ fn the_machine_asked_checks_the_words_against_its_own_question() {
     let take = |link: bool, act: &str, typed_at: &str| {
         let said = json!({"words": "keep it", "act": act, "typed_at": typed_at,
             "agent": "a", "session": "s", "machine": "laptop"});
-        std::fs::write(s.path("said"), said.to_string()).unwrap();
-        let mut cmd = s.command("server", "", &["answer", "--said-stdin", &id, "Yes"]);
+        let given = json!({"act": act, "said": said, "whole": false, "kept": null});
+        std::fs::write(s.path("said"), given.to_string()).unwrap();
+        let args = ["yes", "take", "--", "answer", "--", &id, "Yes"];
+        let mut cmd = s.command("server", "", &args);
         for var in common::SESSION {
             cmd.env_remove(var);
         }
@@ -1246,27 +1258,24 @@ fn the_machine_asked_checks_the_words_against_its_own_question() {
         let out = cmd.output().unwrap();
         (out.status.success(), String::from_utf8(out.stderr).unwrap())
     };
-    let act = format!("the answer \"Yes\" to question {id}");
+    let act = format!("the answer \"Yes\" to question {id}, by `answer {id} Yes`");
+    let old = "2020-01-01T00:01:00.000Z";
     for (link, act, at, why) in [
         (false, &*act, TYPED, "only another machine's chaperone"),
         (
             true,
             "the answer to another",
             TYPED,
-            "are not for the answer",
+            "was to something else",
         ),
-        (
-            true,
-            &act,
-            "2020-01-01T00:01:00.000Z",
-            "older than the question",
-        ),
+        (true, &act, old, "before there was this to approve"),
     ] {
         let (ok, err) = take(link, act, at);
         assert!(!ok && err.contains(why), "{err}");
-        assert!(s.answers_there().is_empty());
     }
-    assert!(take(true, &act, TYPED).0);
+    let (ok, err) = take(true, &act, TYPED);
+    assert!(ok, "{err}");
+    assert!(s.answers_there().is_empty());
 }
 
 #[test]
@@ -1446,7 +1455,7 @@ fn an_answer_that_may_be_stored_there_is_shown_on_the_repeat() {
     );
     let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
     std::fs::remove_file(s.path("cut")).unwrap();
-    let lost = "case \"$*\" in *--said-stdin*) exec >/dev/null;; esac";
+    let lost = "case $1 in answer) exec >/dev/null;; esac";
     s.script("server/chaperone", &format!("{lost}\n{real}"));
     let (_, why) = s.pass_on(&answer, "keep that tabel").unwrap_err();
     assert!(
@@ -1461,7 +1470,10 @@ fn an_answer_that_may_be_stored_there_is_shown_on_the_repeat() {
         session: Some("lane".into()),
     };
     assert_eq!(ledger.answers_read(&lane, 1, None).unwrap().len(), 1);
-    let (_, why) = s.pass_on(&answer, "keep that tabel").unwrap_err();
+    let again = s.pass_on(&answer, "keep that tabel").unwrap();
+    assert_eq!(again["replayed"], true, "{again}");
+    let other = ["answer", &there, "Drop it"];
+    let (_, why) = s.pass_on(&other, "keep that tabel").unwrap_err();
     assert!(
         why.contains("already answered, by the owner at") && why.contains(": Keep the table"),
         "{why}"
@@ -1470,14 +1482,7 @@ fn an_answer_that_may_be_stored_there_is_shown_on_the_repeat() {
     let (_, why) = s
         .pass_on(&["answer", &never, "Yes"], "keep that tabel")
         .unwrap_err();
-    assert!(why.contains("has stored none for it"), "{why}");
-    let error = json!({"ok": false, "error": {"code": "usage",
-        "message": "error: unexpected argument --question found"}});
-    let older = format!("case \"$*\" in *--question*) echo '{error}' >&2; exit 2;; esac\n{real}");
-    s.script("server/chaperone", &older);
-    let (_, why) = s.pass_on(&answer, "keep that tabel").unwrap_err();
-    assert!(why.contains("may already be answered"), "{why}");
-    s.script("server/chaperone", &real);
+    assert!(why.contains("not found"), "{why}");
 
     let own = s.ask("server", "And here?").to_string();
     let out = s.run("server", "owner", &["answer", &own, "Yes"]);
@@ -1967,27 +1972,27 @@ fn a_machine_that_does_not_answer_is_named_and_takes_no_decision() {
 #[test]
 fn an_older_chaperone_there_stores_no_decision() {
     let s = Setup::new(BOTH);
-    let before = (s.events("laptop") + 1, s.events("server"));
+    let before = (s.events("laptop"), s.events("server"));
     s.chat(&[(true, "tabs", TYPED)]);
     let add = ["decision", "add", "tabs", "--why=y", "--all-repos"];
     for message in [
         "error: unrecognized subcommand 'decision'",
-        "error: unexpected argument '--said-stdin' found",
+        "error: unrecognized subcommand 'yes'",
     ] {
         let error = json!({"ok": false, "error": {"code": "usage", "message": message}});
         let error = error.to_string().replace('\'', "'\\''");
         let db = s.path("server/ledger.db").display().to_string();
         let older = format!(
-            "case \"$*\" in *' add '*) echo '{error}' >&2; exit 2;; esac
+            "case \"$*\" in yes*|*' add '*) echo '{error}' >&2; exit 2;; esac
              exec '{BIN}' --db {db} \"$@\""
         );
         s.script("server/chaperone", &older);
         for why in [s.refused(&add).2, s.pass_on(&add, "tabs").unwrap_err().1] {
             assert!(why.contains("update chaperone on server"), "{why}");
-            assert!(why.contains("nothing was stored"), "{why}");
+            let nothing = ["nothing was stored", "nothing was done"];
+            assert!(nothing.iter().any(|n| why.contains(n)), "{why}");
         }
     }
-    // The yes itself is kept here, for when that one is updated.
     assert_eq!((s.events("laptop"), s.events("server")), before);
 }
 
@@ -2000,10 +2005,14 @@ fn the_owners_words_here_decide_there_once() {
     s.chat(&[(true, "use tabs", TYPED)]);
     let bare = s.run("laptop", "orchestrator", &add("tabs"));
     let bare = String::from_utf8(bare.stderr).unwrap();
-    assert!(bare.contains("--said") && s.calls() == 0, "{bare}");
+    assert!(bare.contains("--said"), "{bare}");
     let (_, why) = s.pass_on(&add("tabs"), "use spaces").unwrap_err();
     assert!(why.contains("no message the owner typed"), "{why}");
-    assert!(!s.told_there().contains("'add'"), "{}", s.told_there());
+    let told = s.told_there();
+    assert!(
+        !told.contains("'take'") && !told.contains("chaperone 'decision' 'add'"),
+        "{told}"
+    );
 
     let first = s.pass_on(&add("tabs"), "use tabs").unwrap();
     let said = &first["payload"]["said"];
@@ -2029,7 +2038,7 @@ fn the_owners_words_here_decide_there_once() {
     let ended = "before a decision there was replaced or withdrawn";
     assert!(why.contains(ended), "{why}");
     let (_, why) = s.pass_on(&add("tabs"), "use tabs").unwrap_err();
-    assert!(why.contains(ended), "{why}");
+    assert!(why.contains("before there was this"), "{why}");
     assert!(s.decided("server", &[]).0.is_empty());
 }
 
@@ -2266,10 +2275,10 @@ impl Setup {
         assert!(!told.contains("chaperone 'approve'"), "{told}");
     }
 
-    /// The server's chaperone, with `before` run first for a command that brings words.
-    fn before_words(&self, before: &str) -> String {
+    /// The server's chaperone, with `before` run first for a command that starts with `what`.
+    fn before(&self, what: &str, before: &str) -> String {
         let real = std::fs::read_to_string(self.path("server/chaperone.body")).unwrap();
-        let first = format!("case \"$*\" in *--said-stdin*) {before};; esac\n{real}");
+        let first = format!("case \"$*\" in '{what}'*) {before};; esac\n{real}");
         self.script("server/chaperone", &first);
         real
     }
@@ -2279,28 +2288,32 @@ impl Setup {
 #[test]
 fn one_yes_here_approves_and_merges_two_prs_there() {
     let s = Setup::two_prs_there();
-    s.chat(&[(true, "yes", TYPED)]);
+    s.chat(&[(true, "yes, both", TYPED)]);
     for (work, act) in [
         (1, "the merge of o/server#1 (work 1)"),
         (2, "the merge of o/server#2 (work 2)"),
     ] {
         let work = format!("--work={work}");
         let approved = s
-            .pass_on(&["approve", "--machine=server", &work], "yes")
+            .pass_on(&["approve", "--machine=server", &work], "yes, both")
             .unwrap();
         let said = &approved["payload"]["said"];
         assert_eq!(said["act"], format!("{act} at {HEAD}"));
-        for (field, is) in [("words", "yes"), ("machine", "laptop"), ("message", "m1")] {
+        for (field, is) in [
+            ("words", "yes, both"),
+            ("machine", "laptop"),
+            ("message", "m1"),
+        ] {
             assert_eq!(said[field], is, "{field}");
         }
         let merged = s
-            .pass_on(&["merge", "--machine=server", &work], "yes")
+            .pass_on(&["merge", "--machine=server", &work], "yes, both")
             .unwrap();
         assert_eq!(merged["merge_sha"], "e".repeat(40));
     }
     assert_eq!(s.merges(), "1\n2\n");
     assert_eq!((s.approvals("server"), s.approvals("laptop")), (2, 0));
-    assert!(!s.told_there().contains("'yes'"), "{}", s.told_there());
+    assert!(!s.told_there().contains("yes, both"), "{}", s.told_there());
 }
 
 /// (case head-moved-before-read, yes-older-than-handoff, same-commit-handed-off-again)
@@ -2329,25 +2342,25 @@ fn a_yes_here_is_for_the_commit_handed_off_before_it() {
 /// (case head-moved-after-read)
 #[test]
 fn a_commit_handed_off_while_the_words_are_on_their_way_is_refused_there() {
-    let s = Setup::two_prs_there();
-    s.chat(&[(true, "yes", TYPED)]);
-    let handoff = json!({"summary": "s", "commit": MOVED, "pull_request": "o/server#1"});
-    std::fs::write(s.path("moved"), handoff.to_string()).unwrap();
-    let d = s.dir.path().display();
-    s.before_words(&format!(
-        "DAISY_AGENT=lane DAISY_SESSION=lane '{BIN}' --db '{d}/server/ledger.db' \
-         work handoff 1 '{d}/moved' >/dev/null </dev/null"
-    ));
     for args in [APPROVE_THERE, MERGE_THERE] {
         let with_head = format!("--head={HEAD}");
         for args in [&args[..], &[&args[..], &[&with_head]].concat()] {
-            s.hand_off_there(1, HEAD);
+            let s = Setup::two_prs_there();
+            s.chat(&[(true, "yes", TYPED)]);
+            let handoff = json!({"summary": "s", "commit": MOVED, "pull_request": "o/server#1"});
+            std::fs::write(s.path("moved"), handoff.to_string()).unwrap();
+            let d = s.dir.path().display();
+            let move_it = format!(
+                "DAISY_AGENT=lane DAISY_SESSION=lane '{BIN}' --db '{d}/server/ledger.db' \
+                 work handoff 1 '{d}/moved' >/dev/null </dev/null"
+            );
+            s.before("yes take", &move_it);
             let (code, why) = s.pass_on(args, "yes").unwrap_err();
             assert_eq!(code, "invalid_input", "{why}");
             assert!(why.contains(&MOVED[..7]), "{why}");
+            assert_eq!((s.approvals("server"), &*s.merges()), (0, ""));
         }
     }
-    assert_eq!((s.approvals("server"), &*s.merges()), (0, ""));
 }
 
 /// (case no-words-sends-nothing, words-not-in-chat-sends-nothing,
@@ -2366,7 +2379,6 @@ fn without_the_owners_words_nothing_is_approved_or_merged_there() {
         let err = String::from_utf8(out.stderr).unwrap();
         assert!(!out.status.success() && err.contains(why), "{err}");
     }
-    assert_eq!(s.calls(), 0);
     for args in [APPROVE_THERE, MERGE_THERE] {
         s.never_sent(&args, "do it", "no message the owner typed");
     }
@@ -2394,8 +2406,8 @@ fn an_older_chaperone_there_merges_and_approves_nothing() {
     let s = Setup::two_prs_there();
     s.chat(&[(true, "yes", TYPED)]);
     let error = json!({"ok": false, "error": {"code": "usage",
-        "message": "error: unexpected argument --said-stdin found"}});
-    s.before_words(&format!("echo '{error}' >&2; exit 2"));
+        "message": "error: unrecognized subcommand"}});
+    s.before("yes", &format!("echo '{error}' >&2; exit 2"));
     for args in [APPROVE_THERE, MERGE_THERE] {
         let (_, why) = s.pass_on(&args, "yes").unwrap_err();
         assert!(why.contains("update chaperone on server"), "{why}");
@@ -2409,11 +2421,13 @@ fn an_older_chaperone_there_merges_and_approves_nothing() {
 fn a_lost_answer_is_not_a_no_and_the_same_words_go_again() {
     let s = Setup::two_prs_there();
     s.chat(&[(true, "yes", TYPED)]);
-    let real = s.before_words("exec >/dev/null");
+    let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
     for (args, unknown) in [
         (APPROVE_THERE, "approved is not known"),
         (MERGE_THERE, "merged is not known"),
     ] {
+        s.script("server/chaperone", &real);
+        s.before(args[0], "exec >/dev/null");
         let (code, why) = s.pass_on(&args, "yes").unwrap_err();
         assert_eq!(code, "runtime_unavailable");
         assert!(
@@ -2519,4 +2533,187 @@ fn a_step_after_a_merge_there_is_closed_from_here_in_the_owners_words() {
     assert!(out.status.success(), "{out:?}");
     let shown = s.inbox();
     assert!(!shown.contains("after the merge"), "{shown}");
+}
+
+impl Setup {
+    /// What the CI of PR `n` says.
+    fn ci(&self, n: i64, conclusion: &str) {
+        let pr = json!({"state": "OPEN", "headRefOid": HEAD,
+            "statusCheckRollup": [{"name": "test", "conclusion": conclusion}]});
+        std::fs::write(self.path(&format!("OPEN-{n}")), pr.to_string()).unwrap();
+    }
+
+    fn as_lane(&self, args: &[&str]) -> (bool, String) {
+        let mut cmd = self.command("laptop", "lane", args);
+        let out = cmd.env("CHAPERONE_WORK", "1").output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    }
+}
+
+/// (case yes-there-used-from-here, question-gone-on-both)
+#[test]
+fn a_yes_there_is_used_from_here_and_answers_the_question_here() {
+    let s = Setup::two_prs_there();
+    let ask = [&ASK[..], &["Merge it?", "--"], &MERGE_THERE].concat();
+    s.on("laptop", &ask);
+    s.chat(&[(true, "yes", TYPED)]);
+    s.ci(1, "FAILURE");
+    let own = ["merge", "--work=1", "--said", "yes"];
+    let (_, why) = s.by_agent("server", &own).unwrap_err();
+    assert!(why.contains("CI"), "{why}");
+    assert!(!s.inbox().contains("question "), "{}", s.inbox());
+
+    s.ci(1, "SUCCESS");
+    let (ok, out) = s.as_lane(&MERGE_THERE);
+    assert!(ok, "{out}");
+    let (ok, out) = s.as_lane(&["merge", "--machine=server", "--work=2"]);
+    assert!(!ok && out.contains("merges nothing on its own"), "{out}");
+    assert_eq!(s.merges(), "1\n");
+}
+
+#[test]
+fn a_yes_taken_back_here_counts_there_no_more() {
+    let s = Setup::two_prs_there();
+    s.chat(&[(
+        true,
+        "yes",
+        &Ledger::open(&s.path("server/ledger.db"))
+            .unwrap()
+            .now()
+            .unwrap(),
+    )]);
+    s.ci(1, "FAILURE");
+    s.pass_on(&MERGE_THERE, "yes").unwrap_err();
+    s.ci(1, "SUCCESS");
+    let back = [&["withdraw", "--why=no, wait", "--"], &MERGE_THERE[..]].concat();
+    s.by_agent("laptop", &back).unwrap();
+    let (ok, out) = s.as_lane(&MERGE_THERE);
+    assert!(!ok && out.contains("took their yes back"), "{out}");
+    s.by_agent("server", &["merge", "--work=1", "--said", "yes"])
+        .unwrap_err();
+    assert_eq!(s.merges(), "");
+}
+
+/// (case answer-here-to-a-question-about-there, thing-changed-says-what)
+#[test]
+fn an_answer_here_lets_one_merge_there_run() {
+    let s = Setup::two_prs_there();
+    let answered = |work: &str| {
+        let merge = ["merge", "--machine=server", work];
+        let question = format!("Merge {work}?");
+        let ask = [&ASK[..], &[&question, "--"], &merge].concat();
+        let id = s.on("laptop", &ask)["data"]["event_id"].to_string();
+        let db = s.path("laptop/ledger.db").display().to_string();
+        let mut cmd = common::in_terminal(BIN, &["--db", &db, "answer", &id, "yes"]);
+        for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+            cmd.env_remove(var);
+        }
+        let path = std::env::var("PATH").unwrap();
+        cmd.env("PATH", format!("{}:{path}", s.dir.path().display()));
+        assert!(cmd.output().unwrap().status.success());
+    };
+    answered("--work=1");
+    answered("--work=2");
+    s.hand_off_there(2, MOVED);
+    let (ok, out) = s.as_lane(&MERGE_THERE);
+    assert!(ok, "{out}");
+    let (ok, out) = s.as_lane(&["merge", "--machine=server", "--work=2"]);
+    assert!(
+        !ok && out.contains("was to something else") && out.contains(HEAD),
+        "{out}"
+    );
+    assert_eq!(s.merges(), "1\n");
+}
+
+/// (case kept-for-a-machine-that-cannot-be-called, machine-not-read-is-named, used-once-over-both,
+/// words-machine-and-chat-kept)
+#[test]
+fn a_yes_typed_where_this_machine_cannot_be_called_is_fetched() {
+    let s = Setup::new(BOTH);
+    let steps = ["rotate the key", "tell ann"];
+    let step = |what: &str| json!({"what": what, "when": "after", "deadline": "2020-01-02"});
+    merged_with(&s, "laptop", json!(steps.map(step)));
+    let done = |what: &'static str| ["step", "done", "o/server#9", what];
+    s.on(
+        "laptop",
+        &[&ASK[..], &["Is the key done?", "--"], &done(steps[0])].concat(),
+    );
+    assert!(s.inbox().contains("Is the key done?"));
+
+    s.down(true);
+    let (ok, out) = s.as_lane(&done(steps[0]));
+    assert!(!ok && out.contains("server did not answer"), "{out}");
+    let (ok, out) = s.as_lane(&["decision", "add", "tabs", "--why=y", "--all-repos"]);
+    assert!(!ok && out.contains("server did not answer"), "{out}");
+    s.down(false);
+
+    s.chat(&[(true, "both are done", TYPED)]);
+    for what in steps {
+        let there = [
+            "step",
+            "done",
+            "laptop:o/server#9",
+            what,
+            "--said",
+            "both are done",
+        ];
+        let (_, why) = s.by_agent("server", &there).unwrap_err();
+        assert!(
+            why.contains("cannot call laptop") && why.contains("kept here"),
+            "{why}"
+        );
+    }
+    let inbox = s.inbox();
+    assert!(!inbox.contains("question "), "{inbox}");
+    for what in steps {
+        let (ok, out) = s.as_lane(&done(what));
+        assert!(ok, "{out}");
+        let out: Value = serde_json::from_str(&out).unwrap();
+        let said = &out["data"]["payload"]["said"];
+        for (field, is) in [
+            ("words", "both are done"),
+            ("machine", "server"),
+            ("chat", "chat"),
+        ] {
+            assert_eq!(said[field], is, "{field}");
+        }
+        let (ok, out) = s.as_lane(&done(what));
+        assert!(!ok && out.contains("was already used"), "{out}");
+    }
+    let before = s.events("laptop");
+    s.inbox();
+    assert_eq!(
+        s.events("laptop"),
+        before,
+        "what was fetched is not fetched again"
+    );
+}
+
+#[test]
+fn a_kept_yes_that_was_taken_back_is_not_passed_on() {
+    let s = Setup::new(BOTH);
+    merged_with(&s, "laptop", json!([{"what": "tell ann", "when": "after"}]));
+    s.chat(&[(true, "done", "2026-12-01T00:00:00.000Z")]);
+    let there = ["step", "done", "laptop:o/server#9", "tell ann"];
+    s.by_agent("server", &[&there[..], &["--said", "done"]].concat())
+        .unwrap_err();
+    let back = [&["withdraw", "--why=not yet", "--"], &there[..]].concat();
+    let (_, why) = s.by_agent("server", &back).unwrap_err();
+    assert!(why.contains("Take it back there too"), "{why}");
+    let (ok, out) = s.as_lane(&["step", "done", "o/server#9", "tell ann"]);
+    assert!(!ok && !out.contains("\\\"done\\\""), "{out}");
+}
+
+#[test]
+fn the_owners_words_here_switch_what_runs_there() {
+    let s = Setup::new(BOTH);
+    s.chat(&[(true, "two at once", TYPED)]);
+    let limit = ["queue", "--machine=server", "limit", "2"];
+    s.pass_on(&limit, "two at once").unwrap();
+    let (_, why) = s.pass_on(&limit, "two at once").unwrap_err();
+    assert!(why.contains("already used"), "{why}");
+    let moon = ["queue", "--machine=moon", "limit", "2"];
+    let (_, why) = s.pass_on(&moon, "two at once").unwrap_err();
+    assert!(why.contains("cannot call moon"), "{why}");
 }

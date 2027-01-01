@@ -34,7 +34,7 @@ pub struct Said {
 
 /// What the owner said to one thing, `act`: their answer to a question with a command, or what they
 /// typed in an agent's chat.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Yes {
     pub id: i64,
     pub act: String,
@@ -163,10 +163,77 @@ impl Ledger {
     }
 
     /// Stores the yes to `act` the owner typed in a chat, which the caller has checked, and answers
-    /// the open questions about it. `whole`: it is the second of a one-way act.
-    pub fn yes_given(&self, actor: &Actor, act: &str, said: &Said, whole: bool) -> Checked<i64> {
-        let message = said.message.as_deref().unwrap_or_default();
-        let chat = said.chat.as_deref().unwrap_or_default();
+    /// the open questions about it. `whole`: it is the second of a one-way act. `kept`: its id on the
+    /// machine that kept it for this one.
+    pub fn yes_given(
+        &self,
+        actor: &Actor,
+        act: &str,
+        said: &Said,
+        (whole, kept): (bool, Option<i64>),
+    ) -> Checked<i64> {
+        let kept = kept.map(|id| ("kept", json!(id)));
+        let more = [("whole", json!(whole))].into_iter().chain(kept);
+        let id = match self.yes_store(actor, act, said, more)? {
+            Ok(id) => id,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        self.yes_answers(actor, id, act, &said.words)?;
+        Ok(Ok(id))
+    }
+
+    /// Keeps the yes to `command` for `machine`, which has the thing and cannot be called from here.
+    pub fn yes_keep(
+        &self,
+        actor: &Actor,
+        act: &str,
+        said: &Said,
+        (machine, command): (&str, &[String]),
+    ) -> Checked<i64> {
+        let more = [("for", json!(machine)), ("command", json!(command))];
+        self.yes_store(actor, act, said, more)
+    }
+
+    /// The yeses kept for `machine` after the one with the id `after`: each `id`, `command` and `said`.
+    pub fn yes_kept(&self, machine: &str, after: i64) -> Result<Vec<Value>, LedgerError> {
+        let sql =
+            "SELECT id, payload_json FROM events WHERE id > ?2 AND payload_json->>'$.for' = ?1
+             AND kind = 'attention.recorded' AND payload_json->>'$.type' = 'yes' ORDER BY id";
+        let mut stmt = self.conn().prepare(sql)?;
+        let mut rows = stmt.query(params![machine, after])?;
+        let mut kept = Vec::new();
+        while let Some(r) = rows.next()? {
+            let text: String = r.get(1)?;
+            let p: Value = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+            let back = self.yes_withdrawn(p["act"].as_str().unwrap_or_default())?;
+            if back.as_deref() < p["said"]["typed_at"].as_str() {
+                let id: i64 = r.get(0)?;
+                kept.push(json!({"id": id, "command": p["command"], "said": p["said"]}));
+            }
+        }
+        Ok(kept)
+    }
+
+    /// The newest yes `machine` kept for this one that is stored here, by its id there.
+    pub fn yes_fetched(&self, machine: &str) -> Result<i64, LedgerError> {
+        let sql = "SELECT coalesce(max(payload_json->>'$.kept'), 0) FROM events
+             WHERE kind = 'attention.recorded' AND payload_json->>'$.type' = 'yes'
+               AND payload_json->>'$.said.machine' = ?1";
+        Ok(self.conn().query_row(sql, [machine], |r| r.get(0))?)
+    }
+
+    fn yes_store(
+        &self,
+        actor: &Actor,
+        act: &str,
+        said: &Said,
+        more: impl IntoIterator<Item = (&'static str, Value)>,
+    ) -> Checked<i64> {
+        // An answer to another machine's question has no message: its question is the one yes.
+        let question = said.question.map(|q| q.to_string());
+        let message = said.message.clone().or(question).unwrap_or_default();
+        let chat = said.chat.as_ref().or(said.machine.as_ref());
+        let chat = chat.map(String::as_str).unwrap_or_default();
         let key = format!(
             "yes:{}:{}:{chat}:{message}",
             digest(&about(act)),
@@ -176,19 +243,17 @@ impl Ledger {
             ("type", json!("yes")),
             ("by", json!("owner")),
             ("act", json!(act)),
-            ("whole", json!(whole)),
             ("said", json!(said)),
         ];
+        let fields = fields.into_iter().chain(more);
         let plan = |_: &Connection, _: &str| Ok(Ok(attention(None, None, fields)));
         let (applied, _) =
             self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
-        let id = match applied {
-            Applied::Committed(e) | Applied::Replayed(e) => e.id,
-            Applied::Refused(refused) => return Ok(Err(refused)),
+        Ok(match applied {
+            Applied::Committed(e) | Applied::Replayed(e) => Ok(e.id),
+            Applied::Refused(refused) => Err(refused),
             Applied::Heartbeat { .. } => unreachable!("a yes is an event"),
-        };
-        self.yes_answers(actor, id, act, &said.words)?;
-        Ok(Ok(id))
+        })
     }
 
     /// What the owner said to `act`, or to the same thing before it changed, oldest first.

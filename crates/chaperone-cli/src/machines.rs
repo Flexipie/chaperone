@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,14 +14,14 @@ use chaperone_core::child::{self, Failed};
 pub(crate) use chaperone_core::ledger::replace;
 use chaperone_core::ledger::{Ledger, Refusal};
 use chaperone_core::queue::SourceText;
-use chaperone_core::said::Said;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::inbox::span;
-use crate::merge::{FROM, LOCAL, SESSION_MARKERS, from_another};
+use crate::merge::{FROM, LOCAL, ON_YES, SESSION_MARKERS, from_another};
 use crate::orchestrate;
 use crate::output::{CODES, CliError, ErrorBody};
+use crate::said;
 use crate::worktree::system;
 
 /// This machine's name without a machines.toml.
@@ -34,7 +35,6 @@ const MERGE_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
 const STDIN_FLAG: &str = "--source-text-stdin";
-pub const SAID_FLAG: &str = "--said-stdin";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,8 +75,6 @@ enum Terminal {
 
 /// A machine's rows and its `source_freshness` entry.
 type Read = (Vec<Value>, Value);
-
-type HandedOff = (Option<String>, Vec<(String, String)>);
 
 /// What is kept of a machine's rows, by name, and the command that reads them.
 pub type View<'a> = (&'a str, &'a [&'a str]);
@@ -134,6 +132,10 @@ impl Machines {
         let machines = Machines::load(db)?;
         let remote = machines.remote(Some(name))?.cloned();
         Ok(remote.map(|r| (machines, r)))
+    }
+
+    pub fn linked(&self) -> &[Remote] {
+        &self.remote
     }
 
     pub fn others(&self) -> impl Iterator<Item = &str> {
@@ -277,9 +279,11 @@ impl Machines {
     }
 
     /// Reads and keeps `view` of each machine no other process is rereading,
-    /// so calls while one hangs do not pile up.
-    pub fn reread(&self, view: &str, args: &[String]) {
+    /// so calls while one hangs do not pile up. Whether this one read any.
+    pub fn reread(&self, view: &str, args: &[String]) -> bool {
+        let read = AtomicBool::new(false);
         std::thread::scope(|s| {
+            let read = &read;
             for r in &self.remote {
                 let kept = self.kept(r, view);
                 s.spawn(move || {
@@ -287,10 +291,12 @@ impl Machines {
                     let lock = std::fs::File::create(kept.with_extension("lock"));
                     if lock.as_ref().is_ok_and(|l| l.try_lock().is_ok()) {
                         r.rows(args, &kept);
+                        read.store(true, Ordering::Relaxed);
                     }
                 });
             }
         });
+        read.into_inner()
     }
 
     fn kept(&self, r: &Remote, view: &str) -> PathBuf {
@@ -364,25 +370,28 @@ impl Remote {
         self.call(args, WRITE_TIMEOUT, "")
     }
 
-    pub fn answer(
-        &self,
-        args: &[String],
-        from: Option<&str>,
-        said: Option<&Said>,
-    ) -> Result<Value, CliError> {
+    pub fn answer(&self, args: &[String], from: Option<&str>) -> Result<Value, CliError> {
         let unknown = format!(
             ". The {} may be stored there: run the same again, that is safe",
             args[0]
         );
-        let Some(said) = said else {
-            return self.call_fed(args, from, None, WRITE_TIMEOUT, &unknown);
-        };
-        let mut args = args.to_vec();
-        args.insert(1, SAID_FLAG.into());
-        let input = json!(said).to_string();
-        let answered = self.call_fed(&args, from, Some(input.as_bytes()), WRITE_TIMEOUT, &unknown);
-        answered
-            .map_err(|e| self.too_old(e, SAID_FLAG, "the owner's words, and nothing was answered"))
+        self.call_fed(args, from, None, WRITE_TIMEOUT, &unknown)
+    }
+
+    /// `yes <what>` there, with `input` on stdin: any user of that machine can read a process's
+    /// arguments.
+    pub fn yes(&self, what: &str, args: &[String], input: &Value) -> Result<Value, CliError> {
+        let args = [&["yes".into(), what.into(), "--".into()], args].concat();
+        let unknown = ". Nothing ran there: run the same again, that is safe";
+        let input = input.to_string();
+        self.call_fed(&args, None, Some(input.as_bytes()), READ_TIMEOUT, unknown)
+            // This one parsed the same command, so any usage error is the other's age.
+            .map_err(|e| self.too_old(e, "", "the owner's yes, and nothing was done"))
+    }
+
+    pub fn withdraw(&self, why: &str, command: &[String]) -> Result<Value, CliError> {
+        let why = format!("--why={why}");
+        self.write(&[&["withdraw".into(), why, "--".into()], command].concat())
     }
 
     pub fn name(&self) -> &str {
@@ -390,36 +399,15 @@ impl Remote {
     }
 
     /// `args` start with `decision` and its subcommand.
-    pub fn decision(&self, args: &[String], said: Option<&Said>) -> Result<Value, CliError> {
+    pub fn decision(&self, args: &[String]) -> Result<Value, CliError> {
         let unknown = ". The decision may not be stored: `chaperone decision list --live` shows \
                        whether it is, look there before you run it again";
-        let mut args = args.to_vec();
-        if said.is_some() {
-            args.insert(2, SAID_FLAG.into());
-        }
-        let input = said.map(|said| json!(said).to_string());
-        let input = input.as_deref().map(str::as_bytes);
         let mut stored = self
-            .call_fed(&args, None, input, WRITE_TIMEOUT, unknown)
+            .call(args, WRITE_TIMEOUT, unknown)
             // This one parsed the same command, so any usage error is the other's age.
             .map_err(|e| self.too_old(e, "", "this, and nothing was stored"))?;
         stored["machine"] = json!(self.machine);
         Ok(stored)
-    }
-
-    pub fn question(&self, id: i64) -> Result<Option<Value>, CliError> {
-        let args: Vec<String> = INBOX.1.iter().map(|a| a.to_string()).collect();
-        let mut data = self.call(&args, READ_TIMEOUT, "")?;
-        let Value::Array(rows) = data["items"].take() else {
-            return Ok(None);
-        };
-        let asked = |r: &Value| r["group"] == "question" && r["id"] == id;
-        Ok(rows.into_iter().find(asked))
-    }
-
-    pub fn stored_answer(&self, id: i64) -> Result<Value, CliError> {
-        let args = ["inbox".into(), format!("--question={id}")];
-        self.call(&args, READ_TIMEOUT, "")
     }
 
     fn too_old(&self, e: CliError, flag: &str, what: &str) -> CliError {
@@ -496,52 +484,15 @@ impl Remote {
         self.call(&args, READ_TIMEOUT, "")
     }
 
-    pub fn merge(&self, args: &[String], said: Option<&Said>) -> Result<Value, CliError> {
+    pub fn merge(&self, args: &[String]) -> Result<Value, CliError> {
         let unknown = ". Whether it merged is not known. Run the same merge again: that is safe, \
                        a PR already merged is only recorded";
-        self.owners(args, said, MERGE_TIMEOUT, unknown)
+        self.call(args, MERGE_TIMEOUT, unknown)
     }
 
-    pub fn approve(&self, args: &[String], said: Option<&Said>) -> Result<Value, CliError> {
+    pub fn approve(&self, args: &[String]) -> Result<Value, CliError> {
         let unknown = ". Whether it is approved is not known. Run the same again: that is safe";
-        self.owners(args, said, WRITE_TIMEOUT, unknown)
-    }
-
-    fn owners(
-        &self,
-        args: &[String],
-        said: Option<&Said>,
-        limit: Duration,
-        unknown: &str,
-    ) -> Result<Value, CliError> {
-        let Some(said) = said else {
-            return self.call(args, limit, unknown);
-        };
-        let args = [args, &[SAID_FLAG.into()]].concat();
-        let input = json!(said).to_string();
-        let done = self.call_fed(&args, None, Some(input.as_bytes()), limit, unknown);
-        done.map_err(|e| self.too_old(e, SAID_FLAG, "the owner's words, and nothing was done"))
-    }
-
-    /// The PR of item `work` there, and each commit it handed off with the time, oldest first.
-    pub fn handed_off(&self, work: i64) -> Result<HandedOff, CliError> {
-        let read = |what: &str| {
-            let args = ["work".into(), what.into(), work.to_string()];
-            self.call(&args, READ_TIMEOUT, "")
-        };
-        let pr = read("get")?["pr_ref"].as_str().map(String::from);
-        let rows = read("handoffs")?["items"].take();
-        let Value::Array(rows) = rows else {
-            return Err(invalid(format!(
-                "{}: no handoffs in its answer",
-                self.machine
-            )));
-        };
-        let commit = |row: &Value| {
-            let text = |v: &Value| v.as_str().map(String::from);
-            Some((text(&row["handoff"]["commit"])?, text(&row["created_at"])?))
-        };
-        Ok((pr, rows.iter().filter_map(commit).collect()))
+        self.call(args, WRITE_TIMEOUT, unknown)
     }
 
     /// `suite offer` or `suite record` there, with `input` on stdin. Either is safe to run again.
@@ -627,6 +578,9 @@ impl Remote {
         if let Some(from) = from {
             env += &format!(" {FROM}={}", quote(from));
         }
+        if said::owner().is_some() {
+            env += &format!(" {ON_YES}=1");
+        }
         // The markers too, or a lane with no names would be the owner there.
         let names = ["DAISY_AGENT", "DAISY_SESSION"];
         for var in names.into_iter().chain(SESSION_MARKERS) {
@@ -676,7 +630,7 @@ impl Remote {
     }
 }
 
-/// Less what goes on stdin: the issue's title and text ([`Remote::queue_add`]) and the owner's words.
+/// Less what goes on stdin: the issue's title and text ([`Remote::queue_add`]), and the owner's words.
 pub fn argv() -> Vec<String> {
     let (mut args, mut words) = (Vec::new(), std::env::args().skip(1));
     while let Some(word) = words.next() {

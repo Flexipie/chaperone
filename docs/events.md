@@ -45,7 +45,7 @@ An event of a command an agent ran on the owner's yes has `said`:
 | `typed_at` | When they typed or answered it |
 | `agent`, `session` | Who it was given through |
 | `message`, `chat` | From a chat: the message's id and the agent CLI's session id |
-| `machine` | From another machine: which checked the words; `chat`, `agent`, `session` and `typed_at` are its |
+| `machine` | From another machine: which checked the words; `chat`, `agent`, `session`, `question` and `typed_at` are its |
 | `question`, `from` | From an answer: its question, and `terminal` or `ui` |
 
 ## M1 kinds
@@ -136,7 +136,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets an agent run) |
 | `answered` | Its answer; the first stands | `answers` (the `asked`), and from `answer` `to_lane`, optional `why` (a choice for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` with the words); `yes` (which it passes on) |
 | `closed` | By its asker | `answers` |
-| `yes`, `withdrawn` | A yes in a chat; taken back | `act`, `whole` (a one-way's second) |
+| `yes`, `withdrawn` | A yes in a chat or from another machine; taken back | `act`, `whole` (a one-way's second); one kept for a machine that cannot be called: `for` (that machine), `command`; one fetched: `kept` (its id there) |
 | `used` | A yes ran its command | `answers`, `agent`, `session` |
 | `told` | `decide --tell` told a lane | `about` (the wake line), `to_lane` (true), `why`, or `changes_nothing` |
 | `read` | Its answer reached the lane | `answers` |

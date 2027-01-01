@@ -154,7 +154,7 @@ pub fn there(
     }
     args.push("--".into());
     args.extend(given.iter().map(|g| g.to_string()));
-    let done = remote.answer(&args, from, said::passed_on())?;
+    let done = remote.answer(&args, from)?;
     let _ = machines.refresh(INBOX);
     Ok(Some(Outcome::One(done)))
 }

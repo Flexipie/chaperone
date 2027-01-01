@@ -552,7 +552,7 @@ impl Job {
                     Some(remote) => {
                         let (work, head) = (format!("--work={work}"), format!("--head={head}"));
                         let args = as_actor(vec!["merge", &work, &head], "--agent", &actor);
-                        let out = remote.merge(&args, None).map_err(said)?;
+                        let out = remote.merge(&args).map_err(said)?;
                         reread(&machines, &[INBOX, LANES]);
                         (out, format!(" on {}", machine.unwrap_or_default()))
                     }

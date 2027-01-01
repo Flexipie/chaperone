@@ -30,7 +30,7 @@ green, or use `--no-verify`.
 A dispute, a waiver or one more review round is the orchestrator's (`--to orchestrator`), never yours or the owner's.
 
 Ask with `chaperone ask --work $2`. Build on what is not blocked. Never hand the owner a command: ask for a
-yes to it, then run it yourself: as it is once they said yes anywhere on this machine, or with `--said "<their words>"` when they said it here.
+yes to it, then run it yourself: as it is once they said yes anywhere, on any machine, or with `--said "<their words>"` when they said it here.
 A question that settled itself: `chaperone close <id> --why "<what settled it>"`. A yes they take back: `chaperone withdraw --why "<their words>" -- <command>`. One message may approve several PRs, on other machines too (`--machine <name>`): one command for each, a short yes
 is enough, and which PRs it approves is yours to judge.
 

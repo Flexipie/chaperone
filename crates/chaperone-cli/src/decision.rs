@@ -11,7 +11,6 @@ use crate::cli::{ActorArgs, DecisionCmd};
 use crate::inbox::span;
 use crate::machines::{Asked, DECISIONS, Machines, Remote, unread};
 use crate::output::{CliError, Meta, Outcome};
-use crate::said;
 use crate::work::{one, resolve_repo, value};
 
 const LANE_SHOWS: usize = 10;
@@ -29,7 +28,7 @@ pub fn run(
             .into_iter()
             .filter_map(|(flag, v)| Some(format!("{flag}={}", v?)));
         args.splice(2..2, who);
-        let stored = remote.decision(&args, said::passed_on())?;
+        let stored = remote.decision(&args)?;
         let _ = machines.refresh(DECISIONS);
         return one(stored);
     }

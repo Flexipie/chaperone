@@ -255,13 +255,12 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             machine,
             head,
             despite_threads,
-            said_stdin: _,
             by,
             actor,
         } => {
             let (actor, by) = actor.merges(by.resolve().map(String::from))?;
             if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
-                let merged = remote.merge(&machines::argv(), said::passed_on())?;
+                let merged = remote.merge(&machines::argv())?;
                 for view in [machines::INBOX, machines::LANES] {
                     let _ = machines.refresh(view);
                 }
@@ -284,14 +283,13 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             work,
             machine,
             head,
-            said_stdin: _,
         } => {
             if said::owner().is_none() {
                 merge::approves(work)?;
                 merge::typed(work)?;
             }
             if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
-                let approved = remote.approve(&machines::argv(), said::passed_on())?;
+                let approved = remote.approve(&machines::argv())?;
                 let _ = machines.refresh(machines::LANES);
                 return Ok(Outcome::One(approved));
             }
@@ -320,21 +318,14 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             command,
             actor,
         } => said::withdraw(&open(&path)?, &path, &command, &why, &actor),
-        Cmd::Inbox {
-            question: Some(id), ..
-        } => {
-            let ledger = open(&path)?;
-            let answer = ledger.stored_answer(id)?;
-            let asked = ledger.questions(None)?.into_iter().find(|q| q.id == id);
-            let unread = asked.filter(|q| q.answer.as_ref().is_some_and(|a| a.unread));
-            let (asked_at, reason) = unread.map(|q| (q.asked_at, q.reason)).unzip();
-            Ok(Outcome::One(
-                json!({ "id": id, "answer": answer, "asked_at": asked_at, "reason": reason }),
-            ))
-        }
-        Cmd::Inbox { json, live, .. } => {
+        Cmd::Inbox { json, live } => {
             let machines = Machines::load(&path)?;
-            inbox::inbox(&open(&path)?, &path, &machines, json, live, meta)
+            let ledger = open(&path)?;
+            if live && !read_only {
+                // A machine that is not read is named by its rows.
+                said::fetch(&ledger, &path)?;
+            }
+            inbox::inbox(&ledger, &path, &machines, json, live, meta)
         }
         Cmd::Answer {
             id,
@@ -342,7 +333,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             by,
             why,
             changes_nothing,
-            said_stdin: _,
             actor,
         } => {
             let machines = Machines::load(&path)?;
@@ -356,16 +346,19 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             outcome,
             pr,
             step,
-            said_stdin: _,
             actor,
         } => {
             let machines = Machines::load(&path)?;
             inbox::step(&open(&path)?, &machines, &outcome, pr, &step, &actor)
         }
         Cmd::RereadMachines { view, args } => {
-            Machines::load(&path)?.reread(&view, &args);
+            let read = Machines::load(&path)?.reread(&view, &args);
+            if read && view == machines::INBOX.0 && !read_only {
+                said::fetch(&open(&path)?, &path)?;
+            }
             Ok(Outcome::Written)
         }
+        Cmd::Yes(cmd) => said::link(&open(&path)?, &path, cmd),
         Cmd::Suite(SuiteCmd::Wanted { system }) => suites::wanted(&open(&path)?, &system),
         Cmd::Suite(SuiteCmd::Offer) => suites::offer(&open(&path)?, &path),
         Cmd::Suite(SuiteCmd::Record) => suites::record(&open(&path)?, &path),
