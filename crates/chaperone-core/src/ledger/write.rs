@@ -522,7 +522,7 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         AttentionRecorded if event.lane_id.is_none() => {
             let kind = p.rest.get("type").and_then(Value::as_str);
             let of_repo = matches!(kind, Some("asked" | "answered" | "read" | "closed"));
-            let of_a_yes = matches!(kind, Some("yes" | "used" | "withdrawn"));
+            let of_a_yes = matches!(kind, Some("yes" | "used" | "view" | "withdrawn"));
             if event.spec_id.is_some() || !(of_a_yes || of_repo && p.repo.is_some()) {
                 refuse!(invalid(
                     "attention.recorded names a lane, or a repo whose question it is of, or is of a yes"

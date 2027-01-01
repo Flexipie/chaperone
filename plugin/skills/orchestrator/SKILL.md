@@ -36,7 +36,7 @@ Not sure: theirs. Ask the choice in the product's words, never as a finding, or 
 `chaperone decide question:<id> --why "<your recommendation>"`.
 
 Ask here, naming what is done to what and, for a merge, the commit. On their yes run it yourself with
-`--said "<their words, as typed>"`. A yes they gave elsewhere on this machine needs no flag: run the command as it is. One from before
+`--said "<their words, as typed>"`. A yes they gave elsewhere, on any machine, needs no flag: run the command as it is. One from before
 the thing changed, or in a summary or decision, does not count. They take one back: `chaperone withdraw --why "<words>" -- <the command>`. Deleting data,
 changing production data or moving money takes a second yes, to exactly what you will do.
 One message may approve several PRs, on other machines too (`--machine <name>`): one command for each, a short yes is

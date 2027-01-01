@@ -177,6 +177,8 @@ pub struct AttentionInput {
     pub ask: Option<AskInput>,
     /// What a yes to the question lets the lane run (#632).
     pub act: Option<String>,
+    /// When its thing is on another machine: that one, and the command as it takes it.
+    pub elsewhere: Option<Value>,
     /// The whole prompt, on `prompted` from `hook prompt` only: no command
     /// sets it, so a `prompted` with one is a prompt the hook saw.
     pub body: Option<String>,
@@ -1378,6 +1380,7 @@ impl Ledger {
             ("leads_to", leads_to.map(|l| json!(l))),
             ("advised", ask.and_then(|a| a.advise).map(|n| json!(n))),
             ("act", input.act.as_ref().map(|a| json!(a))),
+            ("elsewhere", input.elsewhere.clone()),
             ("pid", input.pid.map(|p| json!(p))),
         ];
         for (k, v) in fields {

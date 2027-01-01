@@ -103,8 +103,8 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 
 ## Commands
 
-Each has a paragraph of its own in [cli-contract/](cli-contract), with a blank line around it, so two lanes that change
-different commands do not conflict. A test compares them with the binary's commands. The marks:
+Each has a paragraph of its own in [cli-contract/](cli-contract), with a blank line around it, against conflicts.
+A test compares them with the binary's commands. The marks:
 
 - **read, write, destructive:** what `DAISY_CLI_READONLY` goes by. `paged` is as in Lists.
 - **Hidden:** not in its group's help, still working with a `--help` of its own. So are `--agent`, `--session` and `--dry-run`.
@@ -120,9 +120,8 @@ This guards honest agents: names and sessions are read as declared, and a proces
   found the owner's words or another machine's chaperone makes the call (`CHAPERONE_LOCAL`).
 - **The owner's yes.** The commands with `--said` in their help are the owner's, whole or in part. An agent runs one on their
   yes: `--said` with their words as typed in its chat ([ADR 0577](decisions/0577-the-owners-yes-in-chat.md)), or as it is, once, on
-  a yes to exactly that from elsewhere here: a chat, or an answer to its question that starts with yes, ok or approved and is no other option. It runs as `owner`, with every gate as it is. For another machine only
-  `answer <machine>:<id>`, `step`, `merge` and `approve` with `--machine`, and a `decision` it keeps take `--said`: checked here,
-  then there against its own ledger.
+  a yes to exactly that from elsewhere, on any machine: a chat, or an answer to its question that starts with yes, ok or approved and is no other option. It runs as `owner`, by every gate.
+  The machine with the thing stores and spends it.
 - **A held lane.** `work update`, `work handoff` and its other writes take the pair with its live lease, else `conflict`.
 
 The repo's tier is `[risk] orchestrator` in the base branch's `.chaperone/profile.toml`: `none`, `low` (the default) or

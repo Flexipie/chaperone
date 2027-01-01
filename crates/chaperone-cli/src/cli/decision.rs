@@ -30,8 +30,6 @@ pub enum DecisionCmd {
         /// It holds for every repo
         #[arg(long, group = "on")]
         all_repos: bool,
-        #[arg(long, hide = true)]
-        said_stdin: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -61,8 +59,6 @@ pub enum DecisionCmd {
         /// Why: one line, at most 200 characters
         #[arg(long)]
         why: String,
-        #[arg(long, hide = true)]
-        said_stdin: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -72,8 +68,6 @@ pub enum DecisionCmd {
         /// Its id, as `decision list` shows it: `<machine>:<id>` for one of another machine
         #[arg(value_parser = question_id)]
         id: (Option<String>, i64),
-        #[arg(long, hide = true)]
-        said_stdin: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },

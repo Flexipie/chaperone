@@ -435,15 +435,6 @@ fn a_waiver_is_the_owners_with_their_words() {
 }
 
 #[test]
-fn another_machine_cannot_read_this_chat() {
-    let chat = Chat::new();
-    let toml = "this = \"laptop\"\n[server]\nssh = \"server\"\n";
-    std::fs::write(chat.path("machines.toml"), toml).unwrap();
-    let there = ["queue", "--machine", "server", "limit", "2"];
-    chat.refused(&there, "yes", "another machine cannot read");
-}
-
-#[test]
 fn only_the_owner_pauses_an_orchestrator_and_lets_it_go_on() {
     let mut chat = Chat::new();
     chat.log(&["2019-01-01T00:00:00.000000Z start"]);

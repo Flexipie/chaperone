@@ -29,9 +29,10 @@ use crate::cli::{ActorArgs, AskArgs};
 use crate::holds;
 use crate::lanes::{MERGE_QUEUE, MERGING, SHARED_SECS, herdr_agents, merge_queue, pulls};
 use crate::machines::{Asked, INBOX, Machines, quote};
+use crate::merge::from_another;
 use crate::old_hooks;
 use crate::orchestrate;
-use crate::output::{CliError, Meta, Outcome};
+use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::{CLAUDE_LEFT, claude_left};
 use crate::queue::Others;
 use crate::quiet::Watch;
@@ -64,19 +65,19 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
         (None, Some(key)) => orchestrate::work_for(ledger, &actor, key)?,
         (None, None) => 0,
     };
-    let act = match args.command.is_empty() {
-        true => None,
-        false => Some(said::asks_for(
-            ledger,
-            db,
-            &args.command,
-            (&args.option, &args.reason),
-        )?),
+    let (act, elsewhere) = match args.command.is_empty() {
+        true => (None, None),
+        false => {
+            let options = (&args.option[..], &*args.reason);
+            let (act, there) = said::asks_for(ledger, db, &args.command, options)?;
+            (Some(act), there)
+        }
     };
     let input = AttentionInput {
         work,
         repo,
         act,
+        elsewhere,
         kind: "asked".into(),
         by: args.to,
         reason: Some(args.reason),
@@ -157,7 +158,13 @@ pub fn there(
     }
     args.push("--".into());
     args.extend(given.iter().map(|g| g.to_string()));
-    let done = remote.answer(&args, from, said::passed_on())?;
+    let mut done = remote.answer(&args, from)?;
+    // That machine calls no other for this one.
+    if let Ok(onward) = serde_json::from_value(done["onward"].take()) {
+        let ledger = Ledger::open(machines.db())?;
+        let passed = said::pass_on(&ledger, Some(remote.name()), &onward);
+        done["not_passed_on"] = json!(passed.err().map(|e| not_passed_on(&e)));
+    }
     let _ = machines.refresh(INBOX);
     Ok(Some(Outcome::One(done)))
 }
@@ -177,6 +184,11 @@ pub fn step(
     }
 }
 
+fn not_passed_on(e: &CliError) -> String {
+    let why = ErrorBody::from_cli(e).message;
+    format!("the machine it is about does not know this answer: {why}")
+}
+
 pub fn answer_as(
     ledger: &Ledger,
     id: i64,
@@ -187,6 +199,11 @@ pub fn answer_as(
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
     let answered = ledger.question_answer(actor, by, id, text, builds, from)??;
+    // Before the lane is told, which may run the command at once.
+    let onward = said::onward(ledger, id)?;
+    let carried = onward
+        .as_ref()
+        .map(|onward| said::pass_on(ledger, None, onward));
     let mut asked = ledger.questions(None)?.into_iter();
     if let Some(act) = asked.find(|q| q.id == id).and_then(|q| q.act) {
         let _ = said::tell(ledger, &act, Some(id));
@@ -208,6 +225,11 @@ pub fn answer_as(
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());
     out["tell_error"] = json!(told.err());
+    if let Some(Err(e)) = carried {
+        out["not_passed_on"] = json!(not_passed_on(&e));
+        // The machine that asked for this has the links.
+        out["onward"] = json!(onward.filter(|_| from_another()));
+    }
     one(out)
 }
 
@@ -252,6 +274,10 @@ pub fn inbox(
     meta: &mut Meta,
 ) -> Result<Outcome, CliError> {
     let others = machines.ask(INBOX, live);
+    if live {
+        // A machine that is not read is named by its rows.
+        said::fetch(ledger, db)?;
+    }
     let queues = Others::read(ledger, db, false, |view| machines.last(view, None))?;
     let lanes = ledger.lanes(&ledger.now()?, false, None)?;
     let nudged = lanes.iter().any(|l| l.progress.nudged.is_some());

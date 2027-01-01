@@ -13,5 +13,5 @@ Options:
       --clear            Drop the override; ready comes from the latest handoff again
       --reason <REASON>  Why, kept on the event
       --by <BY>          Who you act as (default: owner). --agent orchestrator is always the orchestrator, who above the base profile's `[risk] orchestrator` tier (low without one) may only merge a commit the owner approved, or with full send on merge the lane and waive its size and rechecks [possible values: orchestrator, owner]
-      --said <WORDS>     The owner's words, as they typed them in this agent session's chat: the command then runs as the owner. A yes they gave in another chat, the UI or a terminal needs no flag: run the command as it is
+      --said <WORDS>     The owner's words, as they typed them in this agent session's chat: the command then runs as the owner. A yes they gave in another chat, the UI or a terminal, on any of their machines, needs no flag: run the command as it is
   -h, --help             Print help

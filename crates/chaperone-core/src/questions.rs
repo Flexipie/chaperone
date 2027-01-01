@@ -173,6 +173,11 @@ pub struct Answer {
     /// The message the owner gave it with in a chat.
     #[serde(skip)]
     pub(crate) message: Option<String>,
+    #[serde(skip)]
+    chat: Option<String>,
+    /// The machine of that chat, when it is another.
+    #[serde(skip)]
+    machine: Option<String>,
     /// When the owner typed it: in a chat before an agent passed it on.
     #[serde(skip)]
     typed_at: Option<String>,
@@ -182,6 +187,17 @@ pub struct Answer {
 }
 
 impl Question {
+    pub(crate) fn one_way(&self) -> bool {
+        self.reason.as_deref() == Some("question.one_way")
+    }
+
+    /// When the owner answered no to it.
+    pub(crate) fn no_at(&self) -> Option<String> {
+        let answer = self.answer.as_ref()?;
+        let no = answer.owners && !self.says_yes(&answer.text);
+        no.then(|| answer.typed_at.as_ref().unwrap_or(&answer.at).clone())
+    }
+
     /// Whether the owner's answer lets the command of the question run.
     pub fn says_yes(&self, answer: &str) -> bool {
         let text = |t: &str| {
@@ -331,6 +347,8 @@ impl Ledger {
                         from: text(&a, "from"),
                         passes_on: a["yes"].as_i64(),
                         message: text(&a["said"], "message"),
+                        chat: text(&a["said"], "chat"),
+                        machine: text(&a["said"], "machine"),
                         typed_at: text(&a["said"], "typed_at"),
                         unread: r.get::<_, Option<i64>>(1)?.is_none()
                             || a["to_lane"] == true && !r.get::<_, bool>(8)?,
@@ -382,11 +400,6 @@ impl Ledger {
         Ok(out)
     }
 
-    /// Returns the first answer, also after its lane has read it.
-    pub fn stored_answer(&self, id: i64) -> Result<Option<String>, LedgerError> {
-        Ok(first_answer(self.conn(), id)?.map(|(first, _)| first))
-    }
-
     /// The answers to the questions with a command `of` accepts, as far as their lane or repo is open.
     pub(crate) fn yes_or_no(&self, of: impl Fn(&str) -> bool) -> Result<Vec<Yes>, LedgerError> {
         let mut asked = self.questions(None)?;
@@ -410,13 +423,15 @@ impl Ledger {
                     typed_at: answer.typed_at.unwrap_or(answer.at),
                     agent: None,
                     session: None,
-                    chat: None,
+                    chat: answer.chat,
                     from: answer.from,
-                    machine: None,
+                    machine: answer.machine,
                 },
                 act,
                 asked_at: Some(q.asked_at),
                 whole: false,
+                copy: false,
+                asked_on: None,
                 no,
                 used: q.over.as_deref() == Some(USED),
                 over: q.over.or((!answer.owners).then(|| unsure.into())),
@@ -441,18 +456,34 @@ impl Ledger {
         Ok(act.flatten())
     }
 
+    /// Where the thing question `id` is about is, when that is another machine.
+    pub fn asks_elsewhere(&self, id: i64) -> Result<Option<Value>, LedgerError> {
+        let sql = "SELECT json_extract(payload_json, '$.elsewhere') FROM events WHERE id = ?1";
+        let row = self.conn().query_row(sql, [id], |r| r.get(0)).optional()?;
+        let text: Option<String> = row.flatten();
+        let there = text.map(|t| serde_json::from_str(&t)).transpose();
+        Ok(there.map_err(std::io::Error::other)?)
+    }
+
     /// When the owner last answered no to `act`, and whether a question about it that is not over says
     /// it is one-way.
     pub fn asked_about(&self, act: &str) -> Result<(Option<String>, bool), LedgerError> {
         let asked = self.ever_asked(act)?;
-        let no = asked.iter().filter_map(|q| {
-            let answer = q.answer.as_ref()?;
-            let no = answer.owners && !q.says_yes(&answer.text);
-            no.then(|| answer.typed_at.as_ref().unwrap_or(&answer.at).clone())
-        });
-        let one_way = |q: &Question| q.reason.as_deref() == Some("question.one_way");
-        let is_one_way = asked.iter().any(|q| q.over.is_none() && one_way(q));
-        Ok((no.max(), is_one_way))
+        let views = self.views_of(act)?;
+        let no = asked.iter().filter_map(Question::no_at);
+        let no = no.chain(views.iter().filter_map(|(_, view)| view.no.clone()));
+        let one_way = asked.iter().any(|q| q.over.is_none() && q.one_way())
+            || views.iter().any(|(_, view)| view.one_way);
+        Ok((no.max(), one_way))
+    }
+
+    /// Every question about a thing on `machine`.
+    pub(crate) fn asked_elsewhere(&self, machine: &str) -> Result<Vec<Question>, LedgerError> {
+        let from = format!(
+            "FROM events q LEFT JOIN lanes l ON l.id = q.lane_id LEFT JOIN events a ON a.id = {ANSWER}
+             WHERE {ASKED} AND json_extract(q.payload_json, '$.elsewhere.machine') = ?1"
+        );
+        self.questions_from(&from, [machine])
     }
 
     /// Answers every open question about `act` with the `yes` the owner gave to it elsewhere.

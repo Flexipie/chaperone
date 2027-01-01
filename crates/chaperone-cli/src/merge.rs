@@ -47,6 +47,9 @@ pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATO
 /// Set over ssh, which asks no further machine.
 pub const LOCAL: &str = "CHAPERONE_LOCAL";
 
+/// Set over ssh when the command runs there on the owner's yes alone (#885).
+pub const ON_YES: &str = "CHAPERONE_ON_YES";
+
 /// Where the owner typed the answer a machine is told over ssh (#632).
 pub const FROM: &str = "CHAPERONE_FROM";
 
