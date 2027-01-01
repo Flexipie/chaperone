@@ -36,7 +36,8 @@ injected text, but it marks text herdr types into the pane as typed by a person,
   chaperone's own ssh link, the words on stdin: `yes name` says what a command is about there and which yeses it has, and
   `yes take` stores one the calling machine checked in its transcript, if the thing is still that one. The command then runs
   there as it does for any agent there, and only on that yes (`CHAPERONE_ON_YES`).
-- So an agent here runs a command there on a yes given on either, and an answer here to a question about a thing there is handed over.
+- So an agent here runs a command there on a yes given on either. The owner's answer here to a question about a thing there goes there
+  at once: a yes is stored there, and a no ends a yes there. When that machine cannot be reached, the answer's result says so (`not_passed_on`).
 - A machine that cannot be called from here still gets the yes: it is kept in this ledger, and that machine fetches it
   (`yes kept`) when an agent there runs a command that needs one, and when it reads the other inboxes. By the same call it
   learns which of its open questions, about a thing on the other, were answered there. It names no commit, so it counts only for what was there before it was typed.

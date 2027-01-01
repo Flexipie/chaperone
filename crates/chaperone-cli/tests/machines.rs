@@ -2204,6 +2204,42 @@ fn a_ready_row_of_an_older_chaperone_says_it_has_no_card() {
     assert!(text.contains("  note: no card: the chaperone"), "{text}");
 }
 
+#[test]
+fn what_an_older_chaperone_wrote_says_so() {
+    let s = Setup::new(BOTH);
+    let ask = [&ASK[..], &["Cut it?"]].concat();
+    s.on("server", &ask);
+    let read = |args: &[&str]| s.on("laptop", args)["data"].take();
+    let there = |rows: Value| -> Vec<Value> {
+        let rows = rows["items"].as_array().unwrap().clone();
+        let there = |r: &Value| r["machine"] == "server" && r["group"] != "repo";
+        rows.into_iter().filter(there).collect()
+    };
+    let all = || {
+        let mut rows = there(read(&["lanes", "--live"]));
+        rows.extend(there(read(&["inbox", "--live", "--json"])));
+        rows.push(read(&["lane", "1", "--machine=server", "--format=json"]));
+        rows
+    };
+    let new = all();
+    assert!(new.len() > 2, "{new:?}");
+    assert!(
+        new.iter()
+            .all(|r| r["now"].is_string() && r["older"].is_null()),
+        "{new:?}"
+    );
+
+    let strip = format!(
+        "'{BIN}' --db '{}' \"$@\" | sed 's/\"now\":/\"then\":/g'",
+        s.path("server/ledger.db").display()
+    );
+    s.script("server/chaperone", &strip);
+    let old = all();
+    assert_eq!(old.len(), new.len());
+    let said = |r: &Value| r["older"].as_str().is_some_and(|o| o.contains("is older"));
+    assert!(old.iter().all(said), "{old:?}");
+}
+
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MOVED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const APPROVE_THERE: [&str; 3] = ["approve", "--machine=server", "--work=1"];

@@ -29,6 +29,7 @@ const PROSE: &[&str] = &[
     "error",
     "evidence",
     "goal",
+    "leads_to",
     "merge_case",
     "message",
     "money",

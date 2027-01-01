@@ -125,7 +125,7 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
             checked: Some("the code".into()),
             options: Vec::new(),
             blocks: "all".into(),
-            link: None,
+            ..Default::default()
         }),
         ..Default::default()
     };

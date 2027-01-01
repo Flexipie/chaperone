@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::captured;
 use crate::holds;
+use crate::inbox;
 use crate::machines::{ALL_LANES, LANES, Machines, unread};
 use crate::output::{CliError, Meta, Outcome, write_text};
 use crate::quiet::{Idle, Watch};
@@ -118,7 +119,14 @@ pub fn run(
     };
     let agents = agents.as_array().map(Vec::as_slice);
     let mut rows = rows(ledger, &lanes, agents, &github)?;
+    let asks = ledger.open_questions(None)?;
+    for (row, lane) in rows.iter_mut().zip(&lanes) {
+        inbox::tell_lane(ledger, lane, &asks, row)?;
+        let of_lane = asks.iter().filter(|q| q.work_id == Some(lane.item.id));
+        row["asks"] = json!(of_lane.collect::<Vec<_>>());
+    }
     let read = machines.add(&mut rows, others);
+    inbox::mark_older(&mut rows);
     // The others are asked for every repo, so what is kept answers any `--repo`.
     rows.retain(|r| {
         let of = r["repo"].as_str().unwrap_or_default();

@@ -5,13 +5,14 @@
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::lanes::first_claim;
 use super::merge_page::{MergePage, merge_page};
-use super::step::{Progress, progress};
+use super::step::{Progress, now_line, progress};
 use super::{Handoff, IS_HANDOFF, WorkItem, get_row, handoff_at};
 use crate::backend;
+use crate::card::Card;
 use crate::checks::{LaneCheck, LaneFinding};
 use crate::ledger::{Checked, Evidence, Ledger, LedgerError, Refusal, check_schema};
 use crate::pipeline::{Phase, Route, by_id};
@@ -59,6 +60,15 @@ pub struct LaneStory {
     pub reopened_at: Option<String>,
     /// The newest handoff's that states one, as `decisions` is.
     pub goal: Option<String>,
+    /// This and the next two are None or empty in the page of an older chaperone.
+    #[serde(default)]
+    pub card: Option<Card>,
+    /// What it does now, in one plain line.
+    #[serde(default)]
+    pub now: String,
+    /// Its open questions, as `inbox` has them.
+    #[serde(default)]
+    pub asks: Vec<Value>,
     pub ready: bool,
     /// None for a lane off the board.
     pub ready_reason: Option<String>,
@@ -196,13 +206,18 @@ impl Ledger {
         let findings = self.lane_findings(id)?;
         let handoff = page.handoff.as_ref();
         let before_merge = merge_page(self, store, &item, handoff, plan.as_ref(), &findings)?;
+        let progress = progress(&tx, &item, now, page.merged.is_some(), ready)?;
+        let asks = self.open_questions(Some(id))?;
         Ok(Ok(LaneStory {
+            card: before_merge.card.clone(),
+            now: now_line(&item, &progress, &asks),
+            asks: asks.iter().map(|q| json!(q)).collect(),
             merge_page: Some(before_merge),
             other_lanes,
             started_at: first_claim(&tx, id)?.map(|c| c.0),
             taken_over_at,
             reopened_at,
-            progress: progress(&tx, &item, now, page.merged.is_some(), ready)?,
+            progress,
             goal: briefs().map(|b| b.goal.clone()).find(|g| !g.is_empty()),
             ready,
             ready_reason: refused.or(board.map(|b| b.ready_reason)),

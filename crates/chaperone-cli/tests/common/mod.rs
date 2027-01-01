@@ -157,7 +157,7 @@ pub fn typed_after_a_question(db: &Path) -> i64 {
             checked: Some("the code".into()),
             options: Vec::new(),
             blocks: "all".into(),
-            link: None,
+            ..AskInput::default()
         }),
         ..AttentionInput::default()
     };

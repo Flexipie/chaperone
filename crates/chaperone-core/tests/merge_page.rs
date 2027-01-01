@@ -890,6 +890,7 @@ fn the_card_is_the_same_everywhere_and_an_empty_part_says_so() {
     assert_eq!(
         json!(card),
         json!({"problem": "Ann waits", "solution": "she does not", "choices": [],
+            "goal": "g", "from": {"problem": "lane", "goal": "lane"},
             "captures": null, "effects": {"users": NOT_SAID, "data": NOT_SAID, "money": "none",
                 "backend_cost": NOT_SAID, "could_go_wrong": NOT_SAID},
             "steps": [{"what": "back it up", "when": "before", "deadline": null},
@@ -1055,4 +1056,132 @@ fn a_handoff_keeps_the_stored_steps_of_the_kind_it_does_not_give() {
         merged(json!({"steps": dated("tell bo")})),
         (json!(["stored look"]), dated("tell bo"))
     );
+}
+
+fn words(lane: &Lane, words: Value) {
+    let words: Words = serde_json::from_value(words).unwrap();
+    let stored = lane.ledger.work_words(&actor("1"), lane.id, &words, false);
+    stored.unwrap().unwrap();
+}
+
+fn from(card: &Card) -> (Option<&str>, Option<&str>) {
+    (card.from.problem.as_deref(), card.from.goal.as_deref())
+}
+
+#[test]
+fn from_its_start_the_card_has_the_problem_and_the_goal_and_who_says_them() {
+    let body =
+        "## Problem\n\nAnn waits.\n\nMore.\n\n## Goal\n\nNobody\nwaits.\n\n## Done when\n\n- x";
+    let lane = Lane::of("abc1234", Some(json!({"title": "T", "body": body})), None);
+    let card = || Card::of(&lane.ledger, lane.id, None).unwrap();
+    let start = card();
+    assert_eq!(
+        (&*start.problem, &*start.goal),
+        ("Ann waits.", "Nobody waits.")
+    );
+    assert_eq!(from(&start), (Some("issue"), Some("issue")));
+    assert_eq!(
+        (&*start.solution, &*start.effects.users),
+        (NOT_SAID, NOT_SAID)
+    );
+    says(
+        &lane.page(),
+        "In short",
+        Mark::Note,
+        "problem, from the issue: Ann waits.",
+    );
+
+    let spec = |goal: &str| {
+        format!(
+            "# P\n\n## slice 1: s  (o/r#7)\n\n{goal}done when: it is {}\n",
+            "x".repeat(600)
+        )
+    };
+    let (ledger, a) = (&lane.ledger, actor("1"));
+    let made = ledger.spec_create(
+        &a,
+        "o/r#7",
+        Some("t"),
+        &spec("Goal: planned\n\n"),
+        None,
+        false,
+    );
+    made.unwrap().unwrap();
+    assert_eq!((&*card().goal, from(&card()).1), ("planned", Some("plan")));
+
+    // (case corrected)
+    words(
+        &lane,
+        json!({"brief": {"problem": "p1", "goal": "g1", "solution": "s1"}}),
+    );
+    assert_eq!(from(&card()), (Some("lane"), Some("lane")));
+    words(
+        &lane,
+        json!({"brief": {"solution": "s2", "effects": {"users": "Ann"}}}),
+    );
+    let part = card();
+    assert_eq!((&*part.solution, &*part.effects.users), ("s2", "Ann"));
+    assert_eq!((&*part.problem, &*part.goal), ("Ann waits.", "planned"));
+}
+
+#[test]
+fn a_goal_is_what_done_means_when_no_goal_is_stated_and_is_cut() {
+    let body = format!("CAUSE\n\ndone when: {}", "é".repeat(600));
+    let lane = Lane::of("abc1234", Some(json!({"title": "T", "body": body})), None);
+    let card = Card::of(&lane.ledger, lane.id, None).unwrap();
+    assert_eq!(card.goal, "é".repeat(496) + " ...");
+    let cause = Cause {
+        why: "Ben asked".into(),
+        ..Cause::default()
+    };
+    let queued = Lane::of("abc1234", None, Some(cause));
+    let card = Card::of(&queued.ledger, queued.id, None).unwrap();
+    assert_eq!(
+        (&*card.problem, from(&card).0),
+        ("Ben asked", Some("queue"))
+    );
+    let none = Lane::new("abc1234");
+    let card = Card::of(&none.ledger, none.id, None).unwrap();
+    assert_eq!((&*card.problem, &*card.goal), (NOT_SAID, NOT_SAID));
+    assert_eq!(from(&card), (None, None));
+}
+
+#[test]
+fn a_part_of_the_words_is_stored_and_the_rest_is_still_asked_for() {
+    let lane = Lane::new("abc1234");
+    let lacks = || lane.ledger.lane_words(lane.id).unwrap().unwrap().lacks(1);
+    words(&lane, json!({"brief": {"solution": "s"}}));
+    assert!(
+        lacks()
+            .unwrap()
+            .contains("the brief has no `problem`, which")
+    );
+    words(
+        &lane,
+        json!({"brief": {"problem": "p", "solution": "s", "goal": "g"}}),
+    );
+    let why = lacks().unwrap();
+    assert!(why.contains("no `summary` and no `merge_case`"), "{why}");
+    let whole = json!({"problem": "p", "solution": "s", "goal": "g", "merge_case": "m"});
+    words(&lane, json!({"summary": "s", "brief": whole}));
+    assert_eq!(lacks(), None);
+    let empty = lane
+        .ledger
+        .work_words(&actor("1"), lane.id, &Words::default(), false);
+    assert!(matches!(empty.unwrap(), Err(Refusal::InvalidInput(_))));
+}
+
+#[test]
+fn a_goal_with_letters_that_change_length_in_lower_case_is_read_whole() {
+    for goal in [
+        "\u{1e9e}",
+        "\u{212a}",
+        "\u{130}stanbul",
+        "\u{130}\u{130}\u{130}\u{130}\u{130}\u{130}",
+    ] {
+        let text = json!({"title": "T", "body": format!("Goal:{goal}")});
+        let lane = Lane::of("abc1234", Some(text), None);
+        let card = Card::of(&lane.ledger, lane.id, None).unwrap();
+        assert_eq!(card.goal, goal);
+    }
 }

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checks::{NOTE_CHARS, Recorded, check_event, invalid, one_line, recorded};
+use crate::decide::not_known;
 use crate::full_send::{orchestrated, settles};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists,
@@ -115,12 +116,19 @@ pub struct Question {
     pub repo: Option<String>,
     /// Who it goes to: `owner` or `orchestrator`.
     pub to: String,
+    /// Why one of the orchestrator's is shown as the owner's ([`Ledger::shown_to`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nobody: Option<&'static str>,
     pub question: String,
     pub reason: Option<String>,
     pub recommendation: Option<String>,
     /// What the asker checked before it asked (#755).
     pub checked: Option<String>,
     pub options: Vec<String>,
+    /// Why it comes up.
+    pub why_asked: String,
+    /// One for each of `options`.
+    pub outcomes: Vec<Outcome>,
     pub blocks: Option<String>,
     pub link: Option<String>,
     /// What a yes lets the lane run, in chaperone's words (#632).
@@ -136,6 +144,14 @@ pub struct Question {
     pub over: Option<String>,
     pub asked_at: String,
     pub answer: Option<Answer>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Outcome {
+    pub option: String,
+    pub leads_to: String,
+    /// None when the asker marked no option.
+    pub advised: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -242,6 +258,30 @@ impl Ledger {
         Ok(out)
     }
 
+    /// The questions nobody has answered, of lane `work` or of all.
+    pub fn open_questions(&self, work: Option<i64>) -> Result<Vec<Question>, LedgerError> {
+        let nobody = Actor::default();
+        let mut open = self.questions(work.map(|id| (id, &nobody)))?;
+        open.retain(|q| !q.told && q.answer.is_none());
+        open.iter_mut().try_for_each(|q| self.shown_to(q))?;
+        Ok(open)
+    }
+
+    /// Every reader lists by `to` what needs the owner, so an open question of the orchestrator's is
+    /// theirs while none is on. Who may answer stays as it is.
+    pub fn shown_to(&self, q: &mut Question) -> Result<(), LedgerError> {
+        if q.to == "orchestrator"
+            && q.answer.is_none()
+            && let Some(work) = q.work_id
+            && !self.orchestrator_on(work)?
+        {
+            q.nobody =
+                Some("no orchestrator runs for its repo: the lane waits for one, or for you");
+            q.to = "owner".into();
+        }
+        Ok(())
+    }
+
     fn repo_questions(
         &self,
         which: &str,
@@ -301,12 +341,25 @@ impl Ledger {
             let told = asked["type"] == "told";
             let says = if told { "about" } else { "note" };
             let options = asked["options"].as_array().into_iter().flatten();
+            let options: Vec<String> = options
+                .filter_map(|o| o.as_str().map(String::from))
+                .collect();
+            let not_said = |what: &str| not_known(&format!("the question does not say {what}"));
+            let outcomes = options.iter().enumerate().map(|(i, option)| Outcome {
+                option: option.clone(),
+                leads_to: match asked["leads_to"][i].as_str() {
+                    Some(text) => text.into(),
+                    None => not_said("what this leads to"),
+                },
+                advised: asked["advised"].as_u64().map(|n| n == i as u64 + 1),
+            });
             out.push(Question {
                 id: r.get(0)?,
                 work_id: r.get(1)?,
                 key: r.get(2)?,
                 repo: r.get(3)?,
                 to: if r.get(9)? { "owner" } else { "orchestrator" }.into(),
+                nobody: None,
                 told,
                 over: r.get(11)?,
                 settled: r.get(12)?,
@@ -316,9 +369,9 @@ impl Ledger {
                 reason: text(&asked, "reason"),
                 recommendation: text(&asked, "recommendation"),
                 checked: text(&asked, "checked"),
-                options: options
-                    .filter_map(|o| o.as_str().map(String::from))
-                    .collect(),
+                outcomes: outcomes.collect(),
+                options,
+                why_asked: text(&asked, "why").unwrap_or_else(|| not_said("why it comes up")),
                 blocks: text(&asked, "blocks"),
                 link: text(&asked, "link"),
                 act: text(&asked, "act"),

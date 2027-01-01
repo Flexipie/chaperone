@@ -90,7 +90,8 @@ Then answer the question.
    goal, approach, files, risks
    ```
 2. Settle what the issue leaves open, but for what is the owner's: `chaperone ask --key <key> --to owner --reason <question.id>
-   "<question>" --recommend "<answer, why>" --checked "<what>" --option "<a>" --option "<b>" --blocks "<part>"`.
+   "<question>" --recommend "<answer, why>" --checked "<what>" --option "<a>" --option "<b>" --blocks "<part>"
+   --why "<why it comes up>" --leads-to "1: <what a does>" --leads-to "2: <what b does>" --advise <n>`.
    `question.one_way` is only for approving the plan (`--option yes`, `--option "no: <what else>"`): any other answer sends it back.
 3. Release it: `chaperone decide <id> --why "<why>" [--order <keys>] [--after <keys>]`, `--after` a lane that reworks the same code.
    Never `queue move`: it moves other repos'.

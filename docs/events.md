@@ -43,7 +43,7 @@ An event of a command an agent ran on the owner's yes has `said`:
 | `words` | What the owner typed, or their answer |
 | `act` | The one thing approved |
 | `typed_at` | When they typed or answered it |
-| `agent`, `session` | Who it was given through |
+| `agent`, `session` | Given through |
 | `message`, `chat` | From a chat: the message's id and the agent CLI's session id |
 | `machine` | From another machine: which checked them; the rest is its |
 | `question`, `from` | From an answer: its question, and `terminal` or `ui` |
@@ -129,24 +129,24 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `attention.recorded` | `attention record`, `ask`, `close`, `withdraw`, a command on a yes, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or who an `asked` or `stopped` goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line), and the fields below |
+| `attention.recorded` | `attention record`, `ask`, `close`, `withdraw`, a command on a yes, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or who it goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line), and the fields below |
 
 | Type | What happened | Its fields |
 | --- | --- | --- |
-| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets an agent run) |
-| `answered` | Its answer; the first stands | `answers` (the `asked`), and from `answer` `to_lane`, optional `why` (a choice for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` with the words); `yes` (which it passes on) |
+| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `why`, `leads_to`, `advised`, `act` (what a yes runs), `command` (that, on another machine) |
+| `answered` | Its answer; the first stands | `answers` (the `asked`), and from `answer` `to_lane`, optional `why` (a choice for the owner), `from`; from a lane's chat `prompt` (the `prompted`); `yes` (which it passes on) |
 | `closed` | By its asker | `answers` |
 | `yes`, `withdrawn` | A yes in a chat; taken back | `act`, `whole` (a one-way's second); for another machine `for`, `command`; `kept`, the id there |
 | `used` | A yes ran its command | `answers`, `agent`, `session` |
 | `told` | `decide --tell` told a lane | `about` (the wake line), `to_lane` (true), `why`, or `changes_nothing` |
 | `read` | Its answer reached the lane | `answers` |
 | `prompted` | A prompt reached the lane | `body` (`hook prompt` only: one line, at most 4000 characters) |
-| `nudged`, `revived` | The lane was told to go on, or started again | on a quiet lane's nudge, `pid` (of the command that runs) |
+| `nudged`, `revived` | The lane was told to go on, or started again | a quiet lane's `pid` (the command that runs) |
 | `sent_back` | The lane was sent back | `round` |
 | `stopped` | A turn ended on an API error, or no Claude account is left | |
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |
 | `step` | The owner on a step after a merge; the first stands | `pr`, `what`, `answer` (`done` or `not_needed`) |
-| `settled`, `resumed` | A finished lane did as told, or works again | `after` (the event it was told by, or the `settled`), `commit` (the branch's head) |
+| `settled`, `resumed` | A finished lane did as told, or works again | `after` (the event it was told by, or the `settled`), `commit` |
 
 Those of `ask --repo` have `repo`, no lane; of a yes, neither.
 

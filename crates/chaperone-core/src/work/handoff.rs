@@ -281,24 +281,41 @@ impl HandoffInput {
 
 impl Words {
     pub(super) fn validate(&self) -> Result<(), Refusal> {
+        let summary = match self.summary.trim() {
+            "" if self.brief == Brief::default() => {
+                return invalid("the words say nothing: no `summary` and no `brief`".into());
+            }
+            "" => "none yet",
+            said => said,
+        };
         HandoffInput {
-            summary: self.summary.clone(),
+            summary: summary.into(),
             commit: self.commit.clone(),
             brief: Some(self.brief.clone()),
             ..HandoffInput::default()
         }
-        .validate()?;
-        for (what, text) in [
-            ("goal", &self.brief.goal),
-            ("merge_case", &self.brief.merge_case),
-            ("problem", &self.brief.problem),
-            ("solution", &self.brief.solution),
-        ] {
-            if text.trim().is_empty() {
-                return invalid(format!("brief: {what} is empty"));
-            }
-        }
-        Ok(())
+        .validate()
+    }
+
+    /// What the PR and the ready handoff still need of them.
+    pub fn lacks(&self, work: i64) -> Option<String> {
+        let brief = &self.brief;
+        let parts = [
+            ("summary", &self.summary),
+            ("goal", &brief.goal),
+            ("merge_case", &brief.merge_case),
+        ];
+        let lacks = parts.iter().filter(|(_, text)| text.trim().is_empty());
+        let lacks: Vec<_> = lacks.map(|(part, _)| format!("no `{part}`")).collect();
+        brief.no_card(work).or_else(|| {
+            (!lacks.is_empty()).then(|| {
+                format!(
+                    "the stored words have {}, which the PR needs: store them whole with \
+                     `chaperone work words {work} <file>` (its --help has the form)",
+                    lacks.join(" and ")
+                )
+            })
+        })
     }
 }
 

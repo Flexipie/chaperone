@@ -611,3 +611,65 @@ fn a_ledger_that_cannot_be_read_is_an_error() {
     std::fs::remove_file(&s.db).unwrap();
     assert_eq!(s.refused("owner", &["inbox"]).0, Some(3));
 }
+
+#[test]
+fn a_question_says_why_it_comes_up_and_what_each_option_leads_to() {
+    let s = Setup::new(1);
+    let secret = format!("ghp_{}", "a1".repeat(18));
+    let (why, leads) = (
+        format!("it holds {secret}"),
+        format!("2: it stays {secret}"),
+    );
+    let more = ["--why", &why, "--leads-to", &leads, "--advise=1"];
+    let ask = ASK.map(|a| match a {
+        "WORK" => "1",
+        "QUESTION" => "Cut the export?",
+        a => a,
+    });
+    let before = s.events();
+    for bad in [
+        &["--advise=3"][..],
+        &["--advise=0"],
+        &["--leads-to=3: x"],
+        &["--leads-to=1: x", "--leads-to=1: y"],
+        &["--why= "],
+    ] {
+        assert_eq!(
+            s.refused("lane", &[&ask[..], bad].concat()).0,
+            Some(1),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(s.events(), before);
+    let id = s.ok("lane", &[&ask[..], &more].concat())["event_id"].clone();
+    let not_said = "not known: the question does not say what this leads to";
+    let kept = "[redacted:github_token]";
+    let outcomes = json!([
+        {"option": "cut", "leads_to": not_said, "advised": true},
+        {"option": "keep", "leads_to": format!("it stays {kept}"), "advised": false}]);
+    let inbox = s.ok("owner", &["inbox", "--json"]);
+    let rows = inbox["items"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["group"] == "question").unwrap();
+    let lanes = s.ok("owner", &["lanes"]);
+    let lane = s.ok("owner", &["lane", "1", "--format=json"]);
+    for asked in [row, &lanes["items"][0]["asks"][0], &lane["asks"][0]] {
+        assert_eq!(asked["id"], id);
+        assert_eq!(asked["why_asked"], format!("it holds {kept}"));
+        assert_eq!(asked["options"], json!(["cut", "keep"]));
+        assert_eq!(asked["outcomes"], outcomes);
+    }
+    let now = format!("reads its issue and plans the change; question {id} waits for the owner");
+    for of_lane in [row, &lanes["items"][0], &lane] {
+        assert_eq!(of_lane["now"], now);
+        assert!(of_lane["card"]["problem"].is_string(), "{of_lane}");
+        assert_eq!(of_lane["older"], Value::Null);
+    }
+
+    s.ok("owner", &["answer", id.to_string().as_str(), "Cut."]);
+    s.ask("1", "Drop the menu?");
+    let asks = s.ok("owner", &["lanes"])["items"][0]["asks"].take();
+    assert_eq!(asks.as_array().unwrap().len(), 1, "{asks}");
+    let why = "not known: the question does not say why it comes up";
+    assert_eq!(asks[0]["why_asked"], why);
+    assert_eq!(asks[0]["outcomes"][1]["advised"], Value::Null);
+}
