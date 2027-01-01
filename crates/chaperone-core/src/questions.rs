@@ -173,6 +173,11 @@ pub struct Answer {
     /// The message the owner gave it with in a chat.
     #[serde(skip)]
     pub(crate) message: Option<String>,
+    #[serde(skip)]
+    chat: Option<String>,
+    /// The machine of that chat, when it is another.
+    #[serde(skip)]
+    machine: Option<String>,
     /// When the owner typed it: in a chat before an agent passed it on.
     #[serde(skip)]
     typed_at: Option<String>,
@@ -331,6 +336,8 @@ impl Ledger {
                         from: text(&a, "from"),
                         passes_on: a["yes"].as_i64(),
                         message: text(&a["said"], "message"),
+                        chat: text(&a["said"], "chat"),
+                        machine: text(&a["said"], "machine"),
                         typed_at: text(&a["said"], "typed_at"),
                         unread: r.get::<_, Option<i64>>(1)?.is_none()
                             || a["to_lane"] == true && !r.get::<_, bool>(8)?,
@@ -405,9 +412,9 @@ impl Ledger {
                     typed_at: answer.typed_at.unwrap_or(answer.at),
                     agent: None,
                     session: None,
-                    chat: None,
+                    chat: answer.chat,
                     from: answer.from,
-                    machine: None,
+                    machine: answer.machine,
                 },
                 act,
                 asked_at: Some(q.asked_at),
@@ -436,13 +443,13 @@ impl Ledger {
         Ok(act.flatten())
     }
 
-    /// The command question `id` asks a yes to, when its thing is on another machine.
-    pub fn asks_there(&self, id: i64) -> Result<Option<Vec<String>>, LedgerError> {
-        let sql = "SELECT json_extract(payload_json, '$.command') FROM events WHERE id = ?1";
+    /// Where the thing question `id` is about is, when that is another machine.
+    pub fn asks_elsewhere(&self, id: i64) -> Result<Option<Value>, LedgerError> {
+        let sql = "SELECT json_extract(payload_json, '$.elsewhere') FROM events WHERE id = ?1";
         let row = self.conn().query_row(sql, [id], |r| r.get(0)).optional()?;
         let text: Option<String> = row.flatten();
-        let command = text.map(|t| serde_json::from_str(&t)).transpose();
-        Ok(command.map_err(std::io::Error::other)?)
+        let there = text.map(|t| serde_json::from_str(&t)).transpose();
+        Ok(there.map_err(std::io::Error::other)?)
     }
 
     /// When the owner last answered no to `act`, and whether a question about it that is not over says

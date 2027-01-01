@@ -182,6 +182,18 @@ impl Ledger {
         Ok(Ok(id))
     }
 
+    /// Stores the yes another machine kept for this one under the id `kept`, which does not count now:
+    /// what it is for says why, once that is run.
+    pub fn yes_lapsed(
+        &self,
+        actor: &Actor,
+        act: &str,
+        said: &Said,
+        kept: Option<i64>,
+    ) -> Checked<i64> {
+        self.yes_store(actor, act, said, [("kept", json!(kept))])
+    }
+
     /// Keeps the yes to `command` for `machine`, which has the thing and cannot be called from here.
     pub fn yes_keep(
         &self,

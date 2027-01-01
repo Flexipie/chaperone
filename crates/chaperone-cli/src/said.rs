@@ -10,7 +10,7 @@ use chaperone_core::checks::{
     ATTEMPTS_WAIVER, RECHECK_WAIVER, ROUNDS_WAIVER, SECOND_REVIEW_WAIVER, SIZE_WAIVER,
 };
 use chaperone_core::ledger::{Actor, EventKind, Ledger, LedgerError, Refusal};
-use chaperone_core::questions::{Question, starts_with};
+use chaperone_core::questions::starts_with;
 use chaperone_core::queue::approving;
 use chaperone_core::risk::orchestrates;
 use chaperone_core::said::{Said, Spend, Yes};
@@ -258,7 +258,6 @@ impl Act {
     /// there so far.
     fn known(&mut self, ledger: &Ledger, name: &str) -> Result<Vec<Yes>, LedgerError> {
         let (no, one_way) = ledger.asked_about(name)?;
-        let no = no.max(ledger.yes_withdrawn(&self.what)?);
         self.no = self.no.take().max(no);
         self.one_way |= one_way;
         ledger.yeses(name)
@@ -550,7 +549,7 @@ fn same(a: &Said, b: &Said) -> bool {
 }
 
 /// A yes on its way to the machine that has the thing.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Given {
     /// What it was given to, when this was compared with that machine before.
     act: Option<String>,
@@ -629,6 +628,7 @@ fn the_thing(
         None => {
             let mut act = act(ledger, cmd, &asked.typed)?;
             act.thing = shown(&act.what, &asked.typed);
+            act.no = ledger.yes_withdrawn(&act.what)?;
             let all = act.known(ledger, &act.thing.clone())?;
             (act, all)
         }
@@ -777,43 +777,82 @@ pub fn link(ledger: &Ledger, db: &Path, cmd: YesCmd) -> Result<Outcome, CliError
             json!({ "act": take(ledger, db, &command, &read_as(input()?)?)? })
         }
         YesCmd::Kept { machine, after } => {
-            let asked: Vec<String> = read_as(input()?)?;
+            let asked: Vec<(String, Vec<String>)> = read_as(input()?)?;
             let mut given = Vec::new();
-            for name in asked {
-                let mut act = Act::new(name.clone(), None);
-                let mut all = act.known(ledger, &name)?;
-                for yes in all.iter_mut().filter(|y| y.used) {
-                    yes.over = None;
-                }
-                given.extend(all.into_iter().rfind(|y| act.lapsed(y).is_none()));
+            for (name, command) in asked {
+                let now = parsed(&command)
+                    .and_then(|(cmd, asked)| the_thing(ledger, db, &cmd, &asked, false));
+                // One that can no longer be read answers nothing.
+                let Ok((act, all, _)) = now else { continue };
+                let counts = |y: &Yes| y.used && !y.no || act.lapsed(y).is_none();
+                given.extend(all.into_iter().rfind(|y| y.act == name && counts(y)));
             }
             json!({ "kept": ledger.yes_kept(&machine, after)?, "given": given })
         }
     }))
 }
 
-/// Passes the owner's answer to question `id` on to the machine that has the thing it is about: a yes
-/// once it lets the command run, and a no, which ends a yes there.
-pub fn carry(ledger: &Ledger, id: i64) -> Result<(), CliError> {
-    let Some(command) = ledger.asks_there(id)? else {
-        return Ok(());
+/// Where the thing a question is about is, when that is another machine.
+#[derive(Clone, Deserialize, Serialize)]
+struct Elsewhere {
+    machine: String,
+    command: Vec<String>,
+    one_way: bool,
+}
+
+/// What the machine that has the thing has to know of an answer: a yes once it lets the command run,
+/// and a no, which ends a yes there.
+#[derive(Deserialize, Serialize)]
+pub struct Onward {
+    there: Elsewhere,
+    given: Given,
+    no: bool,
+}
+
+pub fn onward(ledger: &Ledger, id: i64) -> Result<Option<Onward>, CliError> {
+    let (Some(there), Some(own)) = (ledger.asks_elsewhere(id)?, ledger.asks_for(id)?) else {
+        return Ok(None);
     };
-    let (cmd, asked) = parsed(&command)?;
+    let there: Elsewhere = read_as(there)?;
+    let mut act = Act::new(own.clone(), None);
+    act.one_way = there.one_way;
+    let all = act.known(ledger, &own)?;
+    let Some(answer) = all.iter().find(|y| y.said.question == Some(id)) else {
+        return Ok(None);
+    };
+    let said = match (answer.no, act.standing(&all)) {
+        (true, _) => answer.said.clone(),
+        (_, Ok((said, _))) => said,
+        _ => return Ok(None),
+    };
+    let thing = own.strip_suffix(&elsewhere("", &there.machine));
+    let given = Given {
+        act: thing.map(String::from),
+        said,
+        whole: act.one_way,
+        kept: None,
+    };
+    let no = answer.no;
+    Ok(Some(Onward { there, given, no }))
+}
+
+/// `from`: the machine whose question it was, None for this one.
+pub fn pass_on(ledger: &Ledger, from: Option<&str>, onward: &Onward) -> Result<(), CliError> {
     let db = ledger.file().unwrap_or_default();
-    let (act, all, there) = the_thing(ledger, &db, &cmd, &asked, false)?;
-    let Some(there) = there else {
-        return Ok(());
-    };
-    let mut mine = ledger.yeses(&there.name(&act))?.into_iter();
-    match mine.find(|y| y.said.question == Some(id)) {
-        Some(answer) if answer.no => {
-            (there.remote.withdraw(&answer.said.words, &there.args)).map(drop)
+    let (machines, command) = (Machines::load(&db)?, &onward.there.command);
+    let mut given = onward.given.clone();
+    let asked_on = from.unwrap_or(&machines.machine);
+    let machine = &mut given.said.machine;
+    machine.get_or_insert_with(|| asked_on.into());
+    let why = &given.said.words;
+    match machines.remote(Some(&onward.there.machine))? {
+        Some(remote) if onward.no => remote.withdraw(why, command).map(drop),
+        Some(remote) => remote.yes("take", command, &json!(given)).map(drop),
+        None if onward.no => {
+            let (cmd, asked) = parsed(command)?;
+            take_back(ledger, &db, (&cmd, &asked), why, &by_owner()).map(drop)
         }
-        Some(_) => match act.standing(&all) {
-            Ok((said, _)) => there.hand(&act, &said),
-            Err(_) => Ok(()),
-        },
-        None => Ok(()),
+        None => tell(ledger, &take(ledger, &db, command, &given)?, None),
     }
 }
 
@@ -829,14 +868,14 @@ pub fn fetch(ledger: &Ledger, db: &Path) -> Result<Vec<String>, CliError> {
     let mut reads = Vec::new();
     for remote in machines.linked() {
         let on = elsewhere("", remote.name());
-        let about = |q: &Question| {
-            Some((
-                q.act.as_ref()?.strip_suffix(&on)?.into(),
-                q.asked_at.clone(),
-            ))
-        };
-        let asked: Vec<(String, String)> = open.iter().filter_map(about).collect();
-        let about: Vec<&String> = asked.iter().map(|(act, _)| act).collect();
+        let (mut asked, mut about) = (Vec::new(), Vec::new());
+        for q in &open {
+            let thing = q.act.as_ref().and_then(|act| act.strip_suffix(&on));
+            if let Some((thing, there)) = thing.zip(ledger.asks_elsewhere(q.id)?) {
+                about.push((thing, read_as::<Elsewhere>(there)?.command));
+                asked.push((thing.to_string(), q.asked_at.clone()));
+            }
+        }
         let after = ledger.yes_fetched(remote.name())?.to_string();
         let args = [machines.machine.clone(), after];
         let (there, about) = (remote.clone(), json!(about));
@@ -872,7 +911,16 @@ pub fn fetch(ledger: &Ledger, db: &Path) -> Result<Vec<String>, CliError> {
             };
             match take(ledger, db, &k.command, &given) {
                 Ok(thing) => tell(ledger, &thing, None)?,
-                Err(e) => not.push(ErrorBody::from_cli(&e).message),
+                // Stored all the same, so that it is fetched once, and refused where it is used.
+                Err(_) => {
+                    let named = parsed(&k.command).map(|(cmd, asked)| {
+                        let typed = format!("`{}`", asked.typed);
+                        let now = the_thing(ledger, db, &cmd, &asked, false);
+                        now.map_or(typed, |(act, ..)| act.thing)
+                    });
+                    let name = named.unwrap_or_else(|_| format!("`{}`", k.command.join(" ")));
+                    ledger.yes_lapsed(&by_owner(), &name, &given.said, given.kept)??;
+                }
             }
         }
         for yes in given {
@@ -909,14 +957,14 @@ fn parsed(command: &[String]) -> Result<(Cmd, Asked), CliError> {
     Ok((cmd, Asked::of(&cli::command(), &m)))
 }
 
-/// What a question with `command` asks a yes to, which the owner reads beside it, and whether that is
-/// on another machine. Refused when they said yes to it already.
+/// What a question with `command` asks a yes to, which the owner reads beside it, and where that
+/// is when on another machine. Refused when they said yes to it already.
 pub fn asks_for(
     ledger: &Ledger,
     db: &Path,
     command: &[String],
     (options, reason): (&[String], &str),
-) -> Result<(String, bool), CliError> {
+) -> Result<(String, Option<Value>), CliError> {
     let (cmd, asked) = parsed(command)?;
     if !options.is_empty() && options.iter().filter(|o| starts_with(o, "yes")).count() != 1 {
         return Err(refuse(
@@ -936,8 +984,17 @@ pub fn asks_for(
             said.words
         ))),
         Err(_) => Ok(match there {
-            Some(there) => (there.name(&act), true),
-            None => (act.thing, false),
+            Some(there) => {
+                let (name, machine) = (there.name(&act), there.remote.name().into());
+                let (command, one_way) = (there.args, act.one_way);
+                let there = Elsewhere {
+                    machine,
+                    command,
+                    one_way,
+                };
+                (name, Some(json!(there)))
+            }
+            None => (act.thing, None),
         }),
     }
 }
@@ -973,12 +1030,22 @@ pub fn withdraw(
     if let Some(there) = there(db, &cmd, &asked.args)? {
         return Ok(Outcome::One(there.remote.withdraw(why, &there.args)?));
     }
-    let (act, ..) = the_thing(ledger, db, &cmd, &asked, false)?;
+    take_back(ledger, db, (&cmd, &asked), why, &actor)
+}
+
+fn take_back(
+    ledger: &Ledger,
+    db: &Path,
+    (cmd, asked): (&Cmd, &Asked),
+    why: &str,
+    actor: &Actor,
+) -> Result<Outcome, CliError> {
+    let (act, ..) = the_thing(ledger, db, cmd, asked, false)?;
     let work = match cmd {
-        Cmd::Merge { work, .. } | Cmd::Approve { work, .. } => Some(work),
+        Cmd::Merge { work, .. } | Cmd::Approve { work, .. } => Some(*work),
         _ => None,
     };
-    one(ledger.yes_withdraw(&actor, &act.what, work, why)??)
+    one(ledger.yes_withdraw(actor, &act.what, work, why)??)
 }
 
 /// Whether a yes stands to `work ready <work> --yes`, whose own check then compares the rest.
