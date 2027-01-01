@@ -514,6 +514,8 @@ struct There {
     args: Vec<String>,
     /// What the owner said to this very thing, as that machine knows it.
     knows: Vec<Said>,
+    /// The yeses here that it does not know.
+    missing: Vec<Yes>,
     /// The yeses in this machine's ledger that the command uses up.
     ids: Vec<i64>,
 }
@@ -531,13 +533,18 @@ impl There {
             machine,
             ..said.clone()
         };
-        if self.knows.iter().any(|known| same(known, &said)) {
+        let given = if !self.knows.iter().any(|known| same(known, &said)) {
+            Given {
+                act: Some(act.thing.clone()),
+                said,
+                terms: terms(act.one_way),
+                earlier: Vec::new(),
+            }
+        } else if let Some((last, earlier)) = self.missing.split_last().filter(|_| act.one_way) {
+            // It knows one of the two yeses this takes.
+            Given::of(last, earlier, &act.thing, true)
+        } else {
             return Ok(());
-        }
-        let given = Given {
-            act: Some(act.thing.clone()),
-            said,
-            terms: terms(act.one_way),
         };
         self.remote.yes("take", &self.args, &json!(given)).map(drop)
     }
@@ -559,6 +566,26 @@ struct Given {
     act: Option<String>,
     said: Said,
     terms: Terms,
+    /// Those before it that stand where it comes from: one that was not passed on then may be the
+    /// first of a one-way act. The machine with the thing knows which were used.
+    #[serde(default)]
+    earlier: Vec<Given>,
+}
+
+impl Given {
+    fn of(yes: &Yes, earlier: &[Yes], thing: &str, one_way: bool) -> Given {
+        let earlier = earlier.iter().map(|y| Given::of(y, &[], thing, one_way));
+        Given {
+            act: Some(thing.into()),
+            said: yes.said.clone(),
+            terms: Terms {
+                one_way,
+                asked_at: yes.asked_at.clone(),
+                ..Terms::default()
+            },
+            earlier: earlier.collect(),
+        }
+    }
 }
 
 fn terms(whole: bool) -> Terms {
@@ -608,6 +635,7 @@ fn there(db: &Path, cmd: &Cmd, args: &[String]) -> Result<Option<There>, CliErro
         remote,
         args,
         knows: Vec::new(),
+        missing: Vec::new(),
         ids: Vec::new(),
     };
     if let Cmd::Decision(cmd) = cmd {
@@ -664,11 +692,11 @@ fn the_thing(
                 machine.get_or_insert_with(|| there.here.clone());
                 if yes.act == own {
                     yes.act.clone_from(&act.thing);
-                    there
-                        .ids
-                        .extend(act.lapsed(&yes).is_none().then_some(yes.id));
                 }
+                let stands = act.lapsed(&yes).is_none();
+                there.ids.extend(stands.then_some(yes.id));
                 if !there.knows.iter().any(|known| same(known, &yes.said)) {
+                    there.missing.extend(stands.then(|| yes.clone()));
                     all.push(yes);
                 }
             }
@@ -769,6 +797,12 @@ fn take(ledger: &Ledger, db: &Path, command: &[String], given: &Given) -> Result
         return Err(no(format!("was given {why}")));
     }
     not_over(ledger, &cmd, &act, said)?;
+    for Given { said, terms, .. } in &given.earlier {
+        let late = act.too_old(&said.typed_at, said.message.as_deref());
+        if late.is_none() && not_over(ledger, &cmd, &act, said).is_ok() {
+            ledger.yes_given(&by_owner(), &act.thing, said, terms)??;
+        }
+    }
     ledger.yes_given(&by_owner(), &act.thing, said, &given.terms)??;
     Ok(act.thing)
 }
@@ -827,20 +861,16 @@ pub fn onward(ledger: &Ledger, id: i64) -> Result<Option<Onward>, CliError> {
     let there: Elsewhere = read_as(there)?;
     let mut act = Act::new(own.clone(), None);
     let all = act.known(ledger, &own)?;
-    let answer = all.into_iter().find(|y| y.said.question == Some(id));
-    let Some(answer) = answer.filter(|y| y.no || act.lapsed(y).is_none()) else {
+    let stands = |y: &Yes| act.lapsed(y).is_none();
+    let answer = all.iter().find(|y| y.said.question == Some(id));
+    let Some(answer) = answer.filter(|y| y.no || stands(y)) else {
         return Ok(None);
     };
-    let thing = own.strip_suffix(&elsewhere("", &there.machine));
-    let given = Given {
-        act: thing.map(String::from),
-        said: answer.said,
-        terms: Terms {
-            one_way: there.one_way,
-            asked_at: answer.asked_at,
-            ..Terms::default()
-        },
-    };
+    let before = |y: &&Yes| stands(y) && y.said.typed_at < answer.said.typed_at;
+    let earlier: Vec<Yes> = all.iter().filter(before).cloned().collect();
+    let on = elsewhere("", &there.machine);
+    let thing = own.strip_suffix(&on).unwrap_or(&own);
+    let given = Given::of(answer, &earlier, thing, there.one_way);
     let no = answer.no;
     Ok(Some(Onward { there, given, no }))
 }
@@ -851,8 +881,10 @@ pub fn pass_on(ledger: &Ledger, from: Option<&str>, onward: &Onward) -> Result<(
     let (machines, command) = (Machines::load(&db)?, &onward.there.command);
     let mut given = onward.given.clone();
     let asked_on = from.unwrap_or(&machines.machine);
-    let machine = &mut given.said.machine;
-    machine.get_or_insert_with(|| asked_on.into());
+    let earlier = given.earlier.iter_mut().map(|g| &mut g.said);
+    for said in earlier.chain([&mut given.said]) {
+        said.machine.get_or_insert_with(|| asked_on.into());
+    }
     let why = &given.said.words;
     match machines.remote(Some(&onward.there.machine))? {
         Some(remote) if onward.no => remote.withdraw(why, command).map(drop),
@@ -919,6 +951,7 @@ pub fn fetch(ledger: &Ledger, db: &Path) -> Result<Vec<String>, CliError> {
                     kept: Some(k.id),
                     ..Terms::default()
                 },
+                earlier: Vec::new(),
             };
             match take(ledger, db, &k.command, &given) {
                 Ok(thing) => tell(ledger, &thing, None)?,

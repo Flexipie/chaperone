@@ -3071,3 +3071,37 @@ fn a_kept_yes_waits_for_a_machine_it_is_compared_with() {
     let inbox = s.inbox();
     assert!(!inbox.contains("question "), "{inbox}");
 }
+
+/// The server cannot be reached when the owner gives the first yes here.
+#[test]
+fn a_first_yes_that_was_not_passed_on_goes_with_the_second() {
+    let ask = [&ASK[..3], &["--reason=question.one_way"], &ASK[4..]].concat();
+    let first = || {
+        let s = Setup::two_prs_there();
+        let one = [&ask[..], &["One?", "--"], &APPROVE_THERE].concat();
+        let id = s.on("laptop", &one)["data"]["event_id"].to_string();
+        std::fs::write(s.path("down"), "").unwrap();
+        let out = s.answer_here(&id, "yes");
+        assert!(out.contains("does not know this answer"), "{out}");
+        std::fs::remove_file(s.path("down")).unwrap();
+        s
+    };
+    for there in [true, false] {
+        let s = first();
+        let two = [&ask[..], &["Two?", "--"], &APPROVE_THERE].concat();
+        let id = s.on("laptop", &two)["data"]["event_id"].to_string();
+        s.answer_here(&id, "yes");
+        let (ok, out) = match there {
+            true => s.as_lane_there(&["approve", "--work=1"]),
+            false => s.as_lane(&APPROVE_THERE),
+        };
+        assert!(ok, "{out}");
+    }
+
+    let s = first();
+    let two = [&ask[..], &["Two?", "--", "approve", "--work=1"]].concat();
+    let id = s.on("server", &two)["data"]["event_id"].to_string();
+    s.answer_here(&format!("server:{id}"), "yes");
+    let (ok, out) = s.as_lane(&APPROVE_THERE);
+    assert!(ok, "{out}");
+}
