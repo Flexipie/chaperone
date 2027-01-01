@@ -7,7 +7,7 @@ use chaperone_core::stats::{TIMES, median};
 use serde_json::{Value, json};
 
 use crate::counts;
-use crate::machines::Machines;
+use crate::machines::{Machines, READ_TIMEOUT};
 use crate::output::{self, CliError, ErrorBody, Outcome};
 use crate::space;
 
@@ -90,7 +90,10 @@ pub fn own_days(ledger: &Ledger, db: &Path, ends: &[String]) -> Result<Vec<Value
 pub fn run(ledger: &Ledger, db: &Path, day: Option<&str>, text: bool) -> Result<Outcome, CliError> {
     let machines = Machines::load(db)?;
     let (name, ends) = ledger.report_ends(day)??;
-    let others = machines.ask_unkept(&["report".into(), format!("--ends={}", ends.join(","))]);
+    let others = machines.ask_unkept(
+        &["report".into(), format!("--ends={}", ends.join(","))],
+        READ_TIMEOUT,
+    );
     let mut read = vec![(machines.machine.clone(), own_days(ledger, db, &ends)?)];
     let on = |machine: &str, mut space: Value| {
         space["machine"] = json!(machine);

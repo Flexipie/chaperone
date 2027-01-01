@@ -15,6 +15,24 @@ pub enum BotsCmd {
         #[arg(long)]
         live: bool,
     },
+    /// What a bot compares: per machine, for every repo, the lanes merged in the last days with their
+    /// times in minutes, tokens and what judged them, those not merged, the silent ones, the questions and
+    /// the last runs of the bots that read every repo. Another machine's are asked for, or are what it sent
+    /// last, with their `age_secs`; `not_read` names one that was not read. Read-only without --scan-reverts
+    Numbers {
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..=365))]
+        days: u16,
+        /// First record each revert of a merged lane's PR on its repo's default branch (gh api);
+        /// without it `reverts_unknown` says that a lane with none in `escapes` may have one
+        #[arg(long)]
+        scan_reverts: bool,
+    },
+    /// On stdin the numbers of another machine, from its timer
+    #[command(hide = true)]
+    Take,
+    /// Sends this machine's numbers to each other one that has a bot on that reads every repo
+    #[command(hide = true)]
+    Send,
     /// Queue a run of a bot in a repo: an ordinary lane, which needs no issue and no plan of the
     /// repo's orchestrator. The owner's: an agent's session needs --said or --asked
     Run {
