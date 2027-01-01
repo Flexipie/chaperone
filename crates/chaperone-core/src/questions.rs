@@ -431,6 +431,7 @@ impl Ledger {
                 asked_at: Some(q.asked_at),
                 whole: false,
                 copy: false,
+                asked_on: None,
                 no,
                 used: q.over.as_deref() == Some(USED),
                 over: q.over.or((!answer.owners).then(|| unsure.into())),

@@ -3351,6 +3351,19 @@ impl Setup {
         }
     }
 
+    /// In an agent's chat on `chat`, to the question `id` of the machine `of`.
+    fn answers_in_chat(&self, chat: &str, of: &str, id: &str) {
+        let now = Ledger::open(&self.path("server/ledger.db")).unwrap().now();
+        self.chat(&[(true, "yes", &now.unwrap())]);
+        let id = match chat == of {
+            true => id.to_string(),
+            false => format!("{of}:{id}"),
+        };
+        let done = self.by_agent(chat, &["answer", &id, "yes", "--said", "yes"]);
+        let done = done.unwrap();
+        assert!(done["not_passed_on"].is_null(), "{done}");
+    }
+
     fn is_down(&self, down: bool) {
         match down {
             true => std::fs::write(self.path("down"), "").unwrap(),
@@ -3417,7 +3430,7 @@ fn a_yes_ends_on_two_machines_as_it_does_on_one() {
     ];
     let mut wrong = Vec::new();
     for (end, stands, ends) in ends {
-        let mut case = |name: &str, asked: &str, run: &str, back: bool, down: bool| {
+        let mut case = |name: &str, asked: &str, given: &str, run: &str, back: bool, down: bool| {
             let s = level_there(back);
             let id = match end {
                 "put aside" => {
@@ -3435,7 +3448,10 @@ fn a_yes_ends_on_two_machines_as_it_does_on_one() {
                 }
                 _ => s.asks(asked, "scope"),
             };
-            s.owner_says(asked, &id, "yes");
+            match given {
+                "terminal" => drop(s.owner_says(asked, &id, "yes")),
+                chat => s.answers_in_chat(chat, asked, &id),
+            }
             ends(&s, asked, &|| {
                 if down {
                     s.is_down(true);
@@ -3456,24 +3472,38 @@ fn a_yes_ends_on_two_machines_as_it_does_on_one() {
                 ));
             }
         };
-        case("one ledger", "server", "server", false, false);
+        case("one ledger", "server", "terminal", "server", false, false);
+        case(
+            "one ledger, a chat",
+            "server",
+            "server",
+            "server",
+            false,
+            false,
+        );
         for run in ["laptop", "server"] {
-            case(&format!("run on {run}"), "laptop", run, false, false);
+            for (given, back) in [
+                ("terminal", false),
+                ("terminal", true),
+                ("laptop", false),
+                ("laptop", true),
+                ("server", true),
+            ] {
+                let name = format!("given in {given}, run on {run}, both call {back}");
+                case(&name, "laptop", given, run, back, false);
+            }
+            // The server's own question, answered in a chat here.
             case(
-                &format!("run on {run}, both call"),
+                &format!("its own, run on {run}"),
+                "server",
                 "laptop",
                 run,
                 true,
                 false,
             );
             if ["taken back", "a later no", "its lane ended"].contains(&end) {
-                case(
-                    &format!("run on {run}, not reached"),
-                    "laptop",
-                    run,
-                    false,
-                    true,
-                );
+                let name = format!("run on {run}, not reached");
+                case(&name, "laptop", "terminal", run, false, true);
             }
         }
     }
@@ -3556,4 +3586,38 @@ fn a_fetched_yes_ends_when_it_is_taken_back_where_it_was_kept() {
     s.by_agent("server", &back).unwrap_err();
     let (ok, out) = s.as_lane(&["step", "done", "o/server#9", "tell ann"]);
     assert!(!ok && out.contains("took their yes back"), "{out}");
+}
+
+/// The laptop asked about the same thing before, so the server has its view, which does not list the
+/// server's own question.
+#[test]
+fn a_view_says_nothing_of_a_question_asked_elsewhere() {
+    let s = level_there(true);
+    let id = s.asks("laptop", "scope");
+    s.owner_says("laptop", &id, "yes");
+    let (ok, out) = s.runs("laptop");
+    assert!(ok, "{out}");
+    s.inbox();
+    let id = s.asks("server", "scope");
+    s.answers_in_chat("laptop", "server", &id);
+    let (ok, out) = s.runs("server");
+    assert!(ok, "{out}");
+}
+
+/// The thing is on the laptop, where the owner answers the server's questions about it.
+#[test]
+fn an_answer_to_a_machine_that_then_sleeps_counts() {
+    let approve = ["approve", "--machine=laptop", "--work=1"];
+    let (s, one) = asked_there_about_here("--reason=question.one_way", &approve);
+    s.answer_here(&one, "yes");
+    let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
+    let here = real.replace("/server/ledger.db", "/laptop/ledger.db");
+    s.script("server/chaperone", &here);
+    let ask = [&ASK[..3], &["--reason=question.one_way"], &ASK[4..]].concat();
+    let two = s.on("server", &[&ask[..], &["Sure?", "--"], &approve].concat());
+    s.script("server/chaperone", &real);
+    s.answer_here(&format!("server:{}", two["data"]["event_id"]), "yes");
+    s.is_down(true);
+    let (ok, out) = s.as_lane(&["approve", "--work=1"]);
+    assert!(ok, "{out}");
 }

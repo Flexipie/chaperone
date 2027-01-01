@@ -45,6 +45,8 @@ pub struct Yes {
     pub whole: bool,
     /// The machine that has the thing gave it, and this is what was read of it there.
     pub copy: bool,
+    /// The other machine whose question it answers, wherever the answer was typed.
+    pub asked_on: Option<String>,
     /// A no of the owner's.
     pub no: bool,
     /// A command ran on it.
@@ -62,7 +64,10 @@ pub struct Terms {
     /// Read from the machine that has the thing, where it was given.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub copy: bool,
-    /// When the question on another machine that it answers was asked.
+    /// The machine whose question it answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_on: Option<String>,
+    /// When that question was asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asked_at: Option<String>,
     /// Its id on the machine that kept it for this one.
@@ -402,6 +407,7 @@ impl Ledger {
             yes.used = at.is_some();
             yes.over = at.map(|at| format!("{USED}, at {at}"));
         }
+        let own = all.len();
         let mut stmt = self.conn().prepare(&format!(
             "SELECT e.id, e.payload_json, u.at, e.id IN {PUT_ASIDE} FROM events e
              LEFT JOIN events u ON u.idempotency_key = 'yes_used:' || e.id
@@ -419,6 +425,7 @@ impl Ledger {
                 asked_at: p["asked_at"].as_str().map(String::from),
                 whole: p["whole"] == true,
                 copy: p["copy"] == true,
+                asked_on: p["asked_on"].as_str().map(String::from),
                 no: false,
                 used: r.get::<_, Option<String>>(2)?.is_some(),
                 over: r
@@ -435,10 +442,13 @@ impl Ledger {
             last_use = last_use.max(at);
         }
         let views = self.views_of(act)?;
-        for yes in all.iter_mut().filter(|y| y.act == act && y.over.is_none()) {
-            let Some(machine) = yes.said.machine.as_ref().filter(|_| !yes.copy) else {
+        // What came from another machine: an answer to a question here ends with that question.
+        let came = all.iter_mut().skip(own);
+        for yes in came.filter(|y| y.act == act && y.over.is_none() && !y.copy) {
+            if yes.said.machine.is_none() {
                 continue;
-            };
+            }
+            let machine = yes.asked_on.as_deref().unwrap_or_default();
             let view = views.iter().find(|(m, _)| m == machine);
             let ended = (yes.said.question.zip(view))
                 .is_some_and(|(id, (_, view))| !view.stands.contains(&id));

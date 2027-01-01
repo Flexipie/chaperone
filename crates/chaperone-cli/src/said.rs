@@ -543,7 +543,7 @@ impl There {
             },
             // That machine finds by itself whether these are the two a one-way act takes.
             Some((last, earlier)) if !known || act.one_way => {
-                Given::of(self.remote.name(), last, earlier, &act.thing)
+                Given::of((&self.here, self.remote.name()), last, earlier, &act.thing)
             }
             _ => return Ok(()),
         };
@@ -576,13 +576,15 @@ struct Given {
 }
 
 impl Given {
-    fn of(to: &str, yes: &Yes, earlier: &[Yes], thing: &str) -> Given {
-        let earlier = earlier.iter().map(|y| Given::of(to, y, &[], thing));
+    /// `here`: this machine, whose questions these answer.
+    fn of((here, to): (&str, &str), yes: &Yes, earlier: &[Yes], thing: &str) -> Given {
+        let earlier = earlier.iter().map(|y| Given::of((here, to), y, &[], thing));
         Given {
             to: to.into(),
             act: Some(thing.into()),
             said: yes.said.clone(),
             terms: Terms {
+                asked_on: yes.said.question.map(|_| here.into()),
                 asked_at: yes.asked_at.clone(),
                 ..Terms::default()
             },
@@ -749,8 +751,7 @@ fn the_thing(
                 machine.get_or_insert_with(|| there.here.clone());
                 let known = there.knows.iter().any(|known| same(known, &yes.said));
                 // A yes from there that it no longer knows is over: it is no first yes to one here.
-                let its_own = yes.said.machine.as_deref() == Some(there.remote.name());
-                if !known && (yes.copy || its_own) {
+                if !known && yes.copy {
                     continue;
                 }
                 if yes.act == own {
@@ -864,12 +865,17 @@ fn take(ledger: &Ledger, db: &Path, command: &[String], given: &Given) -> Result
     not_over(ledger, &cmd, &act, said)?;
     // An answer given on this machine is in this ledger, which knows what became of it: what comes
     // back is a copy, and is never stored. A message is known by its id, wherever it was typed.
-    let own = |said: &Said| {
-        said.message.is_none()
-            && said.machine.as_ref() == Some(&given.to)
-            && said.question.is_some()
+    let own = |given: &Given| {
+        // One with no message was typed in a terminal or the UI, for a question of that machine.
+        let typed = given
+            .said
+            .machine
+            .as_ref()
+            .filter(|_| given.said.message.is_none());
+        let asked_on = given.terms.asked_on.as_ref().or(typed);
+        given.said.question.is_some() && asked_on == Some(&given.to)
     };
-    if own(said) {
+    if own(given) {
         let it = |y: &&Yes| y.said.machine.is_none() && y.said.question == said.question;
         return match all.iter().find(it).filter(|y| act.lapsed(y).is_none()) {
             Some(_) => Ok(act.thing),
@@ -878,7 +884,7 @@ fn take(ledger: &Ledger, db: &Path, command: &[String], given: &Given) -> Result
             )),
         };
     }
-    for Given { said, terms, .. } in given.earlier.iter().filter(|g| !own(&g.said)) {
+    for Given { said, terms, .. } in given.earlier.iter().filter(|g| !own(g)) {
         let late = act.too_old(&said.typed_at, said.message.as_deref());
         if late.is_none() && not_over(ledger, &cmd, &act, said).is_ok() {
             ledger.yes_given(&by_owner(), &act.thing, said, terms)??;
@@ -959,9 +965,9 @@ pub fn onward(ledger: &Ledger, id: i64) -> Result<Option<Onward>, CliError> {
     let earlier: Vec<Yes> = all.iter().filter(before).cloned().collect();
     let on = elsewhere("", &there.machine);
     let thing = own.strip_suffix(&on).unwrap_or(&own);
-    let given = Given::of(&there.machine, answer, &earlier, thing);
-    let no = answer.no;
     let here = Machines::load(&ledger.file().unwrap_or_default())?.machine;
+    let given = Given::of((&here, &there.machine), answer, &earlier, thing);
+    let no = answer.no;
     let sync = Sync::with(ledger, here, &there.machine)?;
     Ok(Some(Onward {
         there,
@@ -977,9 +983,13 @@ pub fn pass_on(ledger: &Ledger, from: Option<&str>, onward: &Onward) -> Result<(
     let (machines, command) = (Machines::load(&db)?, &onward.there.command);
     let mut given = onward.given.clone();
     let asked_on = from.unwrap_or(&machines.machine);
-    let earlier = given.earlier.iter_mut().map(|g| &mut g.said);
-    for said in earlier.chain([&mut given.said]) {
+    let earlier = given
+        .earlier
+        .iter_mut()
+        .map(|g| (&mut g.said, &mut g.terms));
+    for (said, terms) in earlier.chain([(&mut given.said, &mut given.terms)]) {
         said.machine.get_or_insert_with(|| asked_on.into());
+        terms.asked_on = said.question.map(|_| asked_on.into());
     }
     let sync = Sync {
         machine: asked_on.into(),
@@ -995,8 +1005,13 @@ pub fn pass_on(ledger: &Ledger, from: Option<&str>, onward: &Onward) -> Result<(
             let told = json!({"sync": sync, "input": input});
             remote.yes(what, command, &told).map(drop)
         }
-        None if onward.no => sync.heard(ledger, &db),
-        None => tell(ledger, &take(ledger, &db, command, &given)?, None),
+        None => {
+            sync.heard(ledger, &db)?;
+            if onward.no {
+                return Ok(());
+            }
+            tell(ledger, &take(ledger, &db, command, &given)?, None)
+        }
     }
 }
 
