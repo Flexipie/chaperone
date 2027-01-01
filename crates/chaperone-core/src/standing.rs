@@ -170,9 +170,12 @@ impl Ledger {
         if self.overrule_holds(work, Some(pr), head)? {
             return Ok(Some("the owner overruled a choice on it".into()));
         }
-        let mut questions = self.questions(None)?.into_iter();
+        let mut questions = self.questions_and_settled(None)?.into_iter();
+        // The owner's answer to a one-way question is still due when its lane closed it.
         let open = |q: &crate::questions::Question| {
-            q.work_id == Some(work) && q.answer.as_ref().is_none_or(|a| a.unread)
+            q.work_id == Some(work)
+                && q.answer.as_ref().is_none_or(|a| a.unread)
+                && (q.settled.is_none() || q.reason.as_deref() == Some("question.one_way"))
         };
         if let Some(q) = questions.find(open) {
             let what = match q.answer {

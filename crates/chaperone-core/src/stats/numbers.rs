@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{Cohort, MERGED_SINCE};
 use crate::ledger::{Checked, Ledger, LedgerError};
-use crate::questions::{ANSWER, ASKED};
+use crate::questions::{ANSWER, ASKED, SETTLED};
 use crate::queue::LANE_REPO;
 
 /// Of a lane's `stats`, all that goes to another machine: the names of the rest can be text, a test's say.
@@ -22,7 +22,7 @@ const OF_STATS: [&str; 7] = [
 
 impl Ledger {
     /// The lanes merged in the last `days`, those claimed since and not merged, the silent ones and
-    /// every question asked since.
+    /// every question asked since, but those their asker closed and nobody answered.
     pub fn numbers(&self, days: u16) -> Checked<Value> {
         let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)";
         let since = [format!("-{days} days")];
@@ -72,7 +72,7 @@ impl Ledger {
                    'reason', q.payload_json ->> 'reason', 'question', q.payload_json ->> 'note',
                    'answered_at', a.at, 'answered_by', a.payload_json ->> 'by')
                  FROM events q LEFT JOIN lanes l ON l.id = q.lane_id LEFT JOIN events a ON a.id = {ANSWER}
-                 WHERE {ASKED} AND q.at >= ?1 ORDER BY q.id"
+                 WHERE {ASKED} AND q.at >= ?1 AND (a.id IS NOT NULL OR {SETTLED} IS NULL) ORDER BY q.id"
             ),
             &since,
         )?;

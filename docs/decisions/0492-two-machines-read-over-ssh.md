@@ -52,5 +52,5 @@ laptop alone, so a personal repo cannot land on the shared server by mistake.
   for all repos by the first `[[remote]]`, any other by the laptop. The laptop shows the server's with its own; the server
   shows only what it keeps, so one made on the laptop before #839, or before its repo was given to the server, is not seen
   there until it is recorded again: a `replace` of one is refused and says so. An agent's words for a new one are compared with
-  what ended on every machine the laptop reads, so with `--said` or `--asked` it is refused while one does not answer. With two servers neither sees what the other keeps.
+  what ended on every machine the laptop reads, so on the owner's yes it is refused while one does not answer. With two servers neither sees what the other keeps.
 - The server holds no key to the laptop. Whoever can write the owner's files on the server can change what its rows say.

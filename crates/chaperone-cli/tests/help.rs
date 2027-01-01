@@ -176,6 +176,8 @@ fn help_matches_snapshots() {
             include_str!("snapshots/attention-record.txt"),
         ),
         (&["ask"], include_str!("snapshots/ask.txt")),
+        (&["withdraw"], include_str!("snapshots/withdraw.txt")),
+        (&["close"], include_str!("snapshots/close.txt")),
         (&["inbox"], include_str!("snapshots/inbox.txt")),
         (&["answer"], include_str!("snapshots/answer.txt")),
         (&["step"], include_str!("snapshots/step.txt")),

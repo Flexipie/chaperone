@@ -1,8 +1,12 @@
-# `ask`, `attention`, `inbox`, `answer` and `overrule`
+# `ask`, `close`, `withdraw`, `attention`, `inbox`, `answer` and `overrule`
 
 `ask`: write. A question to the owner, or with a command, needs `--checked`; one an orchestrator passes on to the owner may lack it.
 `--repo`: from its running orchestrator, with a command, for the owner alone. Its row has `work_id` null and
 the repo as `key`, until that ran or `decide answered:<id>`.
+
+`close`: write. The question's row then has `state` `closed` and `settled`, the reason.
+
+`withdraw`: write.
 
 `attention record`: write.
 

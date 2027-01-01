@@ -677,11 +677,13 @@ impl Ledger {
     }
 
     /// The newest event that ends an approval the owner gave lane `work` before it: a choice
-    /// overruled, or a finding the orchestrator waived, which else it could merge on that approval.
+    /// overruled, their yes taken back, or a finding the orchestrator waived, which else it could
+    /// merge on that approval.
     pub fn approval_ended(&self, work: i64) -> Result<Option<i64>, LedgerError> {
         let sql = format!(
             "SELECT max(id) FROM events WHERE {OVERRULE_OF} OR lane_id = ?1
-               AND idempotency_key >= '{WAIVED}finding:' AND idempotency_key < '{WAIVED}finding;'"
+               AND (idempotency_key >= '{WAIVED}finding:' AND idempotency_key < '{WAIVED}finding;'
+                 OR idempotency_key >= 'withdrawn:' AND idempotency_key < 'withdrawn;')"
         );
         Ok(self.conn().query_row(&sql, [work], |r| r.get(0))?)
     }

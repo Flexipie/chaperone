@@ -13,6 +13,5 @@ Options:
       --head <HEAD>            The PR head that was merged (an item never claimed only)
       --merged-at <MERGED_AT>  When the forge merged it, RFC 3339 UTC with milliseconds (an item never claimed only)
       --patch-id <PATCH_ID>    git patch-id of the merged diff
-      --said <WORDS>           The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
-      --asked <QUESTION>       In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+      --said <WORDS>           The owner's words, as they typed them in this agent session's chat: the command then runs as the owner. A yes they gave in another chat, the UI or a terminal needs no flag: run the command as it is
   -h, --help                   Print help

@@ -46,13 +46,15 @@ const GROUPS: &[&str] = &[
 /// A step whose deadline is this near is marked.
 const SOON_DAYS: i64 = 3;
 const CHOICES: usize = 20;
+/// A question its asker closed: it needs no answer, and the owner can still give one.
+pub const CLOSED: &str = "closed";
 
 pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliError> {
     let actor = args.actor.resolve();
     if args.repo.is_none() && !args.command.is_empty() && orchestrates(&actor, None) {
         return Err(refuse(
-            "an orchestrator cannot use the yes to a command on a lane: ask with `chaperone ask \
-             --repo <repo> ... -- <command>`"
+            "the answer to a question on a lane goes to the lane, not to its orchestrator: ask with \
+             `chaperone ask --repo <repo> ... -- <command>`"
                 .into(),
         ));
     }
@@ -64,7 +66,12 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
     };
     let act = match args.command.is_empty() {
         true => None,
-        false => Some(said::asks_for(ledger, db, &args.command, &args.option)?),
+        false => Some(said::asks_for(
+            ledger,
+            db,
+            &args.command,
+            (&args.option, &args.reason),
+        )?),
     };
     let input = AttentionInput {
         work,
@@ -177,6 +184,10 @@ pub fn answer_as(
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
     let answered = ledger.question_answer(actor, by, id, text, builds, from)??;
+    let mut asked = ledger.questions(None)?.into_iter();
+    if let Some(act) = asked.find(|q| q.id == id).and_then(|q| q.act) {
+        let _ = said::tell(ledger, &act, Some(id));
+    }
     let told = match answered.work_id {
         Some(work) => tell(ledger, id, work),
         None => {
@@ -257,6 +268,7 @@ pub fn inbox(
         ["repo", "choice", "merged"]
             .iter()
             .any(|g| r["group"] == *g)
+            || r["state"] == CLOSED
     });
     let text = |r: &&Value| lines_of(r, &machines.machine);
     let mut lines: Vec<String> = needs.iter().flat_map(text).collect();
@@ -380,6 +392,9 @@ pub fn rows(
             }
             rows.push(row);
         }
+    }
+    for q in ledger.settled_questions()? {
+        rows.push(question_row(ledger, &q)?);
     }
     let queued = queue
         .items
@@ -570,6 +585,7 @@ fn sort(rows: &mut [Value]) {
             group,
             r["state"] == MERGING || r["state"] == suites::WAITS,
             !r["answer"].is_null(),
+            r["state"] == CLOSED,
             r["to"] == "orchestrator",
             state,
             r["deadline"].is_null(),
@@ -676,9 +692,10 @@ fn item_row(w: &WorkItem, state: &str, why: &str) -> Value {
 }
 
 pub(crate) fn question_row(ledger: &Ledger, q: &Question) -> Result<Value, CliError> {
-    let state = match q.answer {
-        Some(_) => "answered, not yet read",
-        None => "open",
+    let state = match (&q.answer, &q.settled) {
+        (Some(_), _) => "answered, not yet read",
+        (None, Some(_)) => CLOSED,
+        (None, None) => "open",
     };
     let mut row = value(q)?;
     let item = match q.work_id {
@@ -762,7 +779,7 @@ pub(crate) fn decide(row: &Value) -> Option<Decide> {
 /// A row of `inbox`. Each part has a line of its own, so that a lane's text cannot pass for
 /// another part.
 fn lines_of(row: &Value, here: &str) -> Vec<String> {
-    let Some(d) = decide(row).filter(|_| row["answer"].is_null()) else {
+    let Some(d) = decide(row).filter(|_| row["answer"].is_null() && row["state"] != CLOSED) else {
         let close = row["close_with"].as_str();
         let close = close.map(|c| format!("  once done, or not_needed: {c}"));
         return [line(row, here)].into_iter().chain(close).collect();
@@ -838,6 +855,12 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
         format!(
             "{state}  {at}{name}  {why}{order}{sent}  ({})",
             show("title")
+        )
+    } else if state == CLOSED {
+        let why = show("settled");
+        format!(
+            "closed by its asker  {at}{id}  {name}  {question}  (settled: {why})  `chaperone answer \
+             {at}{id} \"<answer>\"` still tells it otherwise"
         )
     } else if let Some(answer) = row["answer"]["text"].as_str() {
         format!("{state}  {at}{id}  {name}  {cause}{answer}  (asked: {question})")

@@ -5,6 +5,7 @@ mod common;
 use chaperone_core::checks::{AskInput, AttentionInput};
 use chaperone_core::ledger::Refusal;
 use chaperone_core::queue::Level;
+use chaperone_core::said::Spend;
 use common::{actor, assert_consistent};
 
 #[test]
@@ -118,13 +119,12 @@ fn a_repos_question_is_on_no_lane_and_waits_until_its_command_ran() {
     let again = ledger.question_answer(&owner, None, id, "no", None, None);
     assert!(matches!(again.unwrap(), Err(Refusal::Conflict { .. })));
 
-    ledger.repo_answer_used(&owner, id).unwrap();
+    let spend = Spend::new(vec![id], orchestrator.clone());
+    ledger.yes_use(&owner, &spend).unwrap();
     assert!(open().is_empty());
-    let used = ledger.asked_by(&orchestrator).unwrap().remove(0);
-    assert_eq!(used.over.as_deref(), Some("was already used"));
     assert!(!ask().replayed, "the next is asked anew");
-    ledger.repo_answer_used(&owner, 1).unwrap();
-    assert_eq!(open().len(), 1, "a question of no repo marks nothing");
+    ledger.yes_use(&owner, &spend).unwrap();
+    assert_eq!(open().len(), 1, "an old use says nothing of the next");
     ledger.rebuild().unwrap();
     assert_consistent(&path);
 }
