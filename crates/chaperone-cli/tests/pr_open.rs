@@ -1882,6 +1882,15 @@ fn names_that_cannot_be_read_stop_the_push_of_a_run_that_reads_every_repo() {
     sent(json!({"names": {"b/hidden": {"keys": [], "authors": [], "people": null}}}));
     let why = lane.run("lane", &open).1["message"].to_string();
     assert!(why.contains("who commits to b/hidden"), "{why}");
+    sent(json!({"names": {"o/.dotfiles": {"keys": [], "authors": [], "people": []}}}));
+    let why = lane.run(
+        "lane",
+        &[&open[..], &["--title", "as in .dotfiles"]].concat(),
+    );
+    assert!(
+        why.1["message"].to_string().contains(".dotfiles"),
+        "{why:?}"
+    );
     // Of a repo read here the other machine need not have read them.
     sent(
         json!({"names": {"b/hidden": {"keys": [], "authors": [], "people": []},

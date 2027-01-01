@@ -73,7 +73,7 @@ fn plain(text: &str) -> String {
 
 /// The first word of `text` that names a repo but `here`, a key or a person of one.
 fn named(text: &str, here: &str, repos: &Repos) -> Option<String> {
-    let text = plain(text);
+    let (text, words) = (text.to_lowercase(), plain(text));
     let here = here.to_lowercase();
     let none = Names::default();
     let ours = repos.get(&here).unwrap_or(&none);
@@ -83,13 +83,16 @@ fn named(text: &str, here: &str, repos: &Repos) -> Option<String> {
     };
     let known = lower(ours);
     let (owner, name) = here.split_once('/').unwrap_or_default();
-    let has = |word: &str| ends(&text, word).any(|rest| !rest.starts_with(char::is_alphanumeric));
+    let has = |text: &str, word: &str| {
+        let mut after = ends(text, word);
+        after.any(|rest| !rest.starts_with(char::is_alphanumeric))
+    };
     for (repo, of) in repos.iter().filter(|(repo, _)| **repo != here) {
         let (their, repo_name) = repo.split_once('/').unwrap_or_default();
         let theirs = (their != owner).then_some(their);
         let short = repo_name == name || repo_name.len() < SHORT;
-        let words = [Some(&**repo), theirs, Some(repo_name).filter(|_| !short)];
-        if let Some(word) = words.into_iter().flatten().find(|w| has(w)) {
+        let names = [Some(&**repo), theirs, Some(repo_name).filter(|_| !short)];
+        if let Some(word) = names.into_iter().flatten().find(|w| has(&text, w)) {
             return Some(word.into());
         }
         for start in of.keys.difference(&ours.keys) {
@@ -101,7 +104,7 @@ fn named(text: &str, here: &str, repos: &Repos) -> Option<String> {
                 return Some(format!("{start}{n}"));
             }
         }
-        if let Some(who) = lower(of).difference(&known).find(|p| has(p)) {
+        if let Some(who) = lower(of).difference(&known).find(|p| has(&words, p)) {
             return Some(who.clone());
         }
     }
