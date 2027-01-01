@@ -3105,3 +3105,40 @@ fn a_first_yes_that_was_not_passed_on_goes_with_the_second() {
     let (ok, out) = s.as_lane(&APPROVE_THERE);
     assert!(ok, "{out}");
 }
+
+/// This ledger does not know that the server used them, so they go there again with the new one.
+#[test]
+fn a_used_yes_that_is_passed_on_again_stays_used() {
+    let s = Setup::shared("");
+    let checkout = s.path("checkout").display().to_string();
+    s.on("server", &["queue", "level", "auto", &checkout]);
+    let there = ["queue", "--machine=server", "level", "auto", "o/r"];
+    let own = ["queue", "level", "auto", "o/r"];
+    let ask = [&ASK[..3], &["--reason=question.one_way"], &ASK[4..]].concat();
+    let yes_to = |question: &str| {
+        let ask = [&ask[..], &[question, "--"], &there].concat();
+        let id = s.on("laptop", &ask)["data"]["event_id"].to_string();
+        let out = s.answer_here(&id, "yes");
+        assert!(!out.contains("does not know this answer"), "{out}");
+    };
+    let yeses = || {
+        let db = rusqlite::Connection::open(s.path("server/ledger.db")).unwrap();
+        let sql = "SELECT count(*) FROM events WHERE payload_json->>'$.type' = 'yes'";
+        db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    yes_to("One?");
+    yes_to("Two?");
+    let (ok, out) = s.as_lane_there(&own);
+    assert!(ok, "{out}");
+    assert_eq!(yeses(), 2);
+
+    yes_to("Three?");
+    assert_eq!(yeses(), 3, "the used ones are not stored anew");
+    for (ok, out) in [s.as_lane_there(&own), s.as_lane(&there)] {
+        assert!(!ok && out.contains("takes a second yes"), "{out}");
+    }
+
+    yes_to("Four?");
+    let (ok, out) = s.as_lane_there(&own);
+    assert!(ok, "{out}");
+}
