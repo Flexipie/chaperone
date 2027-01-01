@@ -28,11 +28,11 @@ A session open while it changes `hooks.json` keeps the old hooks: `inbox` and `d
 stops a session for its account, and `tool-batch` and `stop` in a bot's run. No actor. Hidden. The plugin sends `pre-bash` every Bash command. It denies a merge by gh in plain
 form, to stop a mistake: every other way to build one is open. A lane that is done or cancelled keeps `pre-bash`.
 
-`yes name`: read; only for another machine's chaperone. Hidden.
+`yes name`: write, when what the other machine knows is news; only for another machine's chaperone. Hidden.
 
 `yes take`: write; as `yes name`. Hidden.
 
-`yes kept`: read; as `yes name`. Hidden.
+`yes kept`: write; as `yes name`. Hidden.
 
 `suite wanted`: read; what `queue run` on another machine asks before it offers, `{items: [{work_id, repo, head, suite, needs}]}`.
 Hidden.

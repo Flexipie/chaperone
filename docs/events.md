@@ -123,25 +123,26 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `escape.recorded` | `stats --scan-reverts` | `pr` (the merged PR that broke it), `fix` (the PR or commit that fixed it), `note` (a scanned revert's commit subject), `reached_prod`, `revert` (a scan writes false and true; an older event, recorded by hand, can hold either) |
+| `escape.recorded` | `stats --scan-reverts` | `pr` (the merged PR that broke it), `fix` (the PR or commit that fixed it), `note` (a scanned revert's commit subject), `reached_prod`, `revert` (a scan writes false and true; an older event can hold either) |
 
 ### Attention
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `attention.recorded` | `attention record`, `ask`, `close`, `withdraw`, a command on a yes, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or who it goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line), and the fields below |
+| `attention.recorded` | `attention record`, `ask`, `close`, `withdraw`, a command on a yes, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or who it goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line), and those below |
 
 | Type | What happened | Its fields |
 | --- | --- | --- |
 | `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `why`, `leads_to`, `advised`, `act` (what a yes runs), `elsewhere` (its machine) |
 | `answered` | Its answer; the first stands | `answers` (the `asked`), and from `answer` `to_lane`, optional `why` (a choice for the owner), `from`; from a lane's chat `prompt` (the `prompted`); `yes` (which it passes on) |
 | `closed` | By its asker | `answers` |
-| `yes`, `withdrawn` | A yes in a chat; taken back | `act`, `whole` (a one-way's second); for another machine `for`, `command`; `kept`, `asked_at`, `one_way`: from it |
+| `yes`, `withdrawn` | A yes in a chat; taken back | `act`, `whole` (a one-way's second); for another machine `for`, `command`; `kept`, `asked_at`, `copy`: from it; `back`, `typed_at` |
+| `view` | Another machine's questions | `act`, `machine`, `view` |
 | `used` | A yes ran its command | `answers`, `agent`, `session` |
 | `told` | `decide --tell` told a lane | `about` (the wake line), `to_lane` (true), `why`, or `changes_nothing` |
 | `read` | Its answer reached the lane | `answers` |
-| `prompted` | A prompt reached the lane | `body` (`hook prompt` only: one line, at most 4000 characters) |
-| `nudged`, `revived` | The lane was told to go on, or started again | a quiet lane's `pid` (the command that runs) |
+| `prompted` | A prompt reached the lane | `body` (`hook prompt` only: one line, at most 4000) |
+| `nudged`, `revived` | Told to go on, or started again | a quiet lane's `pid` (the command that runs) |
 | `sent_back` | The lane was sent back | `round` |
 | `stopped` | A turn ended on an API error, or no Claude account is left | |
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |

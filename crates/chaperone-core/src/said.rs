@@ -43,8 +43,8 @@ pub struct Yes {
     pub asked_at: Option<String>,
     /// Typed as the second yes to a one-way act: it needs no other.
     pub whole: bool,
-    /// It came from a question on another machine that says the act is one-way.
-    pub one_way: bool,
+    /// The machine that has the thing gave it, and this is what was read of it there.
+    pub copy: bool,
     /// A no of the owner's.
     pub no: bool,
     /// A command ran on it.
@@ -59,15 +59,35 @@ pub struct Yes {
 pub struct Terms {
     /// It is the second of a one-way act.
     pub whole: bool,
-    /// The owner was asked for it as one-way.
+    /// Read from the machine that has the thing, where it was given.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub one_way: bool,
+    pub copy: bool,
     /// When the question on another machine that it answers was asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asked_at: Option<String>,
     /// Its id on the machine that kept it for this one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<i64>,
+}
+
+/// What a machine now knows of its own questions about a thing on another: the newest takes the place
+/// of the one before, so that no end of a yes has to be told by itself.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct View {
+    /// The questions whose yes still stands.
+    pub stands: Vec<i64>,
+    /// When the owner last answered no.
+    pub no: Option<String>,
+    pub one_way: bool,
+}
+
+/// A yes taken back on a machine that could not tell the one with the thing.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Back {
+    pub id: i64,
+    pub command: Vec<String>,
+    pub why: String,
+    pub at: String,
 }
 
 /// The yeses the command that runs uses up, with the first event it writes or, when it wrote none,
@@ -238,6 +258,100 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [machine], |r| r.get(0))?)
     }
 
+    /// What this machine knows of each thing on `machine` it ever asked about, by its name there.
+    pub fn yes_views(&self, machine: &str) -> Result<Vec<(String, View)>, LedgerError> {
+        let on = format!(", on {machine}");
+        let mut views = std::collections::BTreeMap::<String, View>::new();
+        for q in self.asked_elsewhere(machine)? {
+            let Some(act) = q.act.as_ref().and_then(|act| act.strip_suffix(&on)) else {
+                continue;
+            };
+            let view = views.entry(act.into()).or_default();
+            view.one_way |= q.over.is_none() && q.one_way();
+            view.no = view.no.take().max(q.no_at());
+        }
+        for yes in self.yes_or_no(|act| act.ends_with(&on))? {
+            let view = yes.act.strip_suffix(&on).and_then(|act| views.get_mut(act));
+            if let Some(view) = view.filter(|_| !yes.no && yes.over.is_none()) {
+                view.stands.push(yes.id);
+            }
+        }
+        Ok(views.into_iter().collect())
+    }
+
+    /// Stores what `machine` now knows of `act`, which is here, when that is news.
+    pub fn yes_viewed(&self, actor: &Actor, machine: &str, act: &str, view: &View) -> Checked<()> {
+        let last = self.views_of(act)?.into_iter().find(|(m, _)| m == machine);
+        if last.map_or_else(View::default, |(_, view)| view) == *view {
+            return Ok(Ok(()));
+        }
+        let sql = "SELECT coalesce(max(id), 0) FROM events";
+        let newest: i64 = self.conn().query_row(sql, [], |r| r.get(0))?;
+        let key = format!("view:{}:{machine}:{newest}", digest(act));
+        let fields = [
+            ("type", json!("view")),
+            ("by", json!("owner")),
+            ("act", json!(act)),
+            ("machine", json!(machine)),
+            ("view", json!(view)),
+        ];
+        let plan = |_: &Connection, _: &str| Ok(Ok(attention(None, None, fields)));
+        let (applied, _) =
+            self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
+        Ok(match applied {
+            Applied::Refused(refused) => Err(refused),
+            _ => Ok(()),
+        })
+    }
+
+    /// The newest view each other machine told of `act`.
+    pub(crate) fn views_of(&self, act: &str) -> Result<Vec<(String, View)>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT payload_json FROM events WHERE idempotency_key >= 'view:' || ?1 || ':'
+               AND idempotency_key < 'view:' || ?1 || ';' ORDER BY id",
+        )?;
+        let mut rows = stmt.query([digest(act)])?;
+        let mut views = std::collections::BTreeMap::new();
+        while let Some(r) = rows.next()? {
+            let p: Value =
+                serde_json::from_str(&r.get::<_, String>(0)?).map_err(std::io::Error::other)?;
+            let view = serde_json::from_value(p["view"].clone()).map_err(std::io::Error::other)?;
+            views.insert(p["machine"].as_str().unwrap_or_default().into(), view);
+        }
+        Ok(views.into_iter().collect())
+    }
+
+    /// The yeses taken back here that `machine`, which has their thing, was not told of.
+    pub fn yes_backs(&self, machine: &str) -> Result<Vec<Back>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, payload_json, at FROM events WHERE idempotency_key >= 'withdrawn:'
+               AND idempotency_key < 'withdrawn;' AND payload_json->>'$.for' = ?1 ORDER BY id",
+        )?;
+        let mut rows = stmt.query([machine])?;
+        let mut backs = Vec::new();
+        while let Some(r) = rows.next()? {
+            let p: Value =
+                serde_json::from_str(&r.get::<_, String>(1)?).map_err(std::io::Error::other)?;
+            backs.push(Back {
+                id: r.get(0)?,
+                command: serde_json::from_value(p["command"].clone())
+                    .map_err(std::io::Error::other)?,
+                why: p["note"].as_str().unwrap_or_default().into(),
+                at: r.get(2)?,
+            });
+        }
+        Ok(backs)
+    }
+
+    /// Whether the withdrawal `id` of `machine` is stored here.
+    pub fn yes_is_back(&self, machine: &str, id: i64) -> Result<bool, LedgerError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE idempotency_key >= 'withdrawn:'
+             AND idempotency_key < 'withdrawn;' AND payload_json->>'$.back' = ?1)";
+        Ok(self
+            .conn()
+            .query_row(sql, [format!("{machine}:{id}")], |r| r.get(0))?)
+    }
+
     fn yes_store(&self, actor: &Actor, act: &str, said: &Said, more: Value) -> Checked<i64> {
         // An answer to another machine's question has no message: its question is the one yes.
         let question = said.question.map(|q| q.to_string());
@@ -304,7 +418,7 @@ impl Ledger {
                 said,
                 asked_at: p["asked_at"].as_str().map(String::from),
                 whole: p["whole"] == true,
-                one_way: p["one_way"] == true,
+                copy: p["copy"] == true,
                 no: false,
                 used: r.get::<_, Option<String>>(2)?.is_some(),
                 over: r
@@ -312,6 +426,31 @@ impl Ledger {
                     .map(|at| format!("{USED}, at {at}"))
                     .or(r.get::<_, bool>(3)?.then(|| ASIDE.into())),
             });
+        }
+        let mut last_use = None;
+        for yes in all.iter().filter(|y| y.act == act && y.used) {
+            let sql = "SELECT max(at) FROM events WHERE idempotency_key = ?1";
+            let at: Option<String> =
+                (self.conn()).query_row(sql, [used_key(yes.id)], |r| r.get(0))?;
+            last_use = last_use.max(at);
+        }
+        let views = self.views_of(act)?;
+        for yes in all.iter_mut().filter(|y| y.act == act && y.over.is_none()) {
+            let Some(machine) = yes.said.machine.as_ref().filter(|_| !yes.copy) else {
+                continue;
+            };
+            let view = views.iter().find(|(m, _)| m == machine);
+            let ended = (yes.said.question.zip(view))
+                .is_some_and(|(id, (_, view))| !view.stands.contains(&id));
+            if last_use.as_ref() > Some(&yes.said.typed_at) {
+                // A run uses up every yes there is: this one was not here yet.
+                yes.used = true;
+                yes.over = Some(format!("{USED}: what it allows ran after it was typed"));
+            } else if ended {
+                yes.over = Some(format!(
+                    "counts no more on {machine}: it was put aside there, or who asked for it is done"
+                ));
+            }
         }
         let given = all.iter().filter(|y| y.act == act);
         let given = given.map(|y| (y.said.message.clone(), y.over.clone()));
@@ -337,8 +476,8 @@ impl Ledger {
         &self,
         actor: &Actor,
         act: &str,
-        work: Option<i64>,
-        why: &str,
+        (work, why): (Option<i64>, &str),
+        more: Value,
     ) -> Checked<crate::checks::Recorded> {
         if !one_line(why) {
             let why = "--why is one non-blank line of at most 500 characters";
@@ -346,13 +485,19 @@ impl Ledger {
         }
         let sql = "SELECT coalesce(max(id), 0) FROM events";
         let newest: i64 = self.conn().query_row(sql, [], |r| r.get(0))?;
-        let key = format!("withdrawn:{}:{newest}", digest(act));
+        let of = more["back"]
+            .as_str()
+            .map_or(newest.to_string(), String::from);
+        let key = format!("withdrawn:{}:{of}", digest(act));
         let fields = [
             ("type", json!("withdrawn")),
             ("by", json!("owner")),
             ("act", json!(act)),
             ("note", json!(why)),
         ];
+        let more = more.as_object().into_iter().flatten();
+        let more = more.map(|(field, v)| (field.as_str(), v.clone()));
+        let fields: Vec<_> = fields.into_iter().chain(more).collect();
         let plan = |_: &Connection, _: &str| Ok(Ok(attention(work, None, fields)));
         let (applied, _) =
             self.apply_planned(actor, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
@@ -360,7 +505,8 @@ impl Ledger {
     }
 
     pub fn yes_withdrawn(&self, act: &str) -> Result<Option<String>, LedgerError> {
-        let sql = "SELECT max(at) FROM events WHERE idempotency_key >= 'withdrawn:' || ?1 || ':'
+        let sql = "SELECT max(coalesce(payload_json->>'$.typed_at', at)) FROM events
+             WHERE idempotency_key >= 'withdrawn:' || ?1 || ':'
              AND idempotency_key < 'withdrawn:' || ?1 || ';'";
         Ok(self.conn().query_row(sql, [digest(act)], |r| r.get(0))?)
     }

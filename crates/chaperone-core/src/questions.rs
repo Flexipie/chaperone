@@ -187,6 +187,17 @@ pub struct Answer {
 }
 
 impl Question {
+    pub(crate) fn one_way(&self) -> bool {
+        self.reason.as_deref() == Some("question.one_way")
+    }
+
+    /// When the owner answered no to it.
+    pub(crate) fn no_at(&self) -> Option<String> {
+        let answer = self.answer.as_ref()?;
+        let no = answer.owners && !self.says_yes(&answer.text);
+        no.then(|| answer.typed_at.as_ref().unwrap_or(&answer.at).clone())
+    }
+
     /// Whether the owner's answer lets the command of the question run.
     pub fn says_yes(&self, answer: &str) -> bool {
         let text = |t: &str| {
@@ -419,7 +430,7 @@ impl Ledger {
                 act,
                 asked_at: Some(q.asked_at),
                 whole: false,
-                one_way: false,
+                copy: false,
                 no,
                 used: q.over.as_deref() == Some(USED),
                 over: q.over.or((!answer.owners).then(|| unsure.into())),
@@ -457,14 +468,21 @@ impl Ledger {
     /// it is one-way.
     pub fn asked_about(&self, act: &str) -> Result<(Option<String>, bool), LedgerError> {
         let asked = self.ever_asked(act)?;
-        let no = asked.iter().filter_map(|q| {
-            let answer = q.answer.as_ref()?;
-            let no = answer.owners && !q.says_yes(&answer.text);
-            no.then(|| answer.typed_at.as_ref().unwrap_or(&answer.at).clone())
-        });
-        let one_way = |q: &Question| q.reason.as_deref() == Some("question.one_way");
-        let is_one_way = asked.iter().any(|q| q.over.is_none() && one_way(q));
-        Ok((no.max(), is_one_way))
+        let views = self.views_of(act)?;
+        let no = asked.iter().filter_map(Question::no_at);
+        let no = no.chain(views.iter().filter_map(|(_, view)| view.no.clone()));
+        let one_way = asked.iter().any(|q| q.over.is_none() && q.one_way())
+            || views.iter().any(|(_, view)| view.one_way);
+        Ok((no.max(), one_way))
+    }
+
+    /// Every question about a thing on `machine`.
+    pub(crate) fn asked_elsewhere(&self, machine: &str) -> Result<Vec<Question>, LedgerError> {
+        let from = format!(
+            "FROM events q LEFT JOIN lanes l ON l.id = q.lane_id LEFT JOIN events a ON a.id = {ANSWER}
+             WHERE {ASKED} AND json_extract(q.payload_json, '$.elsewhere.machine') = ?1"
+        );
+        self.questions_from(&from, [machine])
     }
 
     /// Answers every open question about `act` with the `yes` the owner gave to it elsewhere.

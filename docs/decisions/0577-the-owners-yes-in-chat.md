@@ -39,6 +39,11 @@ injected text, but it marks text herdr types into the pane as typed by a person,
   there as it does for any agent there, and only on that yes (`CHAPERONE_ON_YES`).
 - So an agent here runs a command there on a yes given on either. The owner's answer here to a question about a thing there goes there
   at once: a yes is stored there, and a no ends a yes there. When that machine cannot be reached, the answer's result says so (`not_passed_on`).
+- No end of a yes is told by itself. With every `chaperone yes` call a machine sends its view of each thing it ever asked the other
+  about: which of its questions have a yes that stands, the owner's last no, and whether one is one-way. The newest view replaces
+  the one before, and a yes from a question there counts only while the view has it. So a yes put aside, or one whose lane or repo
+  ended, ends on both. A yes taken back that could not be told goes along too. `ask` tells of a one-way question before it is stored, and is refused when it cannot.
+- A run uses up each yes typed before it, also one that reaches the machine later. What a machine read of a yes given on the other is a copy, and never goes back.
 - A machine that cannot be called from here still gets the yes: it is kept in this ledger, and that machine fetches it
   (`yes kept`) when an agent there runs a command that needs one, and when it reads the other inboxes. By the same call it
   learns which of its open questions, about a thing on the other, were answered there. It names no commit, so it counts only for what was there before it was typed.
@@ -72,7 +77,12 @@ injected text, but it marks text herdr types into the pane as typed by a person,
 - An agent that misreads a message records an approval the owner did not give; the record has their words and the message's id to check it by.
 - An agent's command for another machine makes up to two more calls there. One refused here for want of a yes first asks each other machine.
 - A yes typed here to a command that names no machine (`check waive`) is for this one. For a lane there it goes through that lane's question.
-- A yes another machine has fetched can only be taken back there: `withdraw` says so.
+- A yes whose lane ended, or that was put aside or taken back, on one machine still runs its command on the one with the thing until the two
+  next talk: when either runs such a command for the other, asks, answers, or reads its inbox. A machine that can call the other reads its view
+  before it runs on a yes from there. When that one is asleep it runs on the last view: refusing would mean no yes counts while a laptop is closed.
+- A yes answered here while the other machine was down reaches it with the next answer or the next run from here, not by itself: until then an agent there asks again.
+- A machine must have one name in every `machines.toml`: under another name its view is not found, and nothing checks that.
+- A decision that ended on a machine the keeper cannot call is not known to the keeper.
 - A yes can be used long after it was given: the event has when and where it was typed, and `used` which session ran the command.
 - An owner's yes within 3 s after any agent was prompted has to be typed again. Sent text that takes longer than that to show would pass for theirs.
 - Only Claude Code sessions have a transcript it reads.
