@@ -63,10 +63,7 @@ Options:
           Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
 
       --said <WORDS>
-          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
-
-      --asked <QUESTION>
-          In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner. A yes they gave in another chat, the UI or a terminal needs no flag: run the command as it is
 
   -h, --help
           Print help (see a summary with '-h')

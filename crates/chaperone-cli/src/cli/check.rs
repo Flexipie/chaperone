@@ -97,7 +97,7 @@ pub enum CheckCmd {
         actor: ActorArgs,
     },
     /// Overturn a lane's size reason: the lane may not write one again. The
-    /// owner's: refused without --said or --asked from any session that has held the lane
+    /// owner's: refused without their yes from any session that has held the lane
     #[command(hide = true)]
     Overturn {
         kind: OverturnKind,
@@ -141,7 +141,7 @@ pub enum WaiveKind {
     /// next commit, of the open findings alone
     Recheck,
     /// The answer of a second model on a high-risk change, when none gave one: it goes on
-    /// without, until its next whole review. An agent needs the owner's words (--said, --asked)
+    /// without, until its next whole review. An agent needs the owner's yes
     SecondReview,
 }
 

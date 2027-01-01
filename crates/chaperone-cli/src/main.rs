@@ -91,8 +91,8 @@ fn main() {
     let name = cli.cmd.as_ref().and_then(Cmd::write_name);
     let db = cli.db.clone();
     let result = run(cli, no_format, &asked, &mut meta).map_err(|e| said::hint(e, name, &asked));
-    if let (Ok(done), Ok(db)) = (&result, db.map_or_else(default_db, Ok)) {
-        asked.ran(&db, done);
+    if let Ok(db) = db.map_or_else(default_db, Ok) {
+        said::ended(&db, result.as_ref().ok());
     }
     finish(result, &meta, format, started)
 }
@@ -287,7 +287,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             head,
             said_stdin: _,
         } => {
-            if !asked.yes() {
+            if said::owner().is_none() {
                 merge::approves(work)?;
                 merge::typed(work)?;
             }
@@ -313,6 +313,14 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         }
         Cmd::Attention(cmd) => checks::attention(&open(&path)?, cmd),
         Cmd::Ask(args) => inbox::ask(&open(&path)?, &path, args),
+        Cmd::Close { id, why, actor } => {
+            work::one(open(&path)?.question_close(&actor.resolve(), id, &why)??)
+        }
+        Cmd::Withdraw {
+            why,
+            command,
+            actor,
+        } => said::withdraw(&open(&path)?, &path, &command, &why, &actor),
         Cmd::Inbox {
             question: Some(id), ..
         } => {

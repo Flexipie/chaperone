@@ -25,7 +25,7 @@ use super::theme::{
 };
 use chaperone_core::decide::Decide;
 
-use crate::inbox::{by_hand, decide, span};
+use crate::inbox::{CLOSED, by_hand, decide, span};
 use crate::lane::{COUNTED, spent, started};
 use crate::lanes::MERGING;
 use crate::orchestrate::ago;
@@ -558,6 +558,7 @@ impl Ui<'_> {
                     out.field(label, &format!("- {}", option.as_str().unwrap_or_default()));
                 }
                 out.field("Answer", str(&row["answer"], "text"));
+                out.field("Settled by", str(row, "settled"));
             }
             "ready" => {
                 if decide.is_none() {
@@ -2563,6 +2564,7 @@ fn group(row: &Value) -> &'static str {
     match (str(row, "group"), str(row, "state")) {
         ("question", "open") if row["to"] == "orchestrator" => "With the orchestrator",
         ("question", "open") => "Questions",
+        ("question", CLOSED) => "Closed by their lane",
         ("question", _) => "Answered, not yet read",
         ("step", _) => "To do after a merge",
         ("merged", _) => "Merged under your standing approval",

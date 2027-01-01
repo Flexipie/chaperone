@@ -7,14 +7,14 @@ use super::{ActorArgs, question_id};
 /// What the owner decided in a chat, for one repo or for all, so that every agent there knows it:
 /// `brief` gives an orchestrator those that hold for its repo, `work get` a lane. Context, never
 /// an approval: it is no yes for a merge or anything else that is the owner's. A secret in one is
-/// redacted at write; with --said or --asked the write is refused instead.
+/// redacted at write; on their yes the write is refused instead.
 ///
 /// With other machines in machines.toml (`inbox --help`), one for a repo that may run on another
 /// is kept there, one for all repos on the first other, and any other here. A write to a machine
 /// that does not answer fails: it is not kept for later
 #[derive(Subcommand, Debug)]
 pub enum DecisionCmd {
-    /// Record a decision. The owner's: an agent's session needs --said or --asked, and the
+    /// Record a decision. The owner's: an agent's session needs their yes, and the
     /// decision then names its chat. Words older than a replace or withdraw there do not
     /// count, unless their own message made it
     #[command(group(clap::ArgGroup::new("on").required(true)))]
@@ -50,7 +50,7 @@ pub enum DecisionCmd {
         live: bool,
     },
     /// Record a decision in place of an earlier one, for the same repo or repos. The owner's: an
-    /// agent's session needs --said or --asked
+    /// agent's session needs their yes
     Replace {
         /// The earlier one's id, as `decision list` shows it: `<machine>:<id>` for one of another
         /// machine, which keeps the new one too
@@ -66,8 +66,8 @@ pub enum DecisionCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Withdraw a decision: it holds no longer. The owner's: an agent's session needs --said or
-    /// --asked
+    /// Withdraw a decision: it holds no longer. The owner's: an agent's session needs their
+    /// yes
     Withdraw {
         /// Its id, as `decision list` shows it: `<machine>:<id>` for one of another machine
         #[arg(value_parser = question_id)]

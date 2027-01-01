@@ -1,6 +1,6 @@
 Say that a step after a merge is done or not needed
 
-Say that a step by hand after a merge is done or not needed: until then `inbox` shows it. Once: the other answer is a conflict that shows the first. Chaperone never runs a step. The owner's: an agent's session needs --said or --asked, and what they said is kept
+Say that a step by hand after a merge is done or not needed: until then `inbox` shows it. Once: the other answer is a conflict that shows the first. Chaperone never runs a step. The owner's: an agent's session needs their yes, and what they said is kept
 
 Usage: chaperone step [OPTIONS] <OUTCOME> <PR> <STEP>
 
@@ -25,10 +25,7 @@ Options:
           [possible values: json, jsonl]
 
       --said <WORDS>
-          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
-
-      --asked <QUESTION>
-          In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner. A yes they gave in another chat, the UI or a terminal needs no flag: run the command as it is
 
   -h, --help
           Print help (see a summary with '-h')

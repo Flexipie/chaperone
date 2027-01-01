@@ -1,6 +1,6 @@
 Let the repo's orchestrator merge one queued issue or open lane at any risk
 
-Let the repo's orchestrator merge one queued issue or open lane at any risk, without your yes for each commit, answer its questions and waive its risks, size and rechecks. Set on a queued issue, it holds for the lane that starts from it. The verdict, the CI checks, a second review and people's threads hold a merge as before, and a repo whose `[risk] orchestrator` is "none" stays yours to merge. It ends when the lane is merged, done or cancelled. `on` is the owner's: an agent's session needs --said or --asked. `off` is anyone's and works at once
+Let the repo's orchestrator merge one queued issue or open lane at any risk, without your yes for each commit, answer its questions and waive its risks, size and rechecks. Set on a queued issue, it holds for the lane that starts from it. The verdict, the CI checks, a second review and people's threads hold a merge as before, and a repo whose `[risk] orchestrator` is "none" stays yours to merge. It ends when the lane is merged, done or cancelled. `on` is the owner's: an agent's session needs their yes. `off` is anyone's and works at once
 
 Usage: chaperone queue full-send [OPTIONS] <STATE> <LANE>
 
@@ -25,10 +25,7 @@ Options:
           [possible values: json, jsonl]
 
       --said <WORDS>
-          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
-
-      --asked <QUESTION>
-          In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner. A yes they gave in another chat, the UI or a terminal needs no flag: run the command as it is
 
   -h, --help
           Print help (see a summary with '-h')

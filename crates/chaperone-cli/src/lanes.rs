@@ -1033,10 +1033,15 @@ mod tests {
         for (key, name) in named {
             assert_eq!(lane_name(&key), name, "{key}");
         }
-        for bot in BOTS {
+        let runs = [
+            "lane-checks-26122911273-5d42fba5",
+            "lane-changes-2612291127-b0f137b7",
+        ];
+        assert_eq!(runs.len(), BOTS.len());
+        for (bot, run) in BOTS.iter().zip(runs) {
             let name = |at| lane_name(&run_key(&format!("owner/{long}"), bot, at));
             let one = name("2026-12-29T11:27:39.354Z");
-            assert_eq!(one, "lane-checks-26122911273-5d42fba5");
+            assert_eq!(one, run);
             assert_ne!(one, name("2026-12-29T11:27:39.355Z"));
         }
     }

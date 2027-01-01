@@ -1,4 +1,4 @@
-Queue a run of a bot in a repo: an ordinary lane, which needs no issue and no plan of the repo's orchestrator. The owner's: an agent's session needs --said or --asked
+Queue a run of a bot in a repo: an ordinary lane, which needs no issue and no plan of the repo's orchestrator. The owner's: an agent's session needs their yes
 
 Usage: chaperone bots run [OPTIONS] --repo <REPO> <ID>
 
@@ -10,6 +10,5 @@ Options:
       --machine <MACHINE>  The machine whose bots they are, by its name in machines.toml (default: this one; `list` then shows every machine's)
       --repo <REPO>        The repo it works in, owner/name or a path to a git checkout
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
-      --asked <QUESTION>   In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+      --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner. A yes they gave in another chat, the UI or a terminal needs no flag: run the command as it is
   -h, --help               Print help

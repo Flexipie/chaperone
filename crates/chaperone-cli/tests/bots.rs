@@ -1195,3 +1195,36 @@ fn a_run_proposes_one_issue_and_none_that_names_a_private_repo() {
     assert!(propose(&work, "t again").contains("\"created\": false"));
     assert_eq!(std::fs::read_to_string(s.path("created")).unwrap(), created);
 }
+
+/// Its asker closed both (#884), and the owner answered one of them after that.
+#[test]
+fn a_question_its_asker_closed_is_not_in_the_numbers_as_unanswered() {
+    let s = Setup::new();
+    merged(&s, "laptop", "me/diary", "DIARY-7");
+    let db = rusqlite::Connection::open(s.path("laptop/ledger.db")).unwrap();
+    let now = s.ledger().now().unwrap();
+    let add = |key: Option<String>, payload: Value| {
+        let sql = "INSERT INTO events (kind, actor_agent, idempotency_key, payload_json, at)
+            VALUES ('attention.recorded', 'orch-o-r', ?1, ?2, ?3)";
+        db.execute(sql, (key, payload.to_string(), &now)).unwrap();
+        db.last_insert_rowid()
+    };
+    let asked_and_closed = |note: &str| {
+        let asked = json!({"type": "asked", "by": "owner", "repo": "o/r", "note": note});
+        let id = add(None, asked);
+        let closed = json!({"type": "closed", "by": "orchestrator", "repo": "o/r", "answers": id, "note": "CI ran"});
+        add(Some(format!("attention:closed:{id}")), closed);
+        id
+    };
+    asked_and_closed("run CI again?");
+    let id = asked_and_closed("merge it?");
+    let answered = json!({"type": "answered", "by": "owner", "repo": "o/r", "answers": id});
+    add(None, answered);
+    let all = numbers(&s, "laptop");
+    let questions = all["machines"][0]["questions"].as_array().unwrap();
+    let of_repo = questions.iter().filter(|q| q["repo"] == "o/r");
+    let of_repo: Vec<_> = of_repo
+        .map(|q| (&q["question"], &q["answered_at"]))
+        .collect();
+    assert_eq!(of_repo, [(&json!("merge it?"), &json!(now))]);
+}

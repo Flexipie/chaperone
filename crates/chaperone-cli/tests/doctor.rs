@@ -157,3 +157,31 @@ fn doctor_names_tests_this_machine_can_run_none_of() {
     let clean = m.run(&["doctor"]);
     assert!(clean["data"]["repos"]["o/r"].is_string(), "{clean}");
 }
+
+#[test]
+fn doctor_finds_the_cargo_command_after_its_options() {
+    for options in [
+        &["--config", "net.offline=true"][..],
+        &["--color", "always"],
+        &["-Z", "unstable-options"],
+        &["-C", "crates"],
+        &["--explain", "E0308"],
+        &["+nightly", "-Z", "unstable-options", "-C", "crates"],
+        &["--color=always"],
+        &["-Zunstable-options"],
+        &["--locked", "-q"],
+    ] {
+        let doctor = |command: &[&str]| {
+            let argv = [&["cargo"], options, command].concat();
+            Machine::ready(&format!("[tests]\ncommands = [{argv:?}]\n"))
+        };
+        for command in [&["nextest", "run"][..], &[]] {
+            let clean = doctor(command).run(&["doctor"]);
+            assert_eq!(clean["ok"], true, "{options:?} {command:?}: {clean}");
+        }
+        let m = doctor(&["nextest", "run"]);
+        m.bin("cargo", "echo '    test  runs tests'");
+        let want = ["tool: o/r: cargo has no `nextest`"];
+        assert_eq!(m.found(), want, "{options:?}");
+    }
+}

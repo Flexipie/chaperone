@@ -46,7 +46,7 @@ pub enum BotsCmd {
     #[command(hide = true)]
     Send,
     /// Queue a run of a bot in a repo: an ordinary lane, which needs no issue and no plan of the
-    /// repo's orchestrator. The owner's: an agent's session needs --said or --asked
+    /// repo's orchestrator. The owner's: an agent's session needs their yes
     Run {
         /// The repo it works in, owner/name or a path to a git checkout
         #[arg(long)]
@@ -55,9 +55,9 @@ pub enum BotsCmd {
         bot: BotArgs,
     },
     /// Start no run of a bot on this machine until `bots resume`, in any repo; one that works goes
-    /// on. The owner's: an agent's session needs --said or --asked
+    /// on. The owner's: an agent's session needs their yes
     Pause(BotArgs),
-    /// Undo `bots pause`. The owner's: an agent's session needs --said or --asked
+    /// Undo `bots pause`. The owner's: an agent's session needs their yes
     Resume(BotArgs),
 }
 

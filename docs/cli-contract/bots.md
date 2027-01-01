@@ -4,7 +4,7 @@
 
 `bots numbers`: read, calls ssh. `--scan-reverts`: write, calls gh.
 
-`bots propose`: write, calls gh. Only the session of a run that reads every repo.
+`bots propose`: write, calls gh.
 
 `bots take`: write, no actor. Hidden.
 
