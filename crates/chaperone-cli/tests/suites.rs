@@ -708,3 +708,349 @@ fn what_waits_is_only_the_suites_not_run_on_the_lanes_commit_now() {
     s.suite("record", &s.report("pass"), &[]).unwrap();
     assert_eq!(wanted("macos"), json!([]));
 }
+
+const SHOWS: &str = "[ui]\npaths = [\"ui/**\"]\n[captures]\nneeds = { system = \"macos\" }\n\
+    command = [\"sh\", \"shoot.sh\"]\n";
+
+/// A lane whose commit changes `ui/home` from `old` to `new`, in a repo whose base profile names
+/// a command that pictures it.
+fn ui() -> Setup {
+    let mut s = Setup::of(&format!("{PROFILE}{SHOWS}"));
+    let d = s.dir.path().display().to_string();
+    let shoot = format!(
+        "cat \"$CHAPERONE_SCREENS\" >> {d}/asked; echo >> {d}/asked\n\
+         [ ! -e {d}/breaks ] || {{ echo the app did not open; exit 1; }}\n\
+         while [ -e {d}/slow ]; do sleep 0.05; done\n\
+         for n in $(grep -o '\"n\":[0-9]*' \"$CHAPERONE_SCREENS\" | cut -d: -f2); do\n\
+         {{ [ -e {d}/text ] || printf '\\211PNG\\r\\n\\032\\n'; cat ui/home; }} > \"$CHAPERONE_OUT/$n.png\"\ndone\n"
+    );
+    let wt = s.path("wt");
+    git(&wt, &["config", "user.name", "t"], &[]);
+    git(&wt, &["config", "user.email", "t@t"], &[]);
+    let global = std::fs::read_to_string(s.path("gitconfig")).unwrap();
+    let global = format!("{global}[user]\nname = t\nemail = t@t\n");
+    std::fs::write(s.path("gitconfig"), global).unwrap();
+    git(&wt, &["checkout", "-q", "main"], &[]);
+    std::fs::create_dir(wt.join("ui")).unwrap();
+    let files: &[(&str, &[u8])] = &[("ui/home", b"old"), ("shoot.sh", shoot.as_bytes())];
+    git(&wt, &["add", "."], files);
+    git(&wt, &["commit", "-qm", "app"], &[]);
+    git(&wt, &["push", "-q", "origin", "main"], &[]);
+    git(&wt, &["fetch", "-q", "origin"], &[]);
+    git(&wt, &["checkout", "-qB", "feat", "main"], &[]);
+    s.head = s.change("ui/home", "new");
+    let handoff = json!({"summary": "s", "status": "active", "next_action": "build"});
+    std::fs::write(s.path("handoff"), handoff.to_string()).unwrap();
+    let file = s.path("handoff").display().to_string();
+    s.on("server", &["work", "handoff", "1", &file]);
+    s
+}
+
+fn screens() -> Value {
+    json!([{"label": "Home", "open": "/home $(touch pwned)"},
+        {"label": "Level", "open": "/level", "new": true}])
+}
+
+impl Setup {
+    /// A commit of the lane's that GitHub does not have.
+    fn change(&self, file: &str, text: &str) -> String {
+        let wt = self.path("wt");
+        git(&wt, &["add", "."], &[(file, text.as_bytes())]);
+        git(&wt, &["commit", "-qm", text], &[]);
+        git(&wt, &["rev-parse", "HEAD"], &[])
+    }
+
+    fn captures(&self, args: &[&str]) -> Result<Value, String> {
+        let out = self.by(
+            "server",
+            "lane",
+            &[&["work", "captures", "1"], args].concat(),
+        );
+        let v = |of: &[u8]| serde_json::from_slice::<Value>(of).unwrap();
+        match out.status.success() {
+            true => Ok(v(&out.stdout)["data"].take()),
+            false => Err(v(&out.stderr)["error"]["message"].as_str().unwrap().into()),
+        }
+    }
+
+    fn ask(&self) -> Value {
+        let file = self.path("screens");
+        std::fs::write(&file, json!({"screens": screens()}).to_string()).unwrap();
+        self.captures(&[file.to_str().unwrap()]).unwrap()["capture_ask"].take()
+    }
+
+    /// The laptop's timer: whether it began to make captures.
+    fn begins(&self) -> bool {
+        let out = self.command("laptop", &["queue", "run"]).output().unwrap();
+        let did = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+        let did = &did["data"]["captures"];
+        assert!(did["error"].is_null(), "{did}");
+        did["started"].is_object()
+    }
+
+    fn ends(&self) {
+        let until = Instant::now() + Duration::from_secs(60);
+        let taken = |board: Value| {
+            let mut all = board.as_object().into_iter().flatten();
+            all.any(|(id, e)| id.starts_with("captures") && e["taken"].is_object())
+        };
+        while taken(self.board()) {
+            assert!(Instant::now() < until, "it never ended: {}", self.board());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn stored(&self) -> Option<chaperone_core::captures::Captures> {
+        let ledger = Ledger::open(&self.path("server/ledger.db")).unwrap();
+        ledger.lane_captures(1).unwrap()
+    }
+
+    fn page(&self) -> String {
+        String::from_utf8(self.by("server", "owner", &["lane", "1"]).stdout).unwrap()
+    }
+}
+
+#[test]
+fn a_lane_with_no_simulator_gets_its_captures_from_a_mac() {
+    let s = ui();
+    for why in ["This machine has no Simulator", "there is no emulator"] {
+        let no = s.captures(&["--none", why]).unwrap_err();
+        assert!(no.contains("is no reason") && no.contains("`open`"), "{no}");
+    }
+    // The base branch's command runs, not the lane's.
+    let profile = format!("{PROFILE}{}", SHOWS.replace("shoot.sh", "mine.sh"));
+    s.change(".chaperone/profile.toml", &profile);
+    let head = s.change("mine.sh", "exit 1");
+    let ask = s.ask();
+    assert_eq!(ask["at"], json!(head));
+    let waits = "needs a Mac, and none is awake (none has asked yet)";
+    assert!(s.page().contains(waits), "{}", s.page());
+    assert!(s.lane()["why"].as_str().unwrap().contains(waits));
+
+    assert!(s.begins());
+    s.ends();
+    let got = s.stored().unwrap();
+    assert_eq!((&got.at, &got.shows, &got.reason), (&head, &head, &None));
+    let commit = got.commit.unwrap();
+    let pictures = got.files.iter().map(|f| {
+        let held = Command::new("git")
+            .arg("-C")
+            .arg(s.path("github"))
+            .args(["show", &format!("captures/feat:{}", f.path)])
+            .output()
+            .unwrap();
+        let held = String::from_utf8_lossy(&held.stdout).into_owned();
+        assert_eq!(
+            f.url,
+            format!("https://github.com/o/r/blob/{commit}/{}", f.path)
+        );
+        (f.said(), held.lines().last().unwrap().to_string())
+    });
+    let pictures: Vec<_> = pictures.collect();
+    let want = [
+        ("Home, before", "old"),
+        ("Home, after", "new"),
+        ("Level, after", "new"),
+    ];
+    assert_eq!(pictures, want.map(|(a, b)| (a.to_string(), b.to_string())));
+    let asked = std::fs::read_to_string(s.path("asked")).unwrap();
+    let asked: Vec<Value> = asked
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(asked.len(), 2, "one run on each commit: {asked:?}");
+    assert_eq!(
+        asked[0].as_array().unwrap().len(),
+        1,
+        "a new screen has no before"
+    );
+    assert_eq!(asked[1][0]["open"], screens()[0]["open"]);
+    assert!(!s.begins(), "they are made once");
+    assert!(!s.page().contains("its captures of"), "{}", s.page());
+}
+
+#[test]
+fn captures_that_could_not_be_made_name_the_machine_and_are_no_capture() {
+    for (how, says) in [
+        ("breaks", "the captures command failed on "),
+        ("text", "no before of Home: "),
+    ] {
+        let s = ui();
+        s.ask();
+        std::fs::write(s.path(how), "").unwrap();
+        assert!(s.begins());
+        s.ends();
+        assert_eq!(s.stored(), None);
+        let page = s.page();
+        let why = format!("no machine made its captures: laptop: {says}");
+        assert!(page.contains(&why), "{page}");
+        if how == "breaks" {
+            let log = page.split("evidence show ").nth(1).unwrap();
+            let log = log.split('`').next().unwrap();
+            let log = s.by("server", "lane", &["evidence", "show", log]);
+            assert!(String::from_utf8_lossy(&log.stdout).contains("the app did not open"));
+        }
+        assert!(!s.begins(), "it is not tried again by itself");
+        std::fs::remove_file(s.path(how)).unwrap();
+        s.ask();
+        assert!(s.begins());
+        s.ends();
+        assert_eq!(s.stored().unwrap().files.len(), 3);
+    }
+}
+
+#[test]
+fn a_command_the_merge_base_does_not_have_goes_back_to_the_lane() {
+    let s = ui();
+    let wt = s.path("wt");
+    git(&wt, &["checkout", "-q", "main"], &[]);
+    let profile = format!(
+        "{PROFILE}{}",
+        SHOWS.replace("\"sh\", \"shoot.sh\"", "\"./later.sh\"")
+    );
+    s.change(".chaperone/profile.toml", &profile);
+    git(&wt, &["push", "-q", "origin", "main"], &[]);
+    git(&wt, &["fetch", "-q", "origin"], &[]);
+    git(&wt, &["checkout", "-q", "feat"], &[]);
+    s.ask();
+    assert!(s.begins());
+    s.ends();
+    let page = s.page();
+    assert!(
+        page.contains("no machine made its captures: laptop: on "),
+        "{page}"
+    );
+    assert!(!s.begins(), "only the lane can change that");
+}
+
+#[test]
+fn an_ask_is_stored_without_the_space_around_its_lines() {
+    let s = ui();
+    let file = s.path("screens");
+    let screens = json!({"screens": [{"label": " Home\n", "open": "\t/home\n"}]});
+    std::fs::write(&file, screens.to_string()).unwrap();
+    let ask = s.captures(&[file.to_str().unwrap()]).unwrap()["capture_ask"].take();
+    let screen = &ask["screens"][0];
+    assert_eq!(
+        (&screen["label"], &screen["open"]),
+        (&json!("Home"), &json!("/home"))
+    );
+}
+
+#[test]
+fn a_machine_makes_one_capture_at_a_time_beside_a_suite() {
+    let s = ui();
+    let suite = std::fs::File::create(s.path("laptop/ledger.db.suite-run.lock")).unwrap();
+    suite.lock().unwrap();
+    std::fs::write(s.path("slow"), "").unwrap();
+    s.ask();
+    assert!(s.begins());
+    let until = Instant::now() + Duration::from_secs(30);
+    while !s.path("asked").exists() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(s.page().contains("runs on laptop"), "{}", s.page());
+    // Asked again meanwhile: the first run's answer is not taken for it.
+    let head = s.change("ui/home", "newer");
+    s.ask();
+    assert!(!s.begins());
+    std::fs::remove_file(s.path("slow")).unwrap();
+    let lock = std::fs::File::create(s.path("laptop/ledger.db.captures-run.lock")).unwrap();
+    lock.lock().unwrap();
+    drop(lock);
+    assert_eq!(s.stored(), None);
+    assert!(s.begins());
+    let until = Instant::now() + Duration::from_secs(30);
+    while s.stored().is_none() {
+        assert!(Instant::now() < until, "{}", s.board());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(s.stored().unwrap().shows, head);
+}
+
+#[test]
+fn captures_hold_for_a_later_commit_with_the_same_ui_only() {
+    let s = ui();
+    let asked = s.head.clone();
+    s.ask();
+    let later = s.change("a.rs", "two");
+    assert!(s.begins());
+    s.ends();
+    let got = s.stored().unwrap();
+    assert_eq!((got.at, got.shows), (later, asked));
+    s.change("ui/home", "newer");
+    s.ask();
+    s.change("ui/home", "newest");
+    assert!(!s.begins(), "they would show a UI the lane no longer has");
+    assert!(!s.page().contains("its captures of"), "{}", s.page());
+}
+
+#[test]
+fn a_mac_that_sleeps_is_named_however_long_it_sleeps() {
+    let s = ui();
+    std::fs::write(s.path("breaks"), "").unwrap();
+    s.ask();
+    let offer = |ask: &Value, error: Value| {
+        let job = json!({"work_id": 1, "repo": "o/r", "head": ask["at"], "suite": "captures",
+            "ask": ask});
+        let machine = json!({"name": "laptop", "system": "macos"});
+        let offer = json!({"machine": machine, "free": false, "jobs": [job], "running": null});
+        s.suite("offer", &offer, &[]).unwrap();
+        if !error.is_null() {
+            let report = json!({"job": job, "machine": machine, "error": error});
+            s.suite("record", &report, &[]).unwrap();
+        }
+    };
+    let ask = s.ask();
+    offer(&ask, Value::Null);
+    s.earlier(60 * 30);
+    s.change("ui/home", "newer");
+    let ask = s.ask();
+    let page = s.page();
+    assert!(
+        page.contains("needs a Mac, and none is awake (laptop last asked 1d ago)")
+            || page.contains("needs a Mac, and none is awake (laptop last asked 30h ago)"),
+        "{page}"
+    );
+    offer(&ask, json!("git fetch: no route to host"));
+    let page = s.page();
+    let why = "could not be run: laptop: git fetch: no route to host";
+    assert!(page.contains(why), "{page}");
+    assert_eq!(s.stored(), None);
+}
+
+#[test]
+fn a_mac_takes_no_ask_that_names_more_than_screens() {
+    let s = ui();
+    let ask: chaperone_core::captures::Ask = serde_json::from_value(s.ask()).unwrap();
+    let ledger = Ledger::open(&s.path("server/ledger.db")).unwrap();
+    let lane = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    let store = |change: &dyn Fn(&mut chaperone_core::captures::Ask)| {
+        let mut ask = ask.clone();
+        change(&mut ask);
+        ledger
+            .work_capture_ask(&lane, 1, &ask, false)
+            .unwrap()
+            .unwrap();
+    };
+    store(&|a| a.branch = "captures/x:refs/heads/main".into());
+    assert!(!s.begins());
+    store(&|a| a.branch = "main".into());
+    assert!(!s.begins());
+    store(&|a| a.before = "--upload-pack=x".into());
+    assert!(!s.begins());
+    store(&|a| a.screens[0].open = "/home\nrm".into());
+    assert!(!s.begins());
+    store(&|a| a.screens[0].open = "/home\n".into());
+    assert!(!s.begins());
+    store(&|_| {});
+    // An older chaperone there asks for suites alone.
+    let old = s.on("server", &["suite", "wanted", "--system=macos"]);
+    assert!(!old.to_string().contains("captures"), "{old}");
+    assert!(s.begins());
+    s.ends();
+}

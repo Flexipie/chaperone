@@ -50,7 +50,7 @@ starts `Chaperone (` says to do next, do.
    card. Give the parts you know. The card's `solution` is what changes for the owner, not how it is built, `effects.users`
    who notices it. Store all of it again when a part changes, and whole before `verify`. Where the base
    profile has `[ui]` and you change the UI, also `chaperone work captures $2 <file>` (form: `--help`), again after each later
-   UI change.
+   UI change. No simulator here: name the screens with `open`, before you verify, and another machine makes them meanwhile.
 6. Your smoke is `smoke-$2.sh`, uncommitted at the worktree root. For a bug, record it failing before the fix:
    `chaperone check record --work $2 --check smoke --head <sha> --outcome ran --run smoke-$2.sh`.
 7. Run only the tests that touch the change, as `chaperone slot run -- <command>`; `verify` runs them all.

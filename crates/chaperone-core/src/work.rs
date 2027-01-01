@@ -34,7 +34,7 @@ pub use self::step::{
     WAITS_FOR_CI, may_wait_for_ci, now_line, step_name, waits_for,
 };
 use crate::bots;
-use crate::captures::Captures;
+use crate::captures::{Ask, Captures};
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
 use crate::full_send;
@@ -644,6 +644,16 @@ impl Ledger {
         self.say(actor, id, ("captures", captures), dry_run)
     }
 
+    pub fn work_capture_ask(
+        &self,
+        actor: &Actor,
+        id: i64,
+        ask: &Ask,
+        dry_run: bool,
+    ) -> Checked<WorkItem> {
+        self.say(actor, id, ("capture_ask", ask), dry_run)
+    }
+
     fn say(
         &self,
         actor: &Actor,
@@ -669,18 +679,25 @@ impl Ledger {
     }
 
     pub fn lane_captures(&self, id: i64) -> Result<Option<Captures>, LedgerError> {
-        self.newest_said(id, "$.captures")
+        self.newest_said(id, "$.captures", "$.captures")
+    }
+
+    /// The lane's open ask for captures: what it stores later, files or a reason, ends it.
+    pub fn lane_capture_ask(&self, id: i64) -> Result<Option<Ask>, LedgerError> {
+        self.newest_said(id, "$.capture_ask", "$.captures")
     }
 
     pub fn lane_words(&self, id: i64) -> Result<Option<Words>, LedgerError> {
-        self.newest_said(id, "$.words")
+        self.newest_said(id, "$.words", "$.words")
     }
 
-    /// At `field` of the lane's `lane.updated` events since it was last reopened.
+    /// At `field` of the lane's `lane.updated` events since it was last reopened, unless a later
+    /// one has `ended`.
     fn newest_said<T: DeserializeOwned>(
         &self,
         id: i64,
         field: &str,
+        ended: &str,
     ) -> Result<Option<T>, LedgerError> {
         let newest: Option<String> = self
             .conn()
@@ -690,8 +707,11 @@ impl Ledger {
                    AND json_extract(payload_json, ?2) IS NOT NULL
                    AND id > coalesce((SELECT max(id) FROM events
                      WHERE lane_id = ?1 AND kind = 'lane.reopened'), 0)
+                   AND id >= coalesce((SELECT max(id) FROM events
+                     WHERE lane_id = ?1 AND kind = 'lane.updated'
+                       AND json_extract(payload_json, ?3) IS NOT NULL), 0)
                  ORDER BY id DESC LIMIT 1",
-                rusqlite::params![id, field],
+                rusqlite::params![id, field, ended],
                 |r| r.get(0),
             )
             .optional()?;

@@ -28,14 +28,14 @@ A session open while it changes `hooks.json` keeps the old hooks: `inbox` and `d
 stops a session for its account, and `tool-batch` and `stop` in a bot's run. No actor. Hidden. The plugin sends `pre-bash` every Bash command. It denies a merge by gh in plain
 form, to stop a mistake: every other way to build one is open. A lane that is done or cancelled keeps `pre-bash`.
 
-`suite wanted`: read; what `queue run` on another machine asks before it offers, `{items: [{work_id, repo, head, suite, needs}]}`.
-Hidden.
+`suite wanted`: read; asked by another machine's `queue run` before it offers, `{items: [{work_id, repo, head, suite, needs}]}`.
+`--captures`: the asks. Hidden.
 
-`suite offer`: write, no event; JSON on stdin. Only from another machine's chaperone, as the owner. No actor. Hidden.
+`suite offer`: write, no event; JSON on stdin. Only another machine's chaperone, as the owner. No actor. Hidden.
 
-`suite record`: write; JSON on stdin. As `suite offer`; the event's actor is `queue`, `run`. No actor. Hidden.
+`suite record`: write; JSON on stdin. As `suite offer`; the event's actor is `queue`, `run` (captures: holder). No actor. Hidden.
 
-`suite run`: internal, `queue run` starts it as a process of its own; no ledger, writes `clones/`, `checkouts/suite` and
-`targets/suite-*` beside it, calls git, gh and ssh. Hidden.
+`suite run`: internal, a process of `queue run`; no ledger, writes `clones/`, `checkouts/`,
+`targets/suite-*` beside it, calls git, gh and ssh. Hidden. `[captures]`: `Shoot` in `worktree.rs`.
 
-`reread-machines`: internal, another command starts it as a process of its own. Hidden.
+`reread-machines`: internal, a process of another command. Hidden.

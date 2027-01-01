@@ -171,6 +171,10 @@ pub fn rows(
             row["lane"] = json!("in review");
             row["why"] = json!(format!("{state}: {why}"));
         }
+        if let Some(at) = suites::captures_said(ledger, w)? {
+            let why = row["why"].as_str().filter(|why| !why.is_empty());
+            row["why"] = json!(why.map_or(at.clone(), |why| format!("{why}; {at}")));
+        }
         let gone = agents.is_some() && row["agent"].is_null();
         let asks = w.next_action.as_deref().unwrap_or_default();
         let waits = matches!(w.status.as_str(), "claimed" | "active") && w.lease_state == "active";

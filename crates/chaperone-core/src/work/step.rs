@@ -34,6 +34,8 @@ pub struct CiWait {
     pub from: i64,
     pub head: String,
     pub mins: i64,
+    /// Without the time another machine took for the lane's captures: what [`CI_MINS`] is held to.
+    pub waited: i64,
     /// Why it cannot end green, and since when, while no agent could be told.
     pub untold: Option<(String, String)>,
 }
@@ -158,7 +160,10 @@ pub(super) fn progress(
         "done" => "done",
         "queued" => "queued",
         _ if ready => "ready",
-        _ if ci_wait.as_ref().is_some_and(|c| c.mins < CI_MINS) => WAITS_FOR_CI,
+        // An untold one waits for someone to come, not for CI.
+        _ if (ci_wait.as_ref()).is_some_and(|c| c.waited < CI_MINS && c.untold.is_none()) => {
+            WAITS_FOR_CI
+        }
         s if reviews > 0 || s == "review" => "in review",
         _ if checked => "checking",
         _ if planned => "building",
@@ -242,14 +247,38 @@ pub(super) fn ci_wait(
             from: r.get(0)?,
             head: r.get(1)?,
             mins: r.get(2)?,
+            waited: r.get(2)?,
             untold: r.get::<_, Option<String>>(3)?.zip(r.get(4)?),
         })
     });
     let found = found.optional()?;
     Ok(match found {
         Some(wait) if ends_ci_wait(conn, w.id, wait.from)? => None,
-        found => found,
+        Some(mut wait) => {
+            if let Some(since) = since_captures(conn, w.id, now)? {
+                wait.waited = wait.waited.min(since);
+            }
+            Some(wait)
+        }
+        None => None,
     })
+}
+
+/// The minutes since the lane last stored captures, 0 while another machine is to make them.
+fn since_captures(conn: &Connection, work: i64, now: &str) -> Result<Option<i64>, LedgerError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT CASE WHEN json_type(payload_json, '$.captures') IS NOT NULL
+                     THEN (unixepoch(?2) - unixepoch(at)) / 60
+                     WHEN payload_json->>'$.capture_ask.failed' IS NULL THEN 0 END
+           FROM events WHERE lane_id = ?1 AND kind = 'lane.updated'
+            AND (json_type(payload_json, '$.captures') IS NOT NULL
+              OR json_type(payload_json, '$.capture_ask') IS NOT NULL)
+            AND id > coalesce((SELECT max(id) FROM events
+              WHERE lane_id = ?1 AND kind = 'lane.reopened'), 0)
+          ORDER BY id DESC LIMIT 1",
+    )?;
+    let since = stmt.query_row(params![work, now], |r| r.get(0));
+    Ok(since.optional()?.flatten())
 }
 
 impl Ledger {

@@ -216,16 +216,23 @@ pub enum WorkCmd {
     },
     /// Store and push what a lane's UI change looks like, or why nothing shows it
     ///
-    /// The JSON: {`screens`: [{`label`, `before`, `after`, `new`, `moves`}]}, `before` and `after` each
+    /// The JSON: {`screens`: [{`label`, `before`, `after`, `open`, `new`, `moves`}]}, `before` and `after` each
     /// the path of a picture (png, jpg, webp) or a video (mp4, mov, webm), kept out of the lane's
     /// commits. A changed screen has both, one with `new` true only `after`. A video needs `moves`,
     /// what moves: where nothing does, give a picture. Only made-up data on the screens.
+    ///
+    /// Where this machine has no simulator, give each screen `open` in place of both: one line that
+    /// the command of the base profile's `[captures]` reads, such as a route. A machine that has one
+    /// makes the files from the merge base and from the lane's commit, which is pushed for it to
+    /// fetch. Ask as soon as the UI is done and go on: `verify` runs beside it, and the lane is ready
+    /// once they are there. `lane` says which machine has it. One whose command failed is not run
+    /// again until the lane asks again, as it does after a later UI change.
     ///
     /// The files alone are pushed, in a commit of their own to `captures/<the lane's branch>`, never
     /// with force: this needs no yes of the owner's. The newest stand, on the card and in the PR text.
     /// Where the base profile's `[ui] paths` names a file the lane changes, it is not ready without
     /// captures or a reason, and a later UI change of its own asks for new ones; a merge of the base
-    /// does not. A reason keeps the captures of an earlier commit beside it, and withdraws those of this one. That this machine cannot make them is no reason. Refused in a repo with no `[ui]`
+    /// does not. A reason keeps the captures of an earlier commit beside it, and withdraws those of this one. One that blames this machine or a simulator is refused. Refused in a repo with no `[ui]`
     Captures {
         id: i64,
         /// Path to the JSON, or - for stdin; omit to read stdin

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use chaperone_core::captures::Ask;
 use chaperone_core::checks::AttentionInput;
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Ledger, LedgerError, lock_lane};
@@ -18,6 +19,7 @@ use chaperone_core::work::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::captured;
 use crate::checks::{ask_words, harness_git, pr_of, pr_open, refuse, rewrite_body, run_input};
 use crate::lanes::{check_state, herdr_agents, no_machine, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
@@ -143,6 +145,7 @@ pub fn start(
         return Ok(json!({"did": "nothing", "why": format!("{head} is already {is}")}));
     }
     let open = || -> Result<Value, CliError> {
+        captured::end_stale(ledger, item, head, actor)?;
         let how = (title, false, ci_fix);
         let Outcome::One(opened) = pr_open(ledger, db, work, how, Path::new("gh"), actor)? else {
             return Err(CliError::Internal("it printed no result".into()));
@@ -482,6 +485,28 @@ fn one_lane(
         }
         ci => ci,
     };
+    let ask = captured::open(ledger, item, &wait.head)?;
+    let ci = match (ci, ask) {
+        (
+            Ci::Green(_) | Ci::Waits(_),
+            Some(Ask {
+                failed: Some(why), ..
+            }),
+        ) => {
+            let why = format!(
+                "no machine made its captures: {why}. `chaperone work captures {id} <file>` asks \
+                 again or gives the files"
+            );
+            Ci::Red(why, Failed::default())
+        }
+        // However long the machine sleeps, the lane can do nothing about it.
+        (Ci::Green(_), Some(ask)) => {
+            let at = suites::captures_at(ledger, item, &ask)?;
+            return Ok(("waits", format!("CI is green; {at}")));
+        }
+        (Ci::Waits(why), Some(_)) => return Ok(("waits", why)),
+        (ci, _) => ci,
+    };
     let mut job = None;
     let mut flake_left = false;
     let late = |why: &str| format!("{LATE} {CI_MINS} minutes: {why}");
@@ -513,11 +538,11 @@ fn one_lane(
         Ci::Lost(lost) => {
             let at = (pr, &*wait.head, Some(wait.from));
             match rerun_lost(ledger, item, &holder, at, &lost)? {
-                ("waits", why) if wait.mins >= CI_MINS => late(&why),
+                ("waits", why) if wait.waited >= CI_MINS => late(&why),
                 did => return Ok(did),
             }
         }
-        Ci::Waits(why) if wait.mins < CI_MINS => return Ok(("waits", why)),
+        Ci::Waits(why) if wait.waited < CI_MINS => return Ok(("waits", why)),
         Ci::Waits(why) => late(&why),
         Ci::Red(why, failed) => {
             job = failed.jobs.first().and_then(|j| j.id);
@@ -727,7 +752,7 @@ fn rerun(
     let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
     let known = flakes(Path::new("git"), wt, Instant::now() + GIT_TIMEOUT);
     let known = known.map_err(|e| said(e.into()))?;
-    let waits = failed.running && wait.mins < CI_MINS;
+    let waits = failed.running && wait.waited < CI_MINS;
     let mut names = Vec::new();
     for job in &failed.jobs {
         match flake(&known, pr, job) {

@@ -46,6 +46,9 @@ laptop alone, so a personal repo cannot land on the shared server by mistake.
   GitHub has it. It does run the PR's code as the owner with no sandbox, as a lane there does. The result is taken only from
   another machine's call (`CHAPERONE_LOCAL`) as the owner, never from a session that has held the lane. Whoever has the
   owner's account on the server can still write one, as they can write the ledger.
+- The captures of a UI change (#896) go that way too, with two differences. The server's lane is not ready yet: the laptop runs its
+  commit before the review, as waiting for it would cost the time the review takes. And the ask carries words of the lane, which
+  screen to open: the laptop checks that they are lines, and gives them to the base branch's command in a file, as data.
 - A bot on the server may compare the lanes of both (#895): while one that does is on there, the laptop's timer sends its numbers, to a file beside the
   server's ledger. Of a repo that may not run there it sends no name and no text.
 - A decision of the owner's (#839) is kept by one machine: one for a repo by the first other machine the repo may run on, one

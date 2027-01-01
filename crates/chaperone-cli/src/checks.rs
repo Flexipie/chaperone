@@ -2371,7 +2371,7 @@ fn carry_approval(
 /// Whether a commit of the lane's own since `from` changes a file that `is` one: of a merge of
 /// `base`, only what the lane resolved by hand. A `from` the lane dropped, and a log that fails or is cut,
 /// changes some.
-fn own_change_since(
+pub(crate) fn own_change_since(
     wt: &Path,
     from: &str,
     base: &str,

@@ -1548,6 +1548,26 @@ fn a_ui_change_needs_captures_that_still_show_it() {
     let why = at_diff(&lane).unwrap();
     assert!(why.contains("are gone"), "{why}");
 
+    let ask = |failed: Value| {
+        let ask = json!({"at": git(&lane.wt, &["rev-parse", "HEAD"], &[]), "before": first,
+            "branch": "captures/feat", "screens": [], "needs": {}, "failed": failed});
+        let who = chaperone_core::ledger::Actor {
+            agent: Some("lane".into()),
+            session: Some("lane".into()),
+        };
+        let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
+        let ask = serde_json::from_value(ask).unwrap();
+        ledger
+            .work_capture_ask(&who, 1, &ask, false)
+            .unwrap()
+            .unwrap();
+    };
+    ask(Value::Null);
+    assert_eq!(at_diff(&lane), None, "another machine makes them again");
+    ask(json!("laptop: it failed"));
+    let why = at_diff(&lane).unwrap();
+    assert!(why.contains("laptop: it failed"), "{why}");
+
     let none = ["work", "captures", "1", "--none", "only a comment changed"];
     assert_eq!(lane.run("lane", &none).0, 0);
     assert_eq!(at_diff(&lane), None);
@@ -1727,4 +1747,19 @@ fn captures_go_by_the_profile_github_has() {
     git(&lane.wt, &["checkout", "-q", "feat"], &[]);
     let (code, out) = lane.run("lane", &["work", "captures", "1", "--none", "why"]);
     assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_file_github_would_not_take_is_refused_before_the_push() {
+    let lane = ui_lane(UI);
+    let big = lane.dir.path().join("a.png");
+    let file = std::fs::OpenOptions::new().write(true).open(&big).unwrap();
+    file.set_len((50 << 20) + 1).unwrap();
+    let (code, out) = capture(&lane, json!([{"label": "Home", "after": big, "new": true}]));
+    assert_ne!(code, 0, "{out}");
+    assert!(out.to_string().contains("larger than 50 MB"), "{out}");
+    let (code, out) = capture(&lane, json!([{"label": "Home", "open": "/home"}]));
+    assert_ne!(code, 0, "{out}");
+    assert!(out.to_string().contains("no `[captures]`"), "{out}");
+    assert_eq!(capture_tip(&lane), "");
 }

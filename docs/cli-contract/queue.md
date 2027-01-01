@@ -24,11 +24,11 @@ owner by default; `on` is the owner's: no lane and no orchestrator without their
 
 `queue resume`: write, `--dry-run`; with `--orchestrator` starts `wake-orchestrator`. The owner by default.
 
-`queue run`: write, calls spawn, herdr and gh (starts `check run high-risk-review` in a process of its own for a ready high-risk
+`queue run`: write, calls spawn, herdr and gh (starts `check run high-risk-review` for a ready high-risk
 lane, hands off lanes that wait for CI, reruns known flakes, and jobs that never got a machine there and on ready lanes; prompts a
-ready lane whose suite failed on a Mac; records how CI ended on a merged PR's commit, `red:` in `brief` when a
+ready lane whose suite failed on a Mac; records how CI ended on a merged PR's commit, `red:` in `brief` if a
 job failed), and over ssh offers to run the suites other machines' ready lanes need
-(`suites`: which it started; `errors`: which machine did not answer, why). Hidden.
+(`suites`: those started; `errors`: who did not answer, why); `captures` alike. Hidden.
 Queues the due bots, starts `bots send`.
 
 `issues`: read, no cursor, with `source_freshness`; calls gh or daisy-cli.
