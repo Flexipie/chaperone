@@ -8487,3 +8487,28 @@ fn verify_goes_on_beside_open_captures_and_the_ready_handoff_waits_for_them() {
         );
     }
 }
+
+#[test]
+fn a_hung_ci_wakes_a_lane_that_dropped_the_ui_change_it_asked_captures_of() {
+    let lane = tail_lane_on("[ui]\npaths = [\"lib.rs\"]\n");
+    let ask = json!({"at": lane.head(), "before": "b".repeat(40), "branch": "captures/feat",
+        "screens": [], "needs": {"system": "macos", "tools": []}, "failed": null});
+    let ledger = Ledger::open(&lane.db).unwrap();
+    let ask = serde_json::from_value(ask).unwrap();
+    let stored = ledger.work_capture_ask(&actor("lane", "lane"), 1, &ask, false);
+    stored.unwrap().unwrap();
+    let files: &[(&str, &[u8])] = &[("lib.rs", b"a\n"), ("other.rs", b"o\n")];
+    git(&lane.wt, &["add", "lib.rs", "other.rs"], files);
+    git(&lane.wt, &["commit", "-qm", "no ui"], &[]);
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    lane.words();
+    let out = lane.hands_off();
+    assert_eq!(out["hand_off"]["did"], "waits for CI", "{out}");
+    lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
+    assert_eq!(lane.queue_run(), "waits");
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    let sql = "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', at, '-61 minutes')";
+    conn.execute(sql, []).unwrap();
+    assert_eq!(lane.queue_run(), "woken");
+}

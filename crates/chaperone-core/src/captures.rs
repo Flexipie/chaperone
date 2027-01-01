@@ -73,7 +73,8 @@ pub struct Ask {
     pub screens: Vec<Wanted>,
     /// The `needs` of the base profile's `[captures]`.
     pub needs: Value,
-    /// The machine whose run of the command failed, and how. No other run follows.
+    /// The machine whose run of the command failed, and how, or that the lane's UI changed since. No
+    /// other run follows.
     pub failed: Option<String>,
 }
 

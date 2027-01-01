@@ -145,6 +145,7 @@ pub fn start(
         return Ok(json!({"did": "nothing", "why": format!("{head} is already {is}")}));
     }
     let open = || -> Result<Value, CliError> {
+        captured::end_stale(ledger, item, head, actor)?;
         let how = (title, false, ci_fix);
         let Outcome::One(opened) = pr_open(ledger, db, work, how, Path::new("gh"), actor)? else {
             return Err(CliError::Internal("it printed no result".into()));

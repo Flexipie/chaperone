@@ -305,6 +305,25 @@ pub fn open(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<Option<Ask>,
     })
 }
 
+/// Ends an ask that `head`, whose wait for CI starts, has another UI than: no machine answers it,
+/// so the wait would never be over.
+pub fn end_stale(
+    ledger: &Ledger,
+    item: &WorkItem,
+    head: &str,
+    actor: &Actor,
+) -> Result<(), CliError> {
+    let ask = ledger.lane_capture_ask(item.id)?;
+    let Some(mut ask) = ask.filter(|a| a.failed.is_none()) else {
+        return Ok(());
+    };
+    if !holds(item, &ask, head)? {
+        ask.failed = Some(format!("the lane's UI changed by {}", short(head)));
+        ledger.work_capture_ask(actor, item.id, &ask, false)??;
+    }
+    Ok(())
+}
+
 /// The repo of `item`'s captures, and their branch.
 fn place(item: &WorkItem) -> Result<(String, String), CliError> {
     match (&item.repo_slug, &item.branch) {

@@ -236,6 +236,8 @@ fn since_captures(conn: &Connection, work: i64, now: &str) -> Result<Option<i64>
            FROM events WHERE lane_id = ?1 AND kind = 'lane.updated'
             AND (json_type(payload_json, '$.captures') IS NOT NULL
               OR json_type(payload_json, '$.capture_ask') IS NOT NULL)
+            AND id > coalesce((SELECT max(id) FROM events
+              WHERE lane_id = ?1 AND kind = 'lane.reopened'), 0)
           ORDER BY id DESC LIMIT 1",
     )?;
     let since = stmt.query_row(params![work, now], |r| r.get(0));
