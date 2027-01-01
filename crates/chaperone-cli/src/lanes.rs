@@ -163,8 +163,9 @@ pub fn rows(
             row["lane"] = json!("in review");
             row["why"] = json!(format!("{state}: {why}"));
         }
-        if let Some(at) = suites::captures_said(ledger, w)? {
-            let waits = l.progress.ci_wait.is_some();
+        if let Some((at, failed)) = suites::captures_said(ledger, w)? {
+            let wait = l.progress.ci_wait.as_ref();
+            let waits = !failed && wait.is_some_and(|c| c.untold.is_none());
             row["lane"] = if waits {
                 json!("working")
             } else {

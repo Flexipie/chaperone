@@ -1558,6 +1558,26 @@ fn a_ui_change_needs_captures_that_still_show_it() {
     let why = at_diff(&lane).unwrap();
     assert!(why.contains("are gone"), "{why}");
 
+    let ask = |failed: Value| {
+        let ask = json!({"at": git(&lane.wt, &["rev-parse", "HEAD"], &[]), "before": first,
+            "branch": "captures/feat", "screens": [], "needs": {}, "failed": failed});
+        let who = chaperone_core::ledger::Actor {
+            agent: Some("lane".into()),
+            session: Some("lane".into()),
+        };
+        let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
+        let ask = serde_json::from_value(ask).unwrap();
+        ledger
+            .work_capture_ask(&who, 1, &ask, false)
+            .unwrap()
+            .unwrap();
+    };
+    ask(Value::Null);
+    assert_eq!(at_diff(&lane), None, "another machine makes them again");
+    ask(json!("laptop: it failed"));
+    let why = at_diff(&lane).unwrap();
+    assert!(why.contains("laptop: it failed"), "{why}");
+
     let none = ["work", "captures", "1", "--none", "only a comment changed"];
     assert_eq!(lane.run("lane", &none).0, 0);
     assert_eq!(at_diff(&lane), None);

@@ -33,9 +33,9 @@ form, to stop a mistake: every other way to build one is open. A lane that is do
 
 `suite offer`: write, no event; JSON on stdin. Only from another machine's chaperone, as the owner. No actor. Hidden.
 
-`suite record`: write; JSON on stdin. As `suite offer`; the event's actor is `queue`, `run`. No actor. Hidden.
+`suite record`: write; JSON on stdin. As `suite offer`; the event's actor is `queue`, `run` (captures: the holder). No actor. Hidden.
 
-`suite run`: internal, `queue run` starts it as a process of its own; no ledger, writes `clones/`, `checkouts/suite` and
+`suite run`: internal, a process of `queue run`; no ledger, writes `clones/`, `checkouts/`,
 `targets/suite-*` beside it, calls git, gh and ssh. Hidden. `[captures]`: `Shoot` in `worktree.rs`.
 
 `reread-machines`: internal, another command starts it as a process of its own. Hidden.

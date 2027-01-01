@@ -159,10 +159,10 @@ fn ask_for(
             new,
             moves,
         } => Ok(Wanted {
-            label,
-            open,
+            label: label.trim().into(),
+            open: open.trim().into(),
             new,
-            moves,
+            moves: moves.map(|m| m.trim().into()),
         }),
         s => Err(refuse(format!(
             "{}: a screen has `open` or files, and all screens the same",
@@ -192,10 +192,17 @@ pub fn check(ask: &Ask) -> Result<(), CliError> {
         return Err(refuse(format!("give 1 to {SCREENS} screens")));
     }
     for s in &ask.screens {
-        line("a label", &s.label, LINE_CHARS)?;
-        line("`open`", &s.open, LINE_CHARS)?;
-        if let Some(moves) = &s.moves {
-            line("`moves`", moves, LINE_CHARS)?;
+        let said = [
+            ("a label", Some(&s.label)),
+            ("`open`", Some(&s.open)),
+            ("`moves`", s.moves.as_ref()),
+        ];
+        for (what, text) in said {
+            if let Some(text) = text
+                && line(what, text, LINE_CHARS)? != *text
+            {
+                return Err(refuse(format!("{what} has space around it")));
+            }
         }
     }
     Ok(())
@@ -490,13 +497,15 @@ pub fn missing(ledger: &Ledger, work: i64, head: &str) -> Result<Option<String>,
     let due = ledger.project(work, Some(head))?;
     let due = due.get("captures.due") == &Fact::Bool(true);
     let shown = on(ledger, &item, head)?;
-    let open = open(ledger, &item, head)?.filter(|_| due);
+    let gone = |s: &Shown| s.gone == Some(true) && !s.out_of_date && s.captures.reason.is_none();
+    let wanted = due || shown.as_ref().is_some_and(gone);
+    let open = open(ledger, &item, head)?.filter(|_| wanted);
     let what = match &shown {
         _ if let Some(ask) = open => match ask.failed {
             Some(why) => format!("no machine made its captures: {why}"),
             None => return Ok(None),
         },
-        Some(s) if due || s.gone == Some(true) && !s.out_of_date && s.captures.reason.is_none() => {
+        Some(s) if wanted => {
             format!("its captures do not stand: {}", s.title())
         }
         None if due => "it has no captures and no reason for none".into(),

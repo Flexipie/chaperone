@@ -25,7 +25,7 @@ pub fn run(
     let handoff = story.page.handoff.as_ref();
     let on_mac = suites::on_mac(ledger, &story.item, story.ready, handoff)?;
     let repo = story.item.repo_slug.as_deref();
-    if let Some(at) = suites::captures_said(ledger, &story.item)? {
+    if let Some((at, _)) = suites::captures_said(ledger, &story.item)? {
         story.ready_reason = Some(at);
     } else if let Some((state, why)) = suites::said(ledger, story.item.id, repo, &on_mac)? {
         story.ready_reason = Some(format!("{state}: {why}"));

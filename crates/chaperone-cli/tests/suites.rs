@@ -900,6 +900,44 @@ fn captures_that_could_not_be_made_name_the_machine_and_are_no_capture() {
 }
 
 #[test]
+fn a_command_the_merge_base_does_not_have_goes_back_to_the_lane() {
+    let s = ui();
+    let wt = s.path("wt");
+    git(&wt, &["checkout", "-q", "main"], &[]);
+    let profile = format!(
+        "{PROFILE}{}",
+        SHOWS.replace("\"sh\", \"shoot.sh\"", "\"./later.sh\"")
+    );
+    s.change(".chaperone/profile.toml", &profile);
+    git(&wt, &["push", "-q", "origin", "main"], &[]);
+    git(&wt, &["fetch", "-q", "origin"], &[]);
+    git(&wt, &["checkout", "-q", "feat"], &[]);
+    s.ask();
+    assert!(s.begins());
+    s.ends();
+    let page = s.page();
+    assert!(
+        page.contains("no machine made its captures: laptop: on "),
+        "{page}"
+    );
+    assert!(!s.begins(), "only the lane can change that");
+}
+
+#[test]
+fn an_ask_is_stored_without_the_space_around_its_lines() {
+    let s = ui();
+    let file = s.path("screens");
+    let screens = json!({"screens": [{"label": " Home\n", "open": "\t/home\n"}]});
+    std::fs::write(&file, screens.to_string()).unwrap();
+    let ask = s.captures(&[file.to_str().unwrap()]).unwrap()["capture_ask"].take();
+    let screen = &ask["screens"][0];
+    assert_eq!(
+        (&screen["label"], &screen["open"]),
+        (&json!("Home"), &json!("/home"))
+    );
+}
+
+#[test]
 fn a_machine_makes_one_capture_at_a_time_beside_a_suite() {
     let s = ui();
     let suite = std::fs::File::create(s.path("laptop/ledger.db.suite-run.lock")).unwrap();
@@ -1006,6 +1044,8 @@ fn a_mac_takes_no_ask_that_names_more_than_screens() {
     store(&|a| a.before = "--upload-pack=x".into());
     assert!(!s.begins());
     store(&|a| a.screens[0].open = "/home\nrm".into());
+    assert!(!s.begins());
+    store(&|a| a.screens[0].open = "/home\n".into());
     assert!(!s.begins());
     store(&|_| {});
     // An older chaperone there asks for suites alone.

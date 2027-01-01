@@ -503,8 +503,13 @@ fn one_lane(
             let at = suites::captures_at(ledger, item, &ask)?;
             return Ok(("waits", format!("CI is green; {at}")));
         }
+        (Ci::Waits(why), Some(_)) => return Ok(("waits", why)),
         (ci, _) => ci,
     };
+    // The time the captures took is not CI's.
+    let waited = ledger
+        .captures_mins(id)?
+        .map_or(wait.mins, |m| m.min(wait.mins));
     let mut job = None;
     let mut flake_left = false;
     let late = |why: &str| format!("{LATE} {CI_MINS} minutes: {why}");
@@ -536,11 +541,11 @@ fn one_lane(
         Ci::Lost(lost) => {
             let at = (pr, &*wait.head, Some(wait.from));
             match rerun_lost(ledger, item, &holder, at, &lost)? {
-                ("waits", why) if wait.mins >= CI_MINS => late(&why),
+                ("waits", why) if waited >= CI_MINS => late(&why),
                 did => return Ok(did),
             }
         }
-        Ci::Waits(why) if wait.mins < CI_MINS => return Ok(("waits", why)),
+        Ci::Waits(why) if waited < CI_MINS => return Ok(("waits", why)),
         Ci::Waits(why) => late(&why),
         Ci::Red(why, failed) => {
             job = failed.jobs.first().and_then(|j| j.id);

@@ -340,8 +340,8 @@ pub fn captures_at(ledger: &Ledger, item: &WorkItem, ask: &Ask) -> Result<String
     Ok(format!("its captures of {}: {at}", short(&ask.at)))
 }
 
-/// What the pages say of the captures a lane that is not ready waits for.
-pub fn captures_said(ledger: &Ledger, item: &WorkItem) -> Result<Option<String>, CliError> {
+/// What the pages say of the captures a lane that is not ready waits for, and whether they failed.
+pub fn captures_said(ledger: &Ledger, item: &WorkItem) -> Result<Option<(String, bool)>, CliError> {
     let ask = ledger.lane_capture_ask(item.id)?;
     let Some(ask) = ask.filter(|_| may_wait_for_ci(&item.status)) else {
         return Ok(None);
@@ -351,10 +351,11 @@ pub fn captures_said(ledger: &Ledger, item: &WorkItem) -> Result<Option<String>,
     if matches!(now, Ok(None)) {
         return Ok(None);
     }
-    Ok(Some(match &ask.failed {
+    let said = match &ask.failed {
         Some(why) => format!("no machine made its captures: {why}"),
         None => captures_at(ledger, item, &ask)?,
-    }))
+    };
+    Ok(Some((said, ask.failed.is_some())))
 }
 
 fn at(ledger: &Ledger, db: &Path, id: &str, repo: &str, name: &str) -> Result<String, CliError> {
@@ -709,7 +710,15 @@ fn lock(db: &Path, captures: bool) -> Result<Option<File>, CliError> {
 /// and leaves a process behind that runs the one it is given. The same for captures, at once: a
 /// slow link is waited for once.
 pub fn serve(db: &Path, machines: &Machines) -> [Value; 2] {
-    let offer = |captures| match offer_all(db, machines, captures) {
+    // Read once: two reads at once take each other's probe of a slot for a holder.
+    let free = match slot::free() {
+        Ok(free) => free,
+        Err(e) => {
+            let error = json!({ "error": ErrorBody::from_cli(&e).message });
+            return [error.clone(), error];
+        }
+    };
+    let offer = |captures| match offer_all(db, machines, free, captures) {
         Ok(did) => did,
         Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
     };
@@ -721,7 +730,12 @@ pub fn serve(db: &Path, machines: &Machines) -> [Value; 2] {
     })
 }
 
-fn offer_all(db: &Path, machines: &Machines, captures: bool) -> Result<Value, CliError> {
+fn offer_all(
+    db: &Path,
+    machines: &Machines,
+    free: bool,
+    captures: bool,
+) -> Result<Value, CliError> {
     let running = match lock(db, captures)? {
         Some(_) => Value::Null,
         None => {
@@ -731,7 +745,7 @@ fn offer_all(db: &Path, machines: &Machines, captures: bool) -> Result<Value, Cl
     };
     let mut offer = Offer {
         machine: here(db)?,
-        free: slot::free()?,
+        free,
         jobs: Vec::new(),
         running: None,
     };
@@ -942,7 +956,15 @@ fn show(db: &Path, job: &Job, ask: &Ask) -> Result<Result<Value, (String, String
             ("CHAPERONE_OUT".into(), dir.into_os_string()),
         ];
         let command = std::slice::from_ref(&shoot.command);
-        let ran = run_commands(command, &checkout.dir, env, deadline, None)?;
+        let ran = match run_commands(command, &checkout.dir, env, deadline, None) {
+            Ok(ran) => ran,
+            // Such as a script this commit does not have: only the lane can change that.
+            Err(e) => {
+                let why = ErrorBody::from_cli(&e).message;
+                let why = format!("on {} ({}): {why}", short(commit), side.name());
+                return Ok(Err((why.clone(), why)));
+            }
+        };
         if !ran.passed {
             let how = if ran.timed_out {
                 "ran out of time"
