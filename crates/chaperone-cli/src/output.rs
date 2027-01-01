@@ -248,6 +248,11 @@ const HINTS: &[(&str, &str)] = &[
         "fix each comment or doc finding `chaperone verify --work {work}` lists as `nits`, or keep \
          it: `chaperone finding label <event> <key> --outcome fixed|wrong|intentional --reason <why>`",
     ),
+    (
+        "captures.due",
+        "`chaperone work captures {work} <file>` with captures of the UI change, or `--none \"<why>\"` \
+         (its --help has the form), then `chaperone verify --work {work}`",
+    ),
     ("tests.", "`chaperone verify --work {work}`"),
     ("verdict.", "`chaperone verify --work {work}`"),
 ];

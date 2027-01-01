@@ -31,6 +31,7 @@ use crate::inbox::span;
 use crate::issues;
 use crate::lanes::{self, in_repo};
 use crate::machines::{ALL_LANES, Asked, DECISIONS, LANES, Machines, QUEUE, View, argv, unread};
+use crate::numbers;
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::lane_account;
@@ -371,6 +372,8 @@ pub fn run(
             let quiet = quiet::nudge(ledger, &actor);
             // Before the reads of all rows, which a slow link does not end in time (#812).
             let suites = suites::serve(db, machines);
+            // In a process of its own, so a slow link holds up no suite and no lane.
+            let _ = numbers::start(machines);
             // Kept for the lanes and the orchestrator here, which wait for no reading.
             let decisions = machines.ask(DECISIONS, true);
             let mut others = Others::read(ledger, db, true, |view| machines.ask(view, true))?;

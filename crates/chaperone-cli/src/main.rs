@@ -3,6 +3,7 @@
 
 mod blockers;
 mod bots;
+mod captured;
 mod checks;
 mod cleanup;
 mod cli;
@@ -23,6 +24,7 @@ mod lane_settings;
 mod lanes;
 mod machines;
 mod merge;
+mod numbers;
 mod old_hooks;
 mod orchestrate;
 mod output;

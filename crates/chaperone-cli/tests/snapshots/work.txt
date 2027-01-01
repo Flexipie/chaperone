@@ -11,6 +11,7 @@ Commands:
   cancel    Cancel an item (a status, not a delete)
   handoff   Record a structured handoff (JSON: summary, status, changed_files, verification, smoke, blockers, open_questions, next_action, commit, pull_request, brief). Its status moves the item; a terminal status clears the holder. A ready or done handoff runs the handoff gate; a done or cancelled one stops what still runs in the lane's worktree. A ready one asks the profile's `[pr] reviewers` not asked yet; the same again retries when that failed. A ready or done one whose tests `verify` left to CI is refused until the PR's CI is green on its commit
   words     Store the lane's own summary and brief before `verify` (JSON, as a ready handoff has them); the newest stand
+  captures  Store and push what a lane's UI change looks like, or why nothing shows it
   handoffs  Every handoff on an item, oldest first
   merged    Record that one of the item's PRs merged (for /merge). It asks GitHub for a claimed item, then the item is done, or its agent told while it runs, as `merge` does, unless the caller holds it. The same PR again replays and tells no one twice. The owner may name a PR from another branch, and it becomes the item's
   go-on     Let a lane that stopped because its Claude account is full go on now, on paid credits if need be, until that limit resets (5 hours when no time is known), and prompt it. The owner's: an agent's session needs their yes

@@ -22,7 +22,7 @@ green, or use `--no-verify`.
 
 ## The owner's
 
-- The merge. Never push: `verify` does.
+- The merge. Never push: `verify` does, and `chaperone work captures`, which needs no question.
 - Any step that cannot be undone, or that touches production, data, a migration, money, credentials or what other people
   see. Ask first, with `--to owner --reason question.one_way`: the orchestrator may answer any other.
 - Work outside the done-when, a departure from a recorded decision, and what done means when unclear.
@@ -50,7 +50,8 @@ starts `Chaperone (` says to do next, do.
    `chaperone check record --work $2 --check smoke --head <sha> --outcome ran --run smoke-$2.sh`.
 6. Run only the tests that touch the change, as `chaperone slot run -- <command>`; `verify` runs them all.
 7. `chaperone work words $2 <file>`: what the PR and its card say. The card's `solution` is what changes for the owner, not
-   how it is built. Store it again when a fix makes it untrue.
+   how it is built. Store it again when a fix makes it untrue. Where the base profile has `[ui]` and you change the UI, also
+   `chaperone work captures $2 <file>` (form: `--help`), again after each later UI change.
 8. `chaperone verify --work $2 --hand-off --smoke smoke-$2.sh`, with `run_in_background: true`, its output not piped or
    redirected. End the turn and commit nothing while it runs. It opens the PR and hands off once CI is green. Stopped: fix
    each finding a user or production would meet, prove the wrong ones wrong, verify again ("review not complete": with no

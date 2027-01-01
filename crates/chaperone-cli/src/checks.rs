@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::bots;
+use chaperone_core::captures;
 use chaperone_core::card::Card;
 use chaperone_core::cases;
 use chaperone_core::checks::{
@@ -49,6 +50,7 @@ use clap::ValueEnum;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::captured;
 use crate::cli::{
     AttentionCmd, CheckCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind, WaiveKind,
 };
@@ -575,6 +577,7 @@ pub fn verify(
                 _ => String::new(),
             },
             "cases" if p["sent_back"] == true => sent_back(p, head),
+            "diff" => captured::missing(ledger, work, head)?.unwrap_or_default(),
             _ => String::new(),
         };
         let used_up = ledger.stopped(work)?.map(|(_, note)| note);
@@ -1667,12 +1670,17 @@ pub(crate) fn same_steps(
         };
     }
     let hand = by_hand(ledger, item, head)?;
-    let same = [(hand, BY_HAND_HEAD), (stale, STALE_HEAD)]
-        .into_iter()
-        .all(|(section, title)| match section.is_empty() {
-            true => !body.contains(title),
-            false => body.contains(&(section + "\n")),
-        });
+    let captures = captured::section(ledger, item, head)?;
+    let same = [
+        (hand, BY_HAND_HEAD),
+        (stale, STALE_HEAD),
+        (captures, captured::HEAD),
+    ]
+    .into_iter()
+    .all(|(section, title)| match section.is_empty() {
+        true => !body.contains(title),
+        false => body.contains(&(section + "\n")),
+    });
     match same {
         true => Ok(()),
         false => rewrite_body(ledger, db, item, pr, head),
@@ -1732,6 +1740,7 @@ fn pr_body(
     }
     let hand = by_hand(ledger, item, head)?;
     let stale = out_of_date(ledger, item.id)?;
+    let captures = captured::section(ledger, item, head)?;
     let mut reviewed = String::new();
     if let Some((_, v)) = verdict::newest(ledger, item.id, verdict::EVENT_CHECK, head)? {
         let why = v
@@ -1959,7 +1968,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{stale}{open}\n\
+         {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{captures}{hand}{stale}{open}\n\
          {MADE_BY}\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -2185,6 +2194,10 @@ pub(crate) fn run_diff(
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }
+    let ui = found.as_ref().map_or(&[][..], |f| &f.ui);
+    if !ui.is_empty() {
+        profile += "+ui1";
+    }
     input.profile = Some(profile);
     let globs = found.as_ref().map_or(&[][..], |f| &f.code);
     let not_code = found.as_ref().map_or(&[][..], |f| &f.not_code);
@@ -2259,6 +2272,17 @@ pub(crate) fn run_diff(
         input.fields.insert("profile_base".into(), at);
     }
     input.evidence_ref = Some(stored.hash);
+    if !ui.is_empty() {
+        let is_ui = |path: &str| ui.iter().any(|g| glob(g, path));
+        let n = files.iter().filter(|f| is_ui(&f.path)).count();
+        input.fields.insert(captures::UI_FILES.into(), json!(n));
+        if let Some(captures) = ledger.lane_captures(work)?
+            && !own_change_since(&wt, &captures.at, &base, &input.head, is_ui)
+        {
+            let from = json!(captures.at);
+            input.fields.insert(captures::CARRIED_FROM.into(), from);
+        }
+    }
     if let Some(from) = verdict::passing_tests(ledger, work)?
         && from != input.head
     {
@@ -2339,6 +2363,42 @@ fn carry_approval(
         }
     }
     Ok(())
+}
+
+/// Whether a commit of the lane's own since `from` changes a file that `is` one: of a merge of
+/// `base`, only what the lane resolved by hand. A `from` the lane dropped, and a log that fails or is cut,
+/// changes some.
+fn own_change_since(
+    wt: &Path,
+    from: &str,
+    base: &str,
+    head: &str,
+    is: impl Fn(&str) -> bool,
+) -> bool {
+    if !ancestor(wt, from, head) {
+        return true;
+    }
+    let not = [format!("^{from}"), format!("^{}", git::base_rev(base))];
+    let args = [
+        "log",
+        "--remerge-diff",
+        "--format=",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        head,
+        &not[0],
+        &not[1],
+        "--",
+    ];
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    let Ok((out, false)) = git::git(Path::new("git"), wt, &args, deadline, DIFF_BYTES) else {
+        return true;
+    };
+    let names = String::from_utf8_lossy(&out);
+    names
+        .split('\0')
+        .any(|path| is(path.trim_start_matches('\n')))
 }
 
 /// A diff that fails or is cut changes some.
@@ -2723,17 +2783,22 @@ fn on_origin(wt: &Path, branch: &str) -> Result<Option<String>, CliError> {
     Ok(found.map_err(refuse)?.map(|_| full))
 }
 
-/// gh fills `{owner}/{repo}` from the worktree. Encoded, as gh also replaces the `:repo` of a plain `head=o:repo-x`.
-fn open_prs_on(slug: Option<&str>, branch: &str) -> String {
-    let slug = slug.unwrap_or("{owner}/{repo}");
-    let owner = slug.split('/').next().unwrap_or_default();
+/// `branch` for a path of `gh api`, which would read a `#` or a `{repo}` in it as its own.
+pub(crate) fn encoded(branch: &str) -> String {
     let encoded = |b: u8| match b {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'/' => {
             char::from(b).to_string()
         }
         _ => format!("%{b:02X}"),
     };
-    let branch: String = branch.bytes().map(encoded).collect();
+    branch.bytes().map(encoded).collect()
+}
+
+/// gh fills `{owner}/{repo}` from the worktree. Encoded, as gh also replaces the `:repo` of a plain `head=o:repo-x`.
+fn open_prs_on(slug: Option<&str>, branch: &str) -> String {
+    let slug = slug.unwrap_or("{owner}/{repo}");
+    let owner = slug.split('/').next().unwrap_or_default();
+    let branch = encoded(branch);
     format!("repos/{slug}/pulls?state=open&head={owner}%3A{branch}")
 }
 
@@ -3467,7 +3532,7 @@ fn reviewed_before(dir: &Path, last: Option<String>, head: &str) -> Option<Strin
 }
 
 /// Commit `a` is an ancestor of `b` in `dir`.
-fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
+pub(crate) fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
     let args = ["merge-base", "--is-ancestor", a, b];
     let deadline = Instant::now() + RUN_TIMEOUT;
     git::git(Path::new("git"), dir, &args, deadline, 4096).is_ok()

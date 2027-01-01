@@ -14,14 +14,14 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | Flag or env | Rule |
 | --- | --- |
 | `--db <PATH>` | The ledger file. Default: `chaperone/ledger.db` in the user data dir. |
-| `--format json\|jsonl` | `json` (default) is one object. `jsonl` is one item per line, then a trailer. |
+| `--format json\|jsonl` | `json` (default) is one object. `jsonl` is an item per line, then a trailer. |
 | `--agent`, `DAISY_AGENT` | `[a-z0-9._-]{1,40}`. Required by every write. |
 | `--session`, `DAISY_SESSION` | `[A-Za-z0-9._:-]{1,120}`. Required by every write. |
 | `CHAPERONE_WORK`, `CHAPERONE_ORCHESTRATOR` | Set in a lane's and an orchestrator's session, never the owner by default (below). |
 | `CHAPERONE_LOCAL=1` | Reads no other machine. Set for the chaperone that is run over ssh. |
 | `SSH_CONNECTION` | With it set, no name and no terminal is refused where the default is the owner (below). |
 | `DAISY_CLI_READONLY=1` | Refuses every command that is not a read, `--dry-run` included (`read_only`). |
-| `--dry-run` | On the writes marked with it. Validates and prints what would be written. Writes nothing. |
+| `--dry-run` | On the writes marked with it. Validates, prints what would be written, writes nothing. |
 
 - Every write takes `--agent` and `--session` but those marked "No actor", which have neither flag. On `queue add` the first
   is `--actor-agent`.
@@ -31,10 +31,10 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 - **Success:** one `{ok: true, data, meta}` on stdout.
 - **Failure:** one `{ok: false, error: {code, message, retryable, details}, meta}` on stderr.
 - **`meta`:** `{cli_version, schema_version, source_freshness}`. `schema_version` is the ledger's `PRAGMA user_version`.
-  `source_freshness` is null but on the commands marked with it, `inbox`, `queue list`, `decision list` and `stats --daily`
+  `source_freshness` is null but on commands marked with it, `inbox`, `queue list`, `decision list` and `stats --daily`
   only when they read another machine.
-- Text output (`lane`, `report` and the like without `--format` or `--json`) and `--help` are for people and are not part
-  of the contract. Nor is the terminal UI that `chaperone` opens with no command.
+- Text output (`lane`, `report` and the like without `--format` or `--json`) and `--help` are for people, not part
+  of the contract. Nor is the terminal UI `chaperone` opens with no command.
 
 ## Exit codes
 
@@ -43,7 +43,7 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | 0 | `ok` | |
 | 1 | `error` | Every error code without its own exit. |
 | 2 | `usage` | Bad argv. |
-| 3 | `schema_mismatch` | The ledger's `user_version` is not this binary's, or its `application_id` is not Chaperone's, or it is not SQLite at all. The file is left untouched. |
+| 3 | `schema_mismatch` | The ledger's `user_version` is not this binary's, or its `application_id` is not Chaperone's, or it is not SQLite. The file is untouched. |
 | 4 | `conflict` | A CAS miss, a held lease, or a stale `--expected-version`. |
 | 5 | `runtime_unavailable` | Passed through from `daisy-cli reviews get`, a write to another machine that did not answer, `issues` with no list to read, or `draft` with no orchestrator waiting. |
 
@@ -56,27 +56,27 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | `busy` | 1 | | `retryable: true`. `SQLITE_BUSY` after the 5 s busy timeout. |
 | `conflict` | 4 | `entity` (or `by`, `until` for a held lease) | Pass `--takeover` for a lease. |
 | `schema_mismatch` | 3 | `found`, `supported`, `hint` | Newer file: refused, upgrade the binary. Older or missing file: `hint` says run `chaperone migrate`. Foreign file (wrong `application_id`): refused. |
-| `usage` | 2 | `kind`, `help` | The message names the nearest valid flag or subcommand, else lists those there are (#617). |
+| `usage` | 2 | `kind`, `help` | The message names the nearest valid flag or subcommand, else lists them all (#617). |
 | `db` | 1 | | |
 | `internal` | 1 | | |
 | `runtime_unavailable` | 5 | `job_id`, `poll`, or `machine`, or `repo`, `text` | `retryable: true`. |
 | `read_only` | 1 | `command`, `mutability` | |
-| `gate_denied` | 1 | `transition`, `gate`, `fact_paths`, `hint` | One `gate.denied` was appended. The failing gate id is also on stderr's message. `hint` (#294) names the command that passes the gate, fixed text chosen by the facts the gate read; the message ends with it. Null when no command does (an unstamped lane). |
-| `pipeline_unknown` | 1 | `pipeline_id`, `pipeline_hash` | Claim or transition on a pipeline id this binary has no document for. Writes nothing. |
+| `gate_denied` | 1 | `transition`, `gate`, `fact_paths`, `hint` | One `gate.denied` was appended. The gate's id is also in stderr's message. `hint` (#294) names the command that passes the gate, fixed text chosen by the facts the gate read; the message ends with it. Null when no command does (an unstamped lane). |
+| `pipeline_unknown` | 1 | `pipeline_id`, `pipeline_hash` | Claim or transition on a pipeline this binary has no document for. Writes nothing. |
 | `drift` | 1 | `findings` | `doctor` only: each finding as `{file, line, kind, message}`. `line` is null, and `file` too for a login. |
 
 ## Lists
 
 `{items, next_cursor, has_more}`. `--limit` is 1 to 500, default 50. `--cursor` takes the opaque `next_cursor` of the same
-command. In `jsonl` the trailer is the only line with an `ok` key, and carries `meta.page`.
+command. In `jsonl` only the trailer has an `ok` key, and carries `meta.page`.
 
 A lane's start and tokens, null when unknown, in `lanes` and `lane`:
 
-- `started_at` is its first claim, which a takeover, a renewal or a reopen does not move. `lane` also has
+- `started_at` is its first claim, which no takeover, renewal or reopen moves. `lane` also has
   `taken_over_at` and `reopened_at`, the newest of each.
 - `lanes` has `new_tokens` (fresh input, cache writes and output; `tokens` is the same number under its older name),
   `cache_read_tokens` (input read from cache) and `total_tokens` (both). Chaperone's own review
-  sessions are in all of them, the extra reviewers (`CHAPERONE_EXTRA_REVIEWERS`) in none. They are null for a done or
+  sessions are in all of them, the extra reviewers (`CHAPERONE_EXTRA_REVIEWERS`) in none. Null for a done or
   cancelled lane.
 
 ## Statuses
@@ -103,7 +103,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 
 ## Commands
 
-Each has a paragraph of its own in [cli-contract/](cli-contract), with a blank line around it, so that two lanes that change
+Each has a paragraph of its own in [cli-contract/](cli-contract), with a blank line around it, so two lanes that change
 different commands do not conflict. A test compares them with the binary's commands. The marks:
 
 - **read, write, destructive:** what `DAISY_CLI_READONLY` goes by. `paged` is as in Lists.

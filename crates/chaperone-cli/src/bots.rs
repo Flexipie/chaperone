@@ -19,6 +19,7 @@ use crate::issues::profile;
 use crate::lanes::{SHARED_SECS, in_repo, pulls};
 use crate::machines::{self, Machines, unread};
 use crate::merge::from_another;
+use crate::numbers;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::update::fetched;
 use crate::work::{items, resolve_repo};
@@ -88,6 +89,11 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let (act, BotArgs { id, actor }, repo) = match cmd {
         BotsCmd::List { live } => return list(ledger, machines, on, live, meta),
+        BotsCmd::Numbers { days, scan_reverts } => {
+            return numbers::run(ledger, machines, days, scan_reverts);
+        }
+        BotsCmd::Take => return numbers::take(machines),
+        BotsCmd::Send => return numbers::send(ledger, machines),
         BotsCmd::Run { repo, bot } => ("run", bot, Some(repo)),
         BotsCmd::Pause(bot) => ("pause", bot, None),
         BotsCmd::Resume(bot) => ("resume", bot, None),
@@ -324,7 +330,7 @@ fn row(bot: &Bot, repo: Option<&str>, paused: bool, runs: &[&BotRun]) -> Value {
             "became": r.merged.then_some("merged"), "status": r.status,
             "tokens": r.tokens, "token_limit": r.token_limit })
     });
-    json!({ "id": bot.id, "title": bot.title, "repo": repo, "running": running, "paused": paused,
+    json!({ "id": bot.id, "title": bot.title, "reads_every_repo": bot.reads_every_repo, "repo": repo, "running": running, "paused": paused,
         "auto": false, "in_profile": false, "every_days": null, "token_limit": null, "next_run_at": null, "waits": null, "unread": null,
         "runs": runs.collect::<Vec<_>>() })
 }
