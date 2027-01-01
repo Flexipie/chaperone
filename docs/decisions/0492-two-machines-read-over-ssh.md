@@ -49,9 +49,11 @@ laptop alone, so a personal repo cannot land on the shared server by mistake.
 - The captures of a UI change (#896) go that way too, with two differences. The server's lane is not ready yet: the laptop runs its
   commit before the review, as waiting for it would cost the time the review takes. And the ask carries words of the lane, which
   screen to open: the laptop checks that they are lines, and gives them to the base branch's command in a file, as data.
+- A bot on the server may compare the lanes of both (#895): while one that does is on there, the laptop's timer sends its numbers, to a file beside the
+  server's ledger. Of a repo that may not run there it sends no name and no text.
 - A decision of the owner's (#839) is kept by one machine: one for a repo by the first other machine the repo may run on, one
   for all repos by the first `[[remote]]`, any other by the laptop. The laptop shows the server's with its own; the server
   shows only what it keeps, so one made on the laptop before #839, or before its repo was given to the server, is not seen
   there until it is recorded again: a `replace` of one is refused and says so. An agent's words for a new one are compared with
-  what ended on every machine the laptop reads, so with `--said` or `--asked` it is refused while one does not answer. With two servers neither sees what the other keeps.
+  what ended on every machine the laptop reads, so on the owner's yes it is refused while one does not answer. With two servers neither sees what the other keeps.
 - The server holds no key to the laptop. Whoever can write the owner's files on the server can change what its rows say.

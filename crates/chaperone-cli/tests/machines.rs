@@ -1139,7 +1139,8 @@ fn the_owners_words_here_let_an_orchestrator_there_run_its_command() {
     s.chat(&[(true, "yes, four", TYPED)]);
     let answer = ["answer", &format!("server:{id}"), "yes"];
     s.pass_on(&answer, "yes, four").unwrap();
-    there(&[&limit[..], &["--asked", &id]].concat());
+    let ran = there(&limit);
+    assert_eq!(ran["payload"]["said"]["question"].to_string(), id, "{ran}");
     assert!(!s.inbox().contains("Four?"));
 }
 
@@ -1966,7 +1967,7 @@ fn a_machine_that_does_not_answer_is_named_and_takes_no_decision() {
 #[test]
 fn an_older_chaperone_there_stores_no_decision() {
     let s = Setup::new(BOTH);
-    let before = (s.events("laptop"), s.events("server"));
+    let before = (s.events("laptop") + 1, s.events("server"));
     s.chat(&[(true, "tabs", TYPED)]);
     let add = ["decision", "add", "tabs", "--why=y", "--all-repos"];
     for message in [
@@ -1986,6 +1987,7 @@ fn an_older_chaperone_there_stores_no_decision() {
             assert!(why.contains("nothing was stored"), "{why}");
         }
     }
+    // The yes itself is kept here, for when that one is updated.
     assert_eq!((s.events("laptop"), s.events("server")), before);
 }
 
@@ -2037,8 +2039,10 @@ fn the_owners_answer_here_decides_there() {
     let decision = ["decision", "add", "tabs", "--why=y", "--all-repos"];
     let ask = [&ASK[..], &["Tabs?", "--"], &decision].concat();
     let id = s.on("laptop", &ask)["data"]["event_id"].to_string();
-    let asked = format!("--asked={id}");
-    let run = || s.run("laptop", "lane", &[&decision[..], &[&asked]].concat());
+    let run = || {
+        let mut cmd = s.command("laptop", "lane", &decision);
+        cmd.env("CHAPERONE_WORK", "1").output().unwrap()
+    };
     assert!(!run().status.success());
     let db = s.path("laptop/ledger.db").display().to_string();
     let mut cmd = common::in_terminal(BIN, &["--db", &db, "answer", &id, "yes"]);
@@ -2189,6 +2193,42 @@ fn a_ready_row_of_an_older_chaperone_says_it_has_no_card() {
     let text = s.run("laptop", "owner", &["inbox"]);
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("  note: no card: the chaperone"), "{text}");
+}
+
+#[test]
+fn what_an_older_chaperone_wrote_says_so() {
+    let s = Setup::new(BOTH);
+    let ask = [&ASK[..], &["Cut it?"]].concat();
+    s.on("server", &ask);
+    let read = |args: &[&str]| s.on("laptop", args)["data"].take();
+    let there = |rows: Value| -> Vec<Value> {
+        let rows = rows["items"].as_array().unwrap().clone();
+        let there = |r: &Value| r["machine"] == "server" && r["group"] != "repo";
+        rows.into_iter().filter(there).collect()
+    };
+    let all = || {
+        let mut rows = there(read(&["lanes", "--live"]));
+        rows.extend(there(read(&["inbox", "--live", "--json"])));
+        rows.push(read(&["lane", "1", "--machine=server", "--format=json"]));
+        rows
+    };
+    let new = all();
+    assert!(new.len() > 2, "{new:?}");
+    assert!(
+        new.iter()
+            .all(|r| r["now"].is_string() && r["older"].is_null()),
+        "{new:?}"
+    );
+
+    let strip = format!(
+        "'{BIN}' --db '{}' \"$@\" | sed 's/\"now\":/\"then\":/g'",
+        s.path("server/ledger.db").display()
+    );
+    s.script("server/chaperone", &strip);
+    let old = all();
+    assert_eq!(old.len(), new.len());
+    let said = |r: &Value| r["older"].as_str().is_some_and(|o| o.contains("is older"));
+    assert!(old.iter().all(said), "{old:?}");
 }
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -2346,7 +2386,7 @@ fn a_commit_handed_off_while_the_words_are_on_their_way_is_refused_there() {
     assert_eq!((s.approvals("server"), &*s.merges()), (0, ""));
 }
 
-/// (case no-words-sends-nothing, words-not-in-chat-sends-nothing, asked-still-refused,
+/// (case no-words-sends-nothing, words-not-in-chat-sends-nothing,
 /// nothing-handed-off-there, machine-not-read)
 #[test]
 fn without_the_owners_words_nothing_is_approved_or_merged_there() {
@@ -2357,17 +2397,10 @@ fn without_the_owners_words_nothing_is_approved_or_merged_there() {
         (APPROVE_THERE, "--said"),
         (MERGE_THERE, "merges nothing on its own"),
     ] {
-        for more in [&[][..], &["--asked=1"]] {
-            let mut cmd = s.command("laptop", "lane", &[&args[..], more].concat());
-            let out = cmd.env("CHAPERONE_WORK", "1").output().unwrap();
-            let err = String::from_utf8(out.stderr).unwrap();
-            let why = if more.is_empty() {
-                why
-            } else {
-                "pass what they type with `--said"
-            };
-            assert!(!out.status.success() && err.contains(why), "{err}");
-        }
+        let mut cmd = s.command("laptop", "lane", &args);
+        let out = cmd.env("CHAPERONE_WORK", "1").output().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success() && err.contains(why), "{err}");
     }
     assert_eq!(s.calls(), 0);
     for args in [APPROVE_THERE, MERGE_THERE] {

@@ -52,7 +52,7 @@ pub fn field(text: &str, name: &str) -> String {
     let mut on = false;
     for line in text.lines() {
         let t = line.trim();
-        let lower = t.to_lowercase();
+        let lower = t.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix(&format!("{name}:")) {
             out.push(t[t.len() - rest.len()..].trim());
             on = true;

@@ -12,7 +12,9 @@ use chaperone_core::git::{changed_files, commit_files, git_bin, head};
 use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
 use chaperone_core::pipeline::Phase;
 use chaperone_core::stats::Cohort;
-use chaperone_core::work::{Brief, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words};
+use chaperone_core::work::{
+    Brief, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words, now_line,
+};
 use common::actor;
 use serde_json::{Value, json};
 
@@ -415,4 +417,52 @@ fn a_rerun_of_a_lost_job_counts_on_its_head_and_leaves_updated_at() {
     assert_eq!(updated(), at);
     assert_eq!(ledger.lost_reruns(id, "aaaaaaa").unwrap(), (2, 0));
     assert_eq!(ledger.lost_reruns(id, "bbbbbbb").unwrap(), (0, 0));
+}
+
+#[test]
+fn what_a_lane_does_now_is_one_plain_line() {
+    let (_dir, _, ledger) = common::ledger();
+    let id = lane(&ledger, "o/r", Some(PRE), Some(OLD));
+    let mut row = ledger.lanes(OLD, false, None).unwrap().remove(0);
+    let mut asks = ledger.open_questions(None).unwrap();
+    row.progress.idle_mins = 0;
+    let steps = [
+        ("queued", "waits in the queue for its turn"),
+        ("claimed", "reads its issue and plans the change"),
+        ("building", "builds the change"),
+        ("checking", "tests the change"),
+        ("in review", "goes through review, round 2"),
+        ("waiting for CI", "waits for the checks on GitHub"),
+        ("ready", "is handed off and waits for its merge"),
+        ("merged", "is merged"),
+        ("done", "is finished"),
+        ("cancelled", "is cancelled"),
+    ];
+    row.progress.review_round = Some(2);
+    for (step, want) in steps {
+        row.progress.step = step.into();
+        assert_eq!(now_line(&row.item, &row.progress, &asks), want);
+    }
+    row.progress.step = "building".into();
+    row.progress.idle_mins = 45;
+    let now = now_line(&row.item, &row.progress, &asks);
+    assert_eq!(now, "builds the change; it recorded nothing for 45 minutes");
+    row.progress.running_check = Some("verify".into());
+    let now = now_line(&row.item, &row.progress, &asks);
+    assert_eq!(now, "checks its change (`verify` is running)");
+    row.progress.running_check = None;
+    let asked = json!({"type": "asked", "by": "owner", "note": "Cut it?",
+        "reason": "question.scope"});
+    event(&ledger, "1", id, OLD, EventKind::AttentionRecorded, asked);
+    asks = ledger.open_questions(None).unwrap();
+    let now = now_line(&row.item, &row.progress, &asks);
+    let want = format!(
+        "builds the change; question {} waits for the owner",
+        asks[0].id
+    );
+    assert_eq!(now, want);
+    row.item.status = "blocked".into();
+    row.item.blocker = Some("no\naccess".into());
+    let now = now_line(&row.item, &row.progress, &[]);
+    assert_eq!(now, "blocked: no access");
 }

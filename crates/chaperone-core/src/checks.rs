@@ -194,6 +194,30 @@ pub struct AskInput {
     pub options: Vec<String>,
     pub blocks: String,
     pub link: Option<String>,
+    /// Why the question comes up.
+    pub why: Option<String>,
+    /// What choosing an option leads to, by its number, from 1.
+    pub leads_to: Vec<(usize, String)>,
+    /// The number of the advised option.
+    pub advise: Option<usize>,
+}
+
+/// One entry for each option, None when nobody gave any.
+fn leads_to(ask: &AskInput) -> Result<Option<Vec<Option<&str>>>, String> {
+    let mut out = vec![None; ask.options.len()];
+    for n in ask.leads_to.iter().map(|(n, _)| n).chain(&ask.advise) {
+        if !(1..=out.len()).contains(n) {
+            return Err(format!(
+                "--leads-to and --advise name an --option by its number, from 1: there is no {n}"
+            ));
+        }
+    }
+    for (n, text) in &ask.leads_to {
+        if out[n - 1].replace(&**text).is_some() {
+            return Err(format!("--leads-to is given twice for option {n}"));
+        }
+    }
+    Ok((!ask.leads_to.is_empty()).then_some(out))
 }
 
 /// `work merged`'s input: what the forge says about the merge.
@@ -1304,13 +1328,19 @@ impl Ledger {
                 .chain(&a.options)
                 .chain(&a.link)
                 .chain(&a.checked)
+                .chain(&a.why)
+                .chain(a.leads_to.iter().map(|(_, text)| text))
                 .all(|l| one_line(l))
         {
             return invalid(format!(
-                "--recommend, --checked, --option, --blocks and --link are each one non-blank \
-                 line of at most {NOTE_CHARS} characters"
+                "--recommend, --checked, --option, --blocks, --link, --why and --leads-to are each \
+                 one non-blank line of at most {NOTE_CHARS} characters"
             ));
         }
+        let leads_to = match ask.map(leads_to).transpose() {
+            Ok(leads_to) => leads_to.flatten(),
+            Err(why) => return invalid(why),
+        };
         let owners = input.by == "owner"
             || input.act.is_some()
             || input.reason.as_deref() == Some("question.one_way");
@@ -1344,6 +1374,9 @@ impl Ledger {
             ("options", ask.map(|a| json!(a.options))),
             ("blocks", ask.map(|a| json!(a.blocks))),
             ("link", ask.and_then(|a| a.link.as_ref()).map(|l| json!(l))),
+            ("why", ask.and_then(|a| a.why.as_ref()).map(|w| json!(w))),
+            ("leads_to", leads_to.map(|l| json!(l))),
+            ("advised", ask.and_then(|a| a.advise).map(|n| json!(n))),
             ("act", input.act.as_ref().map(|a| json!(a))),
             ("pid", input.pid.map(|p| json!(p))),
         ];
@@ -1374,6 +1407,10 @@ impl Ledger {
                 let after = match input.reason.as_deref() {
                     _ if input.act.is_some() => after.max(self.newest_answer(work, true)?),
                     Some("question.one_way") => after.max(self.newest_answer(work, false)?),
+                    _ => after,
+                };
+                let after = match kind {
+                    "asked" => after.max(self.newest_closed(work)?),
                     _ => after,
                 };
                 let canonical =

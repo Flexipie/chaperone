@@ -2,10 +2,12 @@
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::checks::{NOTE_CHARS, line_break, one_line};
 use crate::ledger::{Ledger, LedgerError};
 use crate::review::{cut, cuts, fenced, source_text};
+use crate::spec::parse::{field, heading_text, is_heading};
 use crate::work::WorkItem;
 
 const LINE_CHARS: usize = 200;
@@ -60,14 +62,8 @@ pub(crate) fn of(ledger: &Ledger, item: &WorkItem) -> Result<Why, LedgerError> {
             from,
         });
     }
-    let mut source = source_text(ledger, item.id)?;
-    let mut said = "from the issue, in its own words".to_string();
-    if (source.is_null() || source["error"].is_string())
-        && let Some((text, ..)) = queued(ledger, item, "source_text")?
-    {
-        source = serde_json::from_str(&text).map_err(std::io::Error::other)?;
-        said = "from the issue as it was queued, in its own words".into();
-    }
+    let (source, said) = issue(ledger, item)?;
+    let mut said = said.to_string();
     if source.is_null() {
         let why = "nobody recorded it, and no issue text is stored: a GitHub issue is read when \
                    it is queued and when its lane starts";
@@ -95,6 +91,79 @@ pub(crate) fn of(ledger: &Ledger, item: &WorkItem) -> Result<Why, LedgerError> {
         text,
         from,
     })
+}
+
+fn issue(ledger: &Ledger, item: &WorkItem) -> Result<(Value, &'static str), LedgerError> {
+    let source = source_text(ledger, item.id)?;
+    if (source.is_null() || source["error"].is_string())
+        && let Some((text, ..)) = queued(ledger, item, "source_text")?
+    {
+        let source = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+        return Ok((source, "from the issue as it was queued, in its own words"));
+    }
+    Ok((source, "from the issue, in its own words"))
+}
+
+/// What is wrong in the first words of the lane's issue, else why it was queued; and which of the
+/// two says it, `issue` or `queue`.
+pub(crate) fn problem(
+    ledger: &Ledger,
+    item: &WorkItem,
+) -> Result<Option<(String, &'static str)>, LedgerError> {
+    let (issue, _) = issue(ledger, item)?;
+    if let Some(text) = issue["body"].as_str().and_then(first_words) {
+        return Ok(Some((text, "issue")));
+    }
+    let Some((cause, ..)) = queued(ledger, item, "cause")? else {
+        return Ok(None);
+    };
+    let cause: Cause = serde_json::from_str(&cause).map_err(std::io::Error::other)?;
+    Ok(Some((cause.why, "queue")))
+}
+
+/// The goal the lane's section of its spec states, else its issue, else what done means there; and
+/// which of the two says it, `plan` or `issue`.
+pub(crate) fn goal(
+    ledger: &Ledger,
+    item: &WorkItem,
+) -> Result<Option<(String, &'static str)>, LedgerError> {
+    let spec = item.spec_id.map(|id| id.to_string());
+    let plan = match &item.source_key {
+        Some(key) => ledger.spec_slice(spec.as_deref(), key, None)?.ok(),
+        None => None,
+    };
+    let plan = plan.map(|s| s.section.body).unwrap_or_default();
+    let (issue, _) = issue(ledger, item)?;
+    let issue = issue["body"].as_str().unwrap_or_default();
+    for name in ["goal", "done when"] {
+        for (body, from) in [(&*plan, "plan"), (issue, "issue")] {
+            let text = stated(body, name);
+            if !text.is_empty() {
+                return Ok(Some((noted(text), from)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A `name: ...` field, else the first paragraph under a heading `name`.
+fn stated(body: &str, name: &str) -> String {
+    let said = field(body, name);
+    if !said.is_empty() {
+        return said;
+    }
+    let mut lines = body.lines().map(str::trim);
+    lines.find(|l| is_heading(l) && heading_text(l) == name);
+    let text = lines.skip_while(|l| l.is_empty());
+    let text = text.take_while(|l| !l.is_empty() && !is_heading(l));
+    text.collect::<Vec<_>>().join(" ")
+}
+
+fn noted(text: String) -> String {
+    match cuts(&text, NOTE_CHARS) {
+        true => cut(&text, NOTE_CHARS - 4) + " ...",
+        false => text,
+    }
 }
 
 /// The cause in one line for a list, its mark in front so that a cut never loses it.
@@ -187,10 +256,7 @@ fn first_words(body: &str) -> Option<String> {
     }
     let mut said = paragraphs.into_iter();
     let text = said.find(|p| !p.is_empty() && !part(p))?;
-    Some(match cuts(&text, NOTE_CHARS) {
-        true => cut(&text, NOTE_CHARS - 4) + " ...",
-        false => text,
-    })
+    Some(noted(text))
 }
 
 pub(crate) fn section(why: &Why) -> String {

@@ -193,14 +193,17 @@ pub enum WorkCmd {
     /// Store the lane's own summary and brief before `verify` (JSON, as a
     /// ready handoff has them); the newest stand
     ///
+    /// Store the parts you know once the plan is checked, and all of them again when one changes:
+    /// the owner reads them while the lane runs. `verify --hand-off` needs `summary`, `goal`,
+    /// `merge_case`, `problem` and `solution`
+    ///
     /// `summary`: what changed and what proves it. `brief`: `goal`, `merge_case` (why it is safe),
     /// `decisions`, `look_at` [{`path`, `line`, `why`}], and the card the owner decides from, in
     /// plain words, each part at most 500 characters: `problem` (what was wrong and for whom, from
     /// the issue), `solution` (two or three sentences), `effects` {`users`, `data`, `money`,
     /// `backend_cost`, `could_go_wrong`} (`none` where there is none) and `steps` by hand
     /// [{`what`, `when`: `before` or `after` the merge, `deadline`: `YYYY-MM-DD` or null}].
-    /// A `check_by_hand` string is a step before the merge with no deadline. No lane is ready
-    /// without a problem and a solution
+    /// A `check_by_hand` string is a step before the merge with no deadline
     Words {
         id: i64,
         /// Path to the JSON, or - for stdin; omit to read stdin
@@ -298,14 +301,14 @@ pub enum WorkCmd {
     },
     /// Let a lane that stopped because its Claude account is full go on now, on
     /// paid credits if need be, until that limit resets (5 hours when no time is
-    /// known), and prompt it. The owner's: an agent's session needs --said or --asked
+    /// known), and prompt it. The owner's: an agent's session needs their yes
     GoOn {
         id: i64,
         #[command(flatten)]
         actor: ActorArgs,
     },
     /// The owner's rating of a merged item; the newest stands. Refused
-    /// without --said or --asked from any session or agent that has held it
+    /// without their yes from any session or agent that has held it
     Rate {
         id: i64,
         #[arg(value_parser = PossibleValuesParser::new(RATINGS))]
@@ -317,7 +320,7 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// Override whether the item is ready: --yes, --no, or --clear to go
-    /// back to its handoffs. Refused without --said or --asked from any session that has held it
+    /// back to its handoffs. Refused without their yes from any session that has held it
     #[command(hide = true, group = clap::ArgGroup::new("verdict").required(true).args(["yes", "no", "clear"]))]
     Ready {
         id: i64,

@@ -23,12 +23,15 @@ pub struct Bot {
     pub id: &'static str,
     pub title: &'static str,
     pub task: &'static str,
+    /// It reads what was recorded for every repo, on every machine: the numbers of each are sent to where it runs.
+    pub reads_every_repo: bool,
 }
 
 pub const BOTS: &[Bot] = &[Bot {
     id: "checks",
     title: "Turn a written rule into a check",
     task: include_str!("../../../pipelines/bots/checks.md"),
+    reads_every_repo: false,
 }];
 
 pub fn named(id: &str) -> Result<&'static Bot, Refusal> {

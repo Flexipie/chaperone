@@ -8,6 +8,7 @@ use chaperone_core::usage::new_cached_total;
 use chaperone_core::work::{LaneStory, Mark};
 use serde_json::Value;
 
+use crate::inbox;
 use crate::lanes;
 use crate::machines::Remote;
 use crate::output::{self, CliError, Outcome};
@@ -40,7 +41,7 @@ pub fn run(
 }
 
 pub fn there(remote: &Remote, lane: &str, merge: bool, text: bool) -> Result<Outcome, CliError> {
-    let data = remote.lane(lane)?;
+    let mut data = remote.lane(lane)?;
     if merge {
         return before_merge(story(data).map_err(CliError::Internal)?, text);
     }
@@ -48,6 +49,7 @@ pub fn there(remote: &Remote, lane: &str, merge: bool, text: bool) -> Result<Out
         let story = story(data).map_err(CliError::Internal)?;
         return Ok(output::write_text(&page(&story)));
     }
+    inbox::mark_older(std::slice::from_mut(&mut data));
     Ok(Outcome::One(data))
 }
 

@@ -1059,18 +1059,8 @@ fn pr_open_shows_the_words_the_lane_stored() {
     let (code, out) = words("lane", said("second"));
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
     assert_eq!((code, &out["commit"]), (0, &json!(head)), "{out}");
-    for (field, why) in [
-        ("goal", "goal is empty"),
-        ("merge_case", "merge_case is empty"),
-        ("problem", "problem is empty"),
-        ("solution", "solution is empty"),
-    ] {
-        let mut bad = said("third");
-        bad["brief"][field] = json!(" ");
-        let (code, err) = words("lane", bad);
-        assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
-        assert!(err["message"].as_str().unwrap().contains(why), "{err}");
-    }
+    let (code, err) = words("lane", json!({}));
+    assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
     assert_eq!(words("other", said("third")).0, 4);
 
     let open = ["pr", "open", "--work", "1"];

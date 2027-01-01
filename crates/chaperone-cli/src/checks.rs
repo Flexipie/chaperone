@@ -673,7 +673,7 @@ fn runs_tests(facts: &FactBundle) -> bool {
 
 pub(crate) fn ask_words(ledger: &Ledger, work: i64) -> Result<Option<String>, CliError> {
     Ok(match ledger.lane_words(work)? {
-        Some(words) => words.brief.no_card(work),
+        Some(words) => words.lacks(work),
         None => Some(format!(
             "The lane has not said what its PR needs. Store it now, `verify` does not wait for \
              it: `chaperone work words {work} <file>` (its --help has the form). `pr open` and the \
@@ -1703,7 +1703,10 @@ fn pr_body(
     let mut body = match ledger.lane_words(item.id)? {
         None => goal.unwrap_or(item.title.clone()) + "\n\n",
         Some(words) => {
-            let brief = words.brief;
+            let mut brief = words.brief;
+            if brief.goal.trim().is_empty() {
+                brief.goal = goal.unwrap_or(item.title.clone());
+            }
             let mut said = format!("{}\n\n{}\n\n", brief.goal, words.summary);
             if !brief.decisions.is_empty() {
                 let lines: Vec<String> =

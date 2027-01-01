@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::pipeline::FactBundle;
-use crate::said::Said;
+use crate::said::{Said, Spend};
 pub use error::LedgerError;
 pub use event::{
     Actor, Applied, Change, Event, EventKind, Finding, Findings, Mutation, Payload, Refusal,
@@ -76,6 +76,7 @@ const BUSY_GIVE_UP: Duration = Duration::from_secs(5);
 pub struct Ledger {
     conn: Connection,
     pub(crate) said: RefCell<Option<Said>>,
+    pub(crate) spend: Cell<Option<&'static Spend>>,
     /// GitHub merged for this handle's caller: a pause since then no longer stops its record.
     pub(crate) merged: Cell<bool>,
 }
@@ -93,6 +94,7 @@ impl Ledger {
         Ok(Self {
             conn,
             said: RefCell::default(),
+            spend: Cell::default(),
             merged: Cell::default(),
         })
     }
@@ -108,6 +110,7 @@ impl Ledger {
         Ok(Self {
             conn,
             said: RefCell::default(),
+            spend: Cell::default(),
             merged: Cell::default(),
         })
     }
@@ -195,6 +198,7 @@ impl Ledger {
         Ok(Self {
             conn,
             said: RefCell::default(),
+            spend: Cell::default(),
             merged: Cell::default(),
         })
     }

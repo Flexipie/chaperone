@@ -37,7 +37,7 @@ pub enum FindingCmd {
     /// lane; it keeps the finding's status, and `pr open` lists the outcome
     Label(LabelArgs),
     /// Make a refuted or waived finding block again, as verified. Refused
-    /// without --said or --asked from any session that has held the lane: the owner's
+    /// without their yes from any session that has held the lane: the owner's
     Overturn(FindingArgs),
 }
 

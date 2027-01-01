@@ -1,16 +1,16 @@
 What the owner decided, for one repo or for all
 
-What the owner decided in a chat, for one repo or for all, so that every agent there knows it: `brief` gives an orchestrator those that hold for its repo, `work get` a lane. Context, never an approval: it is no yes for a merge or anything else that is the owner's. A secret in one is redacted at write; with --said or --asked the write is refused instead.
+What the owner decided in a chat, for one repo or for all, so that every agent there knows it: `brief` gives an orchestrator those that hold for its repo, `work get` a lane. Context, never an approval: it is no yes for a merge or anything else that is the owner's. A secret in one is redacted at write; on their yes the write is refused instead.
 
 With other machines in machines.toml (`inbox --help`), one for a repo that may run on another is kept there, one for all repos on the first other, and any other here. A write to a machine that does not answer fails: it is not kept for later
 
 Usage: chaperone decision [OPTIONS] <COMMAND>
 
 Commands:
-  add       Record a decision. The owner's: an agent's session needs --said or --asked, and the decision then names its chat. Words older than a replace or withdraw there do not count, unless their own message made it
+  add       Record a decision. The owner's: an agent's session needs their yes, and the decision then names its chat. Words older than a replace or withdraw there do not count, unless their own message made it
   list      The decisions that hold, of every machine, newest first: another machine's as last read, with their `age_secs`, and in `source_freshness` why one was not read
-  replace   Record a decision in place of an earlier one, for the same repo or repos. The owner's: an agent's session needs --said or --asked
-  withdraw  Withdraw a decision: it holds no longer. The owner's: an agent's session needs --said or --asked
+  replace   Record a decision in place of an earlier one, for the same repo or repos. The owner's: an agent's session needs their yes
+  withdraw  Withdraw a decision: it holds no longer. The owner's: an agent's session needs their yes
   help      Print this message or the help of the given subcommand(s)
 
 Options:

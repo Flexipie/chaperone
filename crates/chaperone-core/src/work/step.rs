@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{WorkItem, is_terminal};
 use crate::ledger::{Ledger, LedgerError, running_check};
+use crate::questions::Question;
+use crate::steps::one_spaced;
+use crate::why::short;
 
 /// A lane is quiet once it recorded nothing for so long, and stays quiet so long after its nudge.
 pub const QUIET_MINS: i64 = 30;
@@ -91,6 +94,40 @@ pub fn waits_for(status: &str, blocker: Option<&str>, next_action: &str) -> Stri
     } else {
         String::new()
     }
+}
+
+/// What the lane does now, in one plain line, from what the ledger recorded alone.
+pub fn now_line(w: &WorkItem, p: &Progress, asks: &[Question]) -> String {
+    let working = matches!(w.status.as_str(), "claimed" | "active");
+    let next = w.next_action.as_deref().unwrap_or_default();
+    let quiet = working && p.running_check.is_none() && p.step != WAITS_FOR_CI;
+    let mut asks = asks.iter().filter(|q| q.work_id == Some(w.id)).peekable();
+    let mut line = match (&p.running_check, &*p.step) {
+        (_, "queued") => "waits in the queue for its turn".into(),
+        (_, "merged") => "is merged".into(),
+        (_, "done") => "is finished".into(),
+        (_, "cancelled") => "is cancelled".into(),
+        _ if w.status == "blocked" || quiet && next.starts_with("needs you") => short(one_spaced(
+            &waits_for(&w.status, w.blocker.as_deref(), next),
+        )),
+        (Some(check), _) => format!("checks its change (`{check}` is running)"),
+        (_, "claimed") => "reads its issue and plans the change".into(),
+        (_, "building") => "builds the change".into(),
+        (_, "checking") => "tests the change".into(),
+        (_, WAITS_FOR_CI) => "waits for the checks on GitHub".into(),
+        (_, "ready") => "is handed off and waits for its merge".into(),
+        _ => match p.review_round {
+            Some(n) => format!("goes through review, round {n}"),
+            None => "goes through review".into(),
+        },
+    };
+    if quiet && asks.peek().is_none() && p.idle_mins >= QUIET_MINS {
+        line += &format!("; it recorded nothing for {} minutes", p.idle_mins);
+    }
+    for q in asks {
+        line += &format!("; question {} waits for the {}", q.id, q.to);
+    }
+    line
 }
 
 /// Lane `w`'s progress at `now`: `merged` when its current PR merged.

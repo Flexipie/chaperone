@@ -9,7 +9,7 @@ Arguments:
           The question, readable with no other context
 
   [COMMAND]...
-          The command of the owner's that their yes lets this session run, as it will run it, with `--asked <event_id>` then added. They see what it does
+          The command of the owner's that their yes lets an agent run, as it will run it: once, by any session on this machine. They see what it does. Refused when they said yes to it already
 
 Options:
       --db <DB>
@@ -28,7 +28,7 @@ Options:
           A planned issue in the queue, before it has a lane: the question is on the work item its lane will claim, made here when there is none
 
       --repo <REPO>
-          For the repo's running orchestrator, to ask for a yes to a command: the question is on no lane. The answer wakes the repo's orchestrator, and whichever session is that then may run the command on it
+          For the repo's running orchestrator, to ask for a yes to a command: the question is on no lane. The answer wakes the repo's orchestrator
 
       --to <TO>
           Who it goes to. One with a command or --reason question.one_way is always the owner's. Any other question.verdict_no of a lane is the orchestrator's, and so is its question.product or question.scope, and any with full send on, while one not paused is on
@@ -48,6 +48,15 @@ Options:
 
       --option <OPTION>
           One possible answer (repeat the flag for more): give them where there are any to choose from
+
+      --why <WHY>
+          Why the question comes up now, in plain words
+
+      --leads-to <N: TEXT>
+          What choosing an --option leads to, as `<n>: <text>`, `<n>` its number from 1 (repeat the flag for each). `inbox` shows a part you leave out as not known
+
+      --advise <N>
+          The number of the --option you advise
 
       --blocks <BLOCKS>
           The part of the done-when that waits on the answer

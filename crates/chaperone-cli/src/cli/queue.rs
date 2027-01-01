@@ -112,7 +112,7 @@ pub enum QueueCmd {
     /// its orchestrator's pane is closed. `watch`: its orchestrator looks after
     /// the running lanes. `auto`: that, and the queued issues are planned and
     /// started within the limits. Each repo is off until this is run. Who may
-    /// merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said or --asked
+    /// merge stays with the repo's `[risk]`. The owner's: an agent's session needs their yes
     Level {
         #[arg(value_parser = PossibleValuesParser::new(Level::NAMES).map(|l| Level::named(&l).unwrap_or(Level::Off)))]
         level: Level,
@@ -134,7 +134,7 @@ pub enum QueueCmd {
     /// --orchestrator`. Its lanes go on, and items it released still start
     Pause {
         /// Only this repo's orchestrator: owner/name or a path to its checkout.
-        /// The owner's: an agent's session needs --said or --asked
+        /// The owner's: an agent's session needs their yes
         #[arg(long, value_name = "REPO")]
         orchestrator: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
@@ -146,7 +146,7 @@ pub enum QueueCmd {
     /// Undo `queue pause`, or the pause of one repo's --orchestrator
     Resume {
         /// Only this repo's orchestrator: owner/name or a path to its checkout.
-        /// The owner's: an agent's session needs --said or --asked
+        /// The owner's: an agent's session needs their yes
         #[arg(long, value_name = "REPO")]
         orchestrator: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
@@ -156,7 +156,7 @@ pub enum QueueCmd {
         actor: ActorArgs,
     },
     /// Send an item straight to a lane, with no plan or with the plan and
-    /// questions as they are. The owner's: an agent's session needs --said or --asked
+    /// questions as they are. The owner's: an agent's session needs their yes
     Direct {
         key: String,
         /// Run the real write and roll it back; meta.dry_run is true
@@ -171,8 +171,8 @@ pub enum QueueCmd {
     /// yes for each commit, answer its questions and waive its risks, size and rechecks. Set on a queued issue, it holds for the lane that starts from it.
     /// The verdict, the CI checks, a second review and people's threads hold a merge as before,
     /// and a repo whose `[risk] orchestrator` is "none" stays yours to merge. It ends when the
-    /// lane is merged, done or cancelled. `on` is the owner's: an agent's session needs --said or
-    /// --asked. `off` is anyone's and works at once
+    /// lane is merged, done or cancelled. `on` is the owner's: an agent's session needs their
+    /// yes. `off` is anyone's and works at once
     FullSend {
         #[arg(value_parser = PossibleValuesParser::new(["on", "off"]).map(|s| s == "on"), action = clap::ArgAction::Set)]
         state: bool,

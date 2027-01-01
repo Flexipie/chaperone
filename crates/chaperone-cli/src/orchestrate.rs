@@ -1651,7 +1651,7 @@ pub fn overrule(
                 checked: None,
                 options: Vec::new(),
                 blocks: "the lane".into(),
-                link: None,
+                ..AskInput::default()
             }),
             idempotency_key: Some(format!("overruled:{id}")),
             ..AttentionInput::default()

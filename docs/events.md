@@ -36,7 +36,7 @@ One row in `events`. The log is the truth, and every other table is a fold of it
 
 ## The owner's words
 
-An event of a command an agent ran on the owner's yes (`--said`, `--asked`) has `said`:
+An event of a command an agent ran on the owner's yes has `said`:
 
 | Field | Meaning |
 | --- | --- |
@@ -44,9 +44,9 @@ An event of a command an agent ran on the owner's yes (`--said`, `--asked`) has 
 | `act` | The one thing approved |
 | `typed_at` | When they typed or answered it |
 | `agent`, `session` | Who it was given through |
-| `message`, `chat` | `--said`: the transcript's message id and the agent CLI's session id |
-| `machine` | `answer`, `step`, `decision`, `merge` or `approve` from another machine: which checked the words; `chat`, `agent`, `session` and `typed_at` are its |
-| `question` | `--asked`: the question's event id, in place of `message` and `chat` |
+| `message`, `chat` | From a chat: the message's id and the agent CLI's session id |
+| `machine` | From another machine: which checked the words; `chat`, `agent`, `session` and `typed_at` are its |
+| `question`, `from` | From an answer: its question, and `terminal` or `ui` |
 
 ## M1 kinds
 
@@ -68,7 +68,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; where it took the issue out of the queue `full_send` (that item's `full_send.switched` when it was on, else null); on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}`, from gh also `author` and `created_at` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`; `chaperone`: a bot's task) or `{error}` |
 | `lane.renewed` | `work claim` by the holder | `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.taken_over` | `work claim` | `from {agent, session}`, `reason` (`lease expired` with `expired_at`, or `forced` with `live_until`), `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
-| `lane.updated` | `work update`, `work words`, `work captures`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run`, `suite record` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `captures {at, shows, commit, branch, files, reason}` (`inbox --help`), `capture_ask` (see `captures.rs`), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended), `no_machine {head, jobs}` (jobs GitHub cancelled there before any machine took them, which `queue run` reran; with `ci_wait` and `from` on a lane that waits for CI; it leaves `updated_at`), `main_ci {commit, pr, red}` (on a merged commit, once its workflow runs on the base branch are over: the names of the jobs that failed; from an hour after the merge also while a run is open, each later event then with only the jobs not named before; it leaves `updated_at`) |
+| `lane.updated` | `work update`, `work words`, `work captures`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run`, `suite record` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}`, `captures {at, shows, commit, branch, files, reason}` (`inbox --help`), `capture_ask` (see `captures.rs`), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (once its command ended), `no_machine {head, jobs}` (jobs GitHub cancelled there before any machine took them, which `queue run` reran; with `ci_wait` and `from` on a lane that waits for CI; it leaves `updated_at`), `main_ci {commit, pr, red}` (on a merged commit, once its workflow runs on the base branch are over: the names of the jobs that failed; from an hour after the merge also while a run is open, each later event then with only the jobs not named before; it leaves `updated_at`) |
 | `lane.reopened` | `work update --status queued`, `queue run`, `ask --key` | `changed`, `reason` |
 | `lane.cancelled` | `work cancel`, `queue remove`, `hook` | `changed`, `reason` |
 | `lane.released` | none since #635 | `changed` (holder cleared, `claimed` to `queued`) |
@@ -129,23 +129,26 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `attention.recorded` | `attention record`, `ask`, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or for `asked` and `stopped` who it goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line; the question, or the answer), and the type's fields below |
+| `attention.recorded` | `attention record`, `ask`, `close`, `withdraw`, a command on a yes, `answer`, `step`, `decide --tell`, `overrule`, `hook`, `work rate`, `work sweep-merged`, `queue run`, `check run`, `verify` | `type`, `by` (who handled it, or who an `asked` or `stopped` goes to: `orchestrator`, `owner`, `lane` or `harness`), optional `note` (one line), and the fields below |
 
 | Type | What happened | Its fields |
 | --- | --- | --- |
-| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `act` (what a yes lets the asker run) |
-| `answered` | Its answer; the first stands | `answers` (the `asked` event), and from `answer` `to_lane`, optional `why` (a choice made for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` event with the words) |
+| `asked` | A question | `reason` (a `question.*` id), and from `ask` `recommendation`, `options`, `blocks`, optional `checked`, `link`, `why`, `leads_to`, `advised`, `act` (what a yes runs) |
+| `answered` | Its answer; the first stands | `answers` (the `asked`), and from `answer` `to_lane`, optional `why` (a choice for the owner), `from` (`terminal` or `ui`); from a lane's chat `prompt` (the `prompted` with the words); `yes` (which it passes on) |
+| `closed` | By its asker | `answers` |
+| `yes`, `withdrawn` | A yes in a chat; taken back | `act`, `whole` (a one-way's second) |
+| `used` | A yes ran its command | `answers`, `agent`, `session` |
 | `told` | `decide --tell` told a lane | `about` (the wake line), `to_lane` (true), `why`, or `changes_nothing` |
-| `read` | The answer reached the lane, or its command ran | `answers` (or the `told`) |
-| `prompted` | A prompt reached the lane | `body` (from `hook prompt` only: the prompt on one line, at most 4000 characters) |
-| `nudged`, `revived` | The lane was told to go on, or started again | on the nudge of a quiet lane whose command runs, `pid` (that command's) |
+| `read` | Its answer reached the lane | `answers` |
+| `prompted` | A prompt reached the lane | `body` (`hook prompt` only: one line, at most 4000 characters) |
+| `nudged`, `revived` | The lane was told to go on, or started again | on a quiet lane's nudge, `pid` (of the command that runs) |
 | `sent_back` | The lane was sent back | `round` |
-| `stopped` | A turn ended on an API error, or every Claude account is used up | |
+| `stopped` | A turn ended on an API error, or no Claude account is left | |
 | `rated` | The owner's rating of a merged lane; the newest stands | `rating` (`clean`, `rework` or `bad`) |
-| `step` | The owner's word on a step after a merge; the first stands | `pr`, `what`, `answer` (`done` or `not_needed`) |
-| `settled`, `resumed` | A finished lane is done with what it was told, or works again | `after` (the event it was told by, or the `settled`), `commit` (the branch's head) |
+| `step` | The owner on a step after a merge; the first stands | `pr`, `what`, `answer` (`done` or `not_needed`) |
+| `settled`, `resumed` | A finished lane did as told, or works again | `after` (the event it was told by, or the `settled`), `commit` (the branch's head) |
 
-Those of `ask --repo` have `repo` and no lane.
+Those of `ask --repo` have `repo`, no lane; of a yes, neither.
 
 ### No longer used
 
@@ -375,7 +378,7 @@ Reserved `check.finished` values, from R10: `verification`, `commit_classified`,
 
 ## Replaced names
 
-The research documents use the old ones.
+The research uses the old ones.
 
 | Old name | Now |
 | --- | --- |

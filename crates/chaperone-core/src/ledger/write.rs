@@ -21,6 +21,7 @@ use crate::orchestrators;
 use crate::pipeline::{REQUIRED_TRANSITIONS, Route};
 use crate::queue;
 use crate::risk::orchestrates;
+use crate::said::{self, Spend};
 use crate::settle::{self, Waived};
 use crate::work::{OWNER_UI, PAUSED_BY_OWNER, SPEC_BY_KEY};
 
@@ -185,10 +186,18 @@ impl Ledger {
             Some(at) => at.to_string(),
             None => write_clock(&tx)?,
         };
+        let mut spending = None;
         let applied = match plan(&tx, &at)? {
             Ok(mut mutation) => {
                 self.put_said(&mut mutation);
-                match orchestrators::brake(&tx, actor, &mutation, self.merged.get())? {
+                let spend = self.spend.get().filter(|s| s.is_due(&mutation));
+                let braked = orchestrators::brake(&tx, actor, &mutation, self.merged.get())?;
+                let refused = match (braked, spend) {
+                    (None, Some(spend)) => spend_yes(&tx, actor, &at, spend)?.err(),
+                    (braked, _) => braked,
+                };
+                spending = spend.filter(|_| refused.is_none());
+                match refused {
                     Some(refused) => Applied::Refused(refused),
                     None => write(&tx, actor, key, &at, mutation)?,
                 }
@@ -201,9 +210,23 @@ impl Ledger {
         let out = read(&tx, &applied, &at)?;
         if !dry_run {
             tx.commit()?;
+            spending.inspect(|s| s.done());
         }
         Ok((applied, Some(out)))
     }
+}
+
+/// One `used` event for each yes, its key unique: of two agents that run the command at once, the
+/// second is refused whole.
+fn spend_yes(tx: &Transaction, actor: &Actor, at: &str, spend: &Spend) -> Checked<()> {
+    for id in &spend.ids {
+        match write(tx, actor, Some(&said::used_key(*id)), at, spend.used(*id))? {
+            Applied::Refused(refused) => return Ok(Err(refused)),
+            Applied::Replayed(e) => return Ok(Err(said::already_used(*id, &e.at))),
+            _ => {}
+        }
+    }
+    Ok(Ok(()))
 }
 
 /// The clock for a write that passed none: now, or 1 ms past the newest
@@ -498,10 +521,11 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         // A repo's question, its answer or its use (#879).
         AttentionRecorded if event.lane_id.is_none() => {
             let kind = p.rest.get("type").and_then(Value::as_str);
-            let known = matches!(kind, Some("asked" | "answered" | "read"));
-            if p.repo.is_none() || event.spec_id.is_some() || !known {
+            let of_repo = matches!(kind, Some("asked" | "answered" | "read" | "closed"));
+            let of_a_yes = matches!(kind, Some("yes" | "used" | "withdrawn"));
+            if event.spec_id.is_some() || !(of_a_yes || of_repo && p.repo.is_some()) {
                 refuse!(invalid(
-                    "attention.recorded names a lane, or a repo whose question it is of"
+                    "attention.recorded names a lane, or a repo whose question it is of, or is of a yes"
                 ));
             }
         }

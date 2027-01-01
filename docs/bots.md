@@ -84,13 +84,30 @@ queued takes one that did not start out of the queue, or cancels it once its lea
 
 An older Chaperone shows the item as one its orchestrator must plan first, so it never starts it.
 
+## The numbers of every machine
+
+`bots numbers` gives a bot what it compares: per machine and for every repo the lanes merged in the last `--days` (30) with their times, tokens,
+rounds, reverts and what judged them (`judged_by`: each Chaperone build, with the profile it read), those not merged, the silent ones,
+the questions, of a lane or (with no `work_id`) of a repo, with who asked them (`asked_by`, an orchestrator's own too) but those their asker closed unanswered, and the last `runs` of the bots that read every repo.
+
+- **Ready** is the first time a lane was handed off ready: what came after it, a fix, a high-risk review or a Mac's suite, is in `ready_to_merged_min`.
+- **The machine with a `machines.toml`** asks the others. One that does not answer is in `not_read`, and its last numbers stay, with their `age_secs`.
+- **A machine that is connected to** can ask none. The timer of the one that connects out sends it the last 30 days, every 6 hours, while a bot that reads
+  every repo is on there (`reads_every_repo` in `bots list`). Chaperone ships none yet, so nothing is sent.
+- **Of a repo `[repos]` does not let run there** only numbers and times are sent: no name, key, title or question.
+- **Reverts** are in a lane's `escapes` once scanned for: the timer does before it sends, `bots numbers` with `--scan-reverts`. `reverts_unknown` says why a
+  lane with none may have one.
+- **They are kept** in `machines-last/`, beside the ledger, with `names`: per repo its issue keys' starts and its people, which `bots numbers`
+  leaves out and a check on what such a bot posts needs (#901). `people` null: they could not be read, or no checkout is known (a repo not at `auto`).
+- **`note`** says when no other machine is known.
+
 ## What `bots list` shows
 
 A row for each bot in each repo where it can start (level `auto`) or ran. With no such repo the bot has one row, `repo` null.
 
 | Field | |
 | --- | --- |
-| `id`, `title`, `repo`, `machine` | `age_secs` too when the row is that machine's last reading |
+| `id`, `title`, `reads_every_repo`, `repo`, `machine` | `age_secs` too when the row is that machine's last reading |
 | `paused` | By `bots pause <id>`, which holds the bot in every repo of the machine until `bots resume <id>`. A lane that works goes on |
 | `auto` | Whether the repo is at `auto` there |
 | `every_days`, `token_limit` | The setting. Null: it is off there |
