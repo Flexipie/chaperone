@@ -682,17 +682,6 @@ impl Ledger {
         self.newest_said(id, "$.captures", "$.captures")
     }
 
-    /// Minutes since the lane last stored captures.
-    pub fn captures_mins(&self, id: i64) -> Result<Option<i64>, LedgerError> {
-        let sql = "SELECT (unixepoch(?2) - unixepoch(max(at))) / 60 FROM events
-                    WHERE lane_id = ?1 AND kind = 'lane.updated'
-                      AND json_extract(payload_json, '$.captures') IS NOT NULL";
-        let now = self.now()?;
-        Ok(self
-            .conn()
-            .query_row(sql, rusqlite::params![id, now], |r| r.get(0))?)
-    }
-
     /// The lane's open ask for captures: what it stores later, files or a reason, ends it.
     pub fn lane_capture_ask(&self, id: i64) -> Result<Option<Ask>, LedgerError> {
         self.newest_said(id, "$.capture_ask", "$.captures")

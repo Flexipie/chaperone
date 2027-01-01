@@ -8391,7 +8391,7 @@ fn an_owner_finding_is_asked_of_the_owner_as_the_choice_it_holds() {
 
 #[test]
 fn verify_goes_on_beside_open_captures_and_the_ready_handoff_waits_for_them() {
-    let row = |lane: &Lane| {
+    let listed = |lane: &Lane| {
         let mut lanes = Command::new(BIN);
         lanes.arg("--db").arg(&lane.db).args(["lanes", "--live"]);
         let path = format!(
@@ -8403,7 +8403,7 @@ fn verify_goes_on_beside_open_captures_and_the_ready_handoff_waits_for_them() {
         let lanes: Value = serde_json::from_slice(&out.stdout).unwrap();
         lanes["data"]["items"][0].clone()
     };
-    let on = |failed: Option<&str>| {
+    let on = |failed: Option<&str>, slept: bool| {
         let lane = tail_lane_on("[ui]\npaths = [\"lib.rs\"]\n");
         lane.smoke();
         std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
@@ -8426,8 +8426,9 @@ fn verify_goes_on_beside_open_captures_and_the_ready_handoff_waits_for_them() {
         assert_eq!(lane.queue_run(), "waits");
         // A machine that sleeps for a day is nothing the lane can act on.
         let conn = rusqlite::Connection::open(&lane.db).unwrap();
-        let sql = "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', at, '-1 day')";
-        conn.execute(sql, []).unwrap();
+        let back = if slept { "-1 day" } else { "-5 minutes" };
+        let sql = "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', at, ?1)";
+        conn.execute(sql, [back]).unwrap();
         assert_eq!(lane.queue_run(), "waits");
         lane.github(
             &[("test", "SUCCESS")],
@@ -8436,18 +8437,22 @@ fn verify_goes_on_beside_open_captures_and_the_ready_handoff_waits_for_them() {
         );
         assert_eq!(lane.queue_run(), "waits");
         assert_eq!(lane.told(), Vec::<String>::new());
-        let row = row(&lane);
+        let row = listed(&lane);
         let why = row["why"].as_str().unwrap();
         assert!(
             row["lane"] == "working" && why.contains("needs a Mac"),
             "{row}"
         );
+        lane.agent("blocked");
+        let asks = listed(&lane);
+        assert_eq!(asks["lane"], "needs you", "{asks}");
+        lane.agent("idle");
         if failed.is_some() {
             ask(failed);
         }
         lane
     };
-    let lane = on(None);
+    let lane = on(None, true);
     let captures = json!({"at": lane.head(), "shows": lane.head(), "commit": null, "branch": null,
         "files": [], "reason": null});
     let captures = serde_json::from_value(captures).unwrap();
@@ -8455,23 +8460,30 @@ fn verify_goes_on_beside_open_captures_and_the_ready_handoff_waits_for_them() {
     let stored = ledger.work_captures(&actor("lane", "lane"), 1, &captures, false);
     stored.unwrap().unwrap();
     assert_eq!(lane.queue_run(), "waits", "CI has its own hour from here");
+    let waits = listed(&lane);
+    assert!(
+        waits["lane"] == "working" && waits["why"] == "waiting for CI",
+        "{waits}"
+    );
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     assert_eq!(lane.queue_run(), "handed off");
 
-    let lane = on(Some("laptop: the captures command failed"));
-    lane.agent("");
-    lane.queue_run();
-    let stuck = row(&lane);
-    let why = stuck["why"].as_str().unwrap();
-    assert!(
-        stuck["lane"] == "needs you" && why.contains("no agent") && why.contains("laptop: "),
-        "{stuck}"
-    );
-    lane.agent("idle");
-    assert_eq!(lane.queue_run(), "woken");
-    let told = lane.told().join("\n");
-    assert!(
-        told.contains("no machine made its captures: laptop: "),
-        "{told}"
-    );
+    for slept in [false, true] {
+        let lane = on(Some("laptop: the captures command failed"), slept);
+        lane.agent("");
+        lane.queue_run();
+        let stuck = listed(&lane);
+        let why = stuck["why"].as_str().unwrap();
+        assert!(
+            stuck["lane"] == "needs you" && why.contains("no agent") && why.contains("laptop: "),
+            "{stuck}"
+        );
+        lane.agent("idle");
+        assert_eq!(lane.queue_run(), "woken");
+        let told = lane.told().join("\n");
+        assert!(
+            told.contains("no machine made its captures: laptop: "),
+            "{told}"
+        );
+    }
 }

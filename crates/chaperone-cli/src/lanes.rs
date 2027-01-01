@@ -163,15 +163,8 @@ pub fn rows(
             row["lane"] = json!("in review");
             row["why"] = json!(format!("{state}: {why}"));
         }
-        if let Some((at, failed)) = suites::captures_said(ledger, w)? {
-            let wait = l.progress.ci_wait.as_ref();
-            let waits = !failed && wait.is_some_and(|c| c.untold.is_none());
-            row["lane"] = if waits {
-                json!("working")
-            } else {
-                row["lane"].take()
-            };
-            let why = row["why"].as_str().filter(|why| !why.is_empty() && !waits);
+        if let Some(at) = suites::captures_said(ledger, w)? {
+            let why = row["why"].as_str().filter(|why| !why.is_empty());
             row["why"] = json!(why.map_or(at.clone(), |why| format!("{why}; {at}")));
         }
         let gone = agents.is_some() && row["agent"].is_null();

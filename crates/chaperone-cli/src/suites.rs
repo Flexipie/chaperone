@@ -340,8 +340,8 @@ pub fn captures_at(ledger: &Ledger, item: &WorkItem, ask: &Ask) -> Result<String
     Ok(format!("its captures of {}: {at}", short(&ask.at)))
 }
 
-/// What the pages say of the captures a lane that is not ready waits for, and whether they failed.
-pub fn captures_said(ledger: &Ledger, item: &WorkItem) -> Result<Option<(String, bool)>, CliError> {
+/// What the pages say of the captures a lane that is not ready waits for.
+pub fn captures_said(ledger: &Ledger, item: &WorkItem) -> Result<Option<String>, CliError> {
     let ask = ledger.lane_capture_ask(item.id)?;
     let Some(ask) = ask.filter(|_| may_wait_for_ci(&item.status)) else {
         return Ok(None);
@@ -351,11 +351,10 @@ pub fn captures_said(ledger: &Ledger, item: &WorkItem) -> Result<Option<(String,
     if matches!(now, Ok(None)) {
         return Ok(None);
     }
-    let said = match &ask.failed {
+    Ok(Some(match &ask.failed {
         Some(why) => format!("no machine made its captures: {why}"),
         None => captures_at(ledger, item, &ask)?,
-    };
-    Ok(Some((said, ask.failed.is_some())))
+    }))
 }
 
 fn at(ledger: &Ledger, db: &Path, id: &str, repo: &str, name: &str) -> Result<String, CliError> {

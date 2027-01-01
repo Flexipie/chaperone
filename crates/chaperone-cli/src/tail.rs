@@ -506,10 +506,6 @@ fn one_lane(
         (Ci::Waits(why), Some(_)) => return Ok(("waits", why)),
         (ci, _) => ci,
     };
-    // The time the captures took is not CI's.
-    let waited = ledger
-        .captures_mins(id)?
-        .map_or(wait.mins, |m| m.min(wait.mins));
     let mut job = None;
     let mut flake_left = false;
     let late = |why: &str| format!("{LATE} {CI_MINS} minutes: {why}");
@@ -541,11 +537,11 @@ fn one_lane(
         Ci::Lost(lost) => {
             let at = (pr, &*wait.head, Some(wait.from));
             match rerun_lost(ledger, item, &holder, at, &lost)? {
-                ("waits", why) if waited >= CI_MINS => late(&why),
+                ("waits", why) if wait.waited >= CI_MINS => late(&why),
                 did => return Ok(did),
             }
         }
-        Ci::Waits(why) if waited < CI_MINS => return Ok(("waits", why)),
+        Ci::Waits(why) if wait.waited < CI_MINS => return Ok(("waits", why)),
         Ci::Waits(why) => late(&why),
         Ci::Red(why, failed) => {
             job = failed.jobs.first().and_then(|j| j.id);
@@ -755,7 +751,7 @@ fn rerun(
     let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
     let known = flakes(Path::new("git"), wt, Instant::now() + GIT_TIMEOUT);
     let known = known.map_err(|e| said(e.into()))?;
-    let waits = failed.running && wait.mins < CI_MINS;
+    let waits = failed.running && wait.waited < CI_MINS;
     let mut names = Vec::new();
     for job in &failed.jobs {
         match flake(&known, pr, job) {
