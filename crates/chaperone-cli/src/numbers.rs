@@ -35,8 +35,9 @@ const PLAIN: [&str; 4] = ["pipeline_id", "profile", "status", "version"];
 pub struct Names {
     /// What its issue keys start with, `ABC` of `ABC-12`.
     pub keys: BTreeSet<String>,
-    /// Its issues' authors, and the names, emails and logins of who committed in the last year. None:
-    /// they could not be read, or no checkout of it is known.
+    /// Of its issues.
+    pub authors: BTreeSet<String>,
+    /// The names, emails and logins of who committed in the last year. None: they could not be read, or no checkout of it is known.
     pub people: Option<BTreeSet<String>>,
 }
 
@@ -49,17 +50,16 @@ pub fn names(ledger: &Ledger) -> Result<BTreeMap<String, Names>, CliError> {
         let is_key = n.parse::<u64>().is_ok() && start.chars().all(char::is_alphanumeric);
         is_key.then(|| start.to_string())
     };
-    let of = |(repo, [keys, mut people]): (String, [BTreeSet<String>; 2])| {
-        let read = paths.get(&repo).map(|path| committers(Path::new(path)));
-        let people = match read {
-            None | Some(None) => None,
-            Some(Some(read)) => {
-                people.extend(read);
-                Some(people)
-            }
-        };
+    let of = |(repo, [keys, authors]): (String, [BTreeSet<String>; 2])| {
+        let people = paths.get(&repo);
+        let people = people.and_then(|path| committers(Path::new(path)));
         let keys = keys.iter().filter_map(start).collect();
-        (repo, Names { keys, people })
+        let names = Names {
+            keys,
+            authors,
+            people,
+        };
+        (repo, names)
     };
     Ok(ledger.repo_names()?.into_iter().map(of).collect())
 }

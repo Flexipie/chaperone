@@ -1785,6 +1785,7 @@ fn a_run_that_reads_every_repo_pushes_no_private_name() {
         ("as sec-3400 showed", "sec-3400"),
         ("Ada Byron asked", "ada byron"),
         ("adab asked", "adab"),
+        ("asked by **Ada  Byron**", "ada byron"),
     ] {
         let (code, err) = titled(title);
         let why = err["message"].as_str().unwrap();
@@ -1813,6 +1814,40 @@ fn a_run_that_reads_every_repo_pushes_no_private_name() {
     }
     assert!(titled("t").1["message"].to_string().contains("secret-app"));
     git(&lane.wt, &["reset", "-q", "--hard", "HEAD~2"], &[]);
+    let wrapped = [
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x\n\nas Ada\nByron said",
+    ];
+    git(&lane.wt, &wrapped, &[]);
+    assert!(titled("t").1["message"].to_string().contains("ada byron"));
+    git(&lane.wt, &["reset", "-q", "--hard", "HEAD~1"], &[]);
+    let comment = b"// as Ada\n// Byron said\n";
+    git(&lane.wt, &["commit", "-qam", "x"], &[("lib.rs", comment)]);
+    assert!(titled("t").1["message"].to_string().contains("ada byron"));
+    git(&lane.wt, &["reset", "-q", "--hard", "HEAD~1"], &[]);
+    // Typed in a merge, and taken out by the next commit.
+    let tip = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
+    git(&lane.wt, &["checkout", "-q", "-b", "side", "HEAD~1"], &[]);
+    git(
+        &lane.wt,
+        &["commit", "-q", "--allow-empty", "-m", "side"],
+        &[],
+    );
+    git(&lane.wt, &["checkout", "-q", "-"], &[]);
+    git(
+        &lane.wt,
+        &["merge", "-q", "--no-ff", "--no-commit", "side"],
+        &[],
+    );
+    for text in ["see secret-app\n", "a\nb\n"] {
+        let change = [("lib.rs", text.as_bytes())];
+        git(&lane.wt, &["commit", "-qam", "x"], &change);
+    }
+    assert!(titled("t").1["message"].to_string().contains("secret-app"));
+    git(&lane.wt, &["reset", "-q", "--hard", tip.trim()], &[]);
     assert_eq!(lane.pushed(), "", "nothing left the machine");
     assert!(!lane.file("gh.log").contains("create"));
 
@@ -1844,12 +1879,16 @@ fn names_that_cannot_be_read_stop_the_push_of_a_run_that_reads_every_repo() {
     sent(json!({"lanes": []}));
     let why = lane.run("lane", &open).1["message"].to_string();
     assert!(why.contains("those of mac"), "no names came: {why}");
-    sent(json!({"names": {"b/hidden": {"keys": [], "people": null}}}));
+    sent(json!({"names": {"b/hidden": {"keys": [], "authors": [], "people": null}}}));
     let why = lane.run("lane", &open).1["message"].to_string();
     assert!(why.contains("who commits to b/hidden"), "{why}");
     // Of a repo read here the other machine need not have read them.
-    sent(json!({"names": {"b/hidden": {"keys": [], "people": []},
-        "acme/secret-app": {"keys": [], "people": null}}}));
+    sent(
+        json!({"names": {"b/hidden": {"keys": [], "authors": [], "people": []},
+        "acme/secret-app": {"keys": [], "authors": ["grace-h"], "people": null}}}),
+    );
+    let why = lane.run("lane", &[&open[..], &["--title", "grace-h asked"]].concat());
+    assert!(why.1["message"].to_string().contains("grace-h"), "{why:?}");
     let why = lane.run("lane", &[&open[..], &["--title", "as in hidden"]].concat());
     assert!(why.1["message"].to_string().contains("hidden"), "{why:?}");
     std::fs::remove_file(&last).unwrap();

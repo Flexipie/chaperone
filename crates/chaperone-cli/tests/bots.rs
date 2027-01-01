@@ -973,7 +973,7 @@ fn a_machine_with_a_bot_that_reads_every_repo_is_sent_no_text_of_a_repo_kept_fro
         assert!(!kept.contains(text), "{text} reached the server");
     }
     let kept: Value = serde_json::from_str(&kept).unwrap();
-    let names = json!({"o/r": {"keys": ["ABC"], "people": []}});
+    let names = json!({"o/r": {"keys": ["ABC"], "authors": [], "people": []}});
     assert_eq!(kept["numbers"]["names"], names);
 }
 

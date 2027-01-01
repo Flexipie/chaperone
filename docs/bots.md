@@ -98,7 +98,7 @@ the questions, of a lane or (with no `work_id`) of a repo, with who asked them (
 - **Of a repo `[repos]` does not let run there** only numbers and times are sent: no name, key, title or question.
 - **Reverts** are in a lane's `escapes` once scanned for: the timer does before it sends, `bots numbers` with `--scan-reverts`. `reverts_unknown` says why a
   lane with none may have one.
-- **They are kept** in `machines-last/`, beside the ledger, with `names`: per repo its issue keys' starts and its people, which `bots numbers`
+- **They are kept** in `machines-last/`, beside the ledger, with `names`: per repo its issue keys' starts, its issues' authors and its people, which `bots numbers`
   leaves out and the check below needs. `people` null: they could not be read, or no checkout is known (a repo not at `auto`).
 - **`note`** says when no other machine is known.
 - **`cannot_post`** says why the check below would now refuse whatever a run posts. Null: it can.

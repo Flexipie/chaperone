@@ -47,6 +47,7 @@ pub fn names(ledger: &Ledger, machines: &Machines) -> Result<Repos, CliError> {
         for (repo, names) in theirs {
             let of = repos.entry(repo).or_default();
             of.keys.extend(names.keys);
+            of.authors.extend(names.authors);
             // The same people commit to it, whichever machine could read them.
             if let Some(people) = names.people {
                 of.people.get_or_insert_default().extend(people);
@@ -62,15 +63,23 @@ pub fn names(ledger: &Ledger, machines: &Machines) -> Result<Repos, CliError> {
     }
 }
 
+/// In lower case, each word less the marks around it: a name can be wrapped, in a comment too.
+fn plain(text: &str) -> String {
+    let words = text.split_whitespace();
+    let words = words.map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    words.join(" ").to_lowercase()
+}
+
 /// The first word of `text` that names a repo but `here`, a key or a person of one.
 fn named(text: &str, here: &str, repos: &Repos) -> Option<String> {
-    let text = text.to_lowercase();
+    let text = plain(text);
     let here = here.to_lowercase();
     let none = Names::default();
     let ours = repos.get(&here).unwrap_or(&none);
     let lower = |of: &Names| -> BTreeSet<String> {
-        let people = of.people.iter().flatten();
-        people.map(|p| p.to_lowercase()).collect()
+        let people = of.people.iter().flatten().chain(&of.authors);
+        people.map(|p| plain(p)).filter(|p| !p.is_empty()).collect()
     };
     let known = lower(ours);
     let (owner, name) = here.split_once('/').unwrap_or_default();
@@ -148,7 +157,8 @@ pub fn checked_commits(
             &[
                 "log",
                 "-p",
-                "--no-merges",
+                // What a merge has beside its parents.
+                "--remerge-diff",
                 "--format=",
                 "--unified=0",
                 "--text",
@@ -166,6 +176,7 @@ pub fn checked_commits(
         let kept = out
             .lines()
             .filter(|l| !only_added || !l.starts_with(['-', '@']));
+        let kept = kept.map(|l| l.strip_prefix('+').filter(|_| only_added).unwrap_or(l));
         kept.for_each(|line| said.extend([line, "\n"]));
     }
     checked(ledger, db, item, &[texts, &[&said]].concat())
