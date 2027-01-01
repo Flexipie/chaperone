@@ -751,32 +751,34 @@ fn merges(command: &str) -> bool {
         || commands(command).iter().any(|p| api_merges(p, command))
 }
 
-/// Whether a command pushes, or has `gh` do more than read. It stops a mistake, not a disguise.
+/// Whether `git push` or a `gh` that may do more than read is anywhere in a command, after whatever
+/// word: one denied for nothing can be written another way. It stops a mistake, not a disguise.
 fn posts(command: &str) -> bool {
     const READS: [&str; 7] = [
         "view", "list", "diff", "checks", "status", "watch", "download",
     ];
-    let writes = |w: &&str| {
-        let fields = [
-            "-X",
-            "-f",
-            "-F",
-            "--method",
-            "--field",
-            "--raw-field",
-            "--input",
-        ];
-        fields.iter().any(|f| w.starts_with(f))
+    let ends = |c: char| c.is_whitespace() || ";&|()`'\"<>{}\\".contains(c);
+    let words: Vec<&str> = command.split(ends).filter(|w| !w.is_empty()).collect();
+    let runs = |w: &str, name: &str| w.rsplit('/').next() == Some(name);
+    let writes = |w: &&str| match w.strip_prefix("--") {
+        Some(long) => ["method", "field", "raw-field", "input"]
+            .iter()
+            .any(|f| long.starts_with(f)),
+        None => w.starts_with('-') && w.contains(['X', 'f', 'F']),
     };
-    let part = |p: Vec<&str>| match p[..] {
-        ["git", ..] => p.contains(&"push"),
-        ["gh", "api", ..] => p.iter().any(writes),
-        ["gh", "search" | "status" | "help" | "--version", ..] => false,
-        ["gh", _, act, ..] => !READS.contains(&act),
-        _ => false,
-    };
-    let mut all = scripts(command).chain([command]);
-    all.any(|c| commands(c).into_iter().any(part))
+    let git = words.iter().position(|w| runs(w, "git"));
+    let after_git = git.map_or(&[][..], |at| &words[at..]);
+    after_git
+        .windows(2)
+        .any(|w| w[1] == "push" && w[0] != "stash")
+        || words.iter().enumerate().any(|(at, w)| {
+            runs(w, "gh")
+                && match &words[at + 1..] {
+                    [] | [_] | ["search" | "status" | "help" | "--version", ..] => false,
+                    ["api", rest @ ..] => rest.iter().any(writes),
+                    [_, act, ..] => !READS.contains(act),
+                }
+        })
 }
 
 /// The variables a command sets to a plain word.

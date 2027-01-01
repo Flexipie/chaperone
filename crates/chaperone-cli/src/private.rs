@@ -92,7 +92,9 @@ fn named(text: &str, here: &str, repos: &Repos) -> Option<String> {
         let theirs = (their != owner).then_some(their);
         let short = repo_name == name || repo_name.len() < SHORT;
         let names = [Some(&**repo), theirs, Some(repo_name).filter(|_| !short)];
-        if let Some(word) = names.into_iter().flatten().find(|w| has(&text, w)) {
+        // The lanes with no repo have no name.
+        let mut names = names.into_iter().flatten().filter(|w| !w.is_empty());
+        if let Some(word) = names.find(|w| has(&text, w)) {
             return Some(word.into());
         }
         for start in of.keys.difference(&ours.keys) {
@@ -154,24 +156,18 @@ pub fn checked_commits(
     }
     let mut said = String::new();
     // Each commit is pushed, so also what a later one took out again.
+    let diff = "--unified=0 --text --no-color --no-ext-diff --no-textconv";
+    // `--remerge-diff`: what a merge has beside its parents.
     for (args, only_added) in [
-        (&["log", "--format=%B", range][..], false),
+        (format!("log --no-color --format=%B {range}"), false),
         (
-            &[
-                "log",
-                "-p",
-                // What a merge has beside its parents.
-                "--remerge-diff",
-                "--format=",
-                "--unified=0",
-                "--text",
-                range,
-            ],
+            format!("log -p --remerge-diff --format= {diff} {range}"),
             true,
         ),
-        (&["diff", "--unified=0", "--text", range], true),
+        (format!("diff {diff} {range}"), true),
     ] {
-        let (out, cut) = harness_git(wt, args, Instant::now() + GIT_TIMEOUT)?;
+        let args: Vec<&str> = args.split(' ').collect();
+        let (out, cut) = harness_git(wt, &args, Instant::now() + GIT_TIMEOUT)?;
         if cut {
             let why = "nothing was posted: the commits are too long to check for names";
             return Err(refuse(why.into()));

@@ -1474,6 +1474,18 @@ fn a_run_that_reads_every_repo_posts_only_by_what_checks_its_text() {
         "gh api repos/o/r/issues -f title=t",
         "gh api -XPOST repos/o/r/issues --input f",
         "bash -c 'gh gist create f'",
+        "timeout 120 git push origin HEAD",
+        "until git push; do sleep 5; done",
+        "if ! git push; then echo no; fi",
+        "for i in 1 2; do gh issue create --title t --body-file f && break; done",
+        "env GH_PAGER= gh pr comment 5 --body-file f",
+        "/usr/bin/gh issue create --title t --body-file f",
+        "{ git push; }",
+        "git -c 'a.b=c;d' push",
+        "gh -R o/r issue create --title t --body-file f",
+        "gh api repos/o/r/issues \\\n  -f title=t",
+        "gh api 'repos/o/r/issues?a=1&b=2' -iXPOST",
+        "cat > x.sh <<'EOF'\ngit push\nEOF\nbash x.sh",
     ] {
         assert!(denied(&changes, command), "{command}");
         assert!(!denied(&checks, command), "{command}");
@@ -1483,6 +1495,9 @@ fn a_run_that_reads_every_repo_posts_only_by_what_checks_its_text() {
         "gh issue list -R o/r",
         "gh api repos/o/r/pulls/5",
         "git log --oneline",
+        "timeout 60 gh pr checks 5 --watch",
+        "git stash push",
+        "command -v gh",
         "git commit -m 'gh issue create is denied'",
         "chaperone bots propose --title t --file f",
     ] {

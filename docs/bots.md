@@ -109,12 +109,12 @@ the questions, of a lane or (with no `work_id`) of a repo, with who asked them (
 branch, commits (also what a later one took out), PR text and issue are checked for
 
 - the name or the owner of another repo in the ledgers;
-- a key like one of its issues';
+- a key like one of its issues', or of a lane with no repo recorded;
 - the full name, email or login of who committed there in the last year or wrote an issue, unless they commit in the bot's own repo too.
 
 One that is found stops the push. So do names that cannot be read: a machine in `machines.toml` whose numbers never came, a file of them that
-does not parse, or a repo whose people no machine could read. A session of the run cannot `git push` or write with `gh`: `verify` opens its PR and
-`bots propose` its one issue, both after the check. `work captures` pushes nothing of it, as no check reads a picture.
+does not parse, or a repo whose people no machine could read. `verify` opens the run's PR and `bots propose` its one issue, both after
+the check. A Bash command of its session with a `git push` or a writing `gh` anywhere in it is denied; what a script file or another tool runs is not read. `work captures` pushes nothing of it, as no check reads a picture.
 
 The check does not know a first name alone, a repo name under four letters without its owner, quoted text, or a repo that was not named to
 this machine, so the task tells the bot to use its own words.

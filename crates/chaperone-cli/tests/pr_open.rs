@@ -1767,6 +1767,9 @@ fn run_beside_a_private_repo() -> Lane {
     ]
     .concat();
     assert_eq!(lane.run("other", &other).0, 0);
+    let no_repo = ["work", "create", "--title", "v", "--source", "linear"];
+    let no_repo = [&no_repo[..], &["--source-id", "NOR-7"]].concat();
+    assert_eq!(lane.run("other", &no_repo).0, 0);
     let db = rusqlite::Connection::open(&lane.db).unwrap();
     let sql = "UPDATE lanes SET source = 'bot', source_id = 'bot/changes-261229112739354/o/r#1' WHERE id = 1";
     db.execute(sql, []).unwrap();
@@ -1785,6 +1788,7 @@ fn a_run_that_reads_every_repo_pushes_no_private_name() {
         ("as sec-3400 showed", "sec-3400"),
         ("Ada Byron asked", "ada byron"),
         ("adab asked", "adab"),
+        ("as in nor-7", "nor-7"),
         ("asked by **Ada  Byron**", "ada byron"),
     ] {
         let (code, err) = titled(title);
@@ -1827,6 +1831,13 @@ fn a_run_that_reads_every_repo_pushes_no_private_name() {
     let comment = b"// as Ada\n// Byron said\n";
     git(&lane.wt, &["commit", "-qam", "x"], &[("lib.rs", comment)]);
     assert!(titled("t").1["message"].to_string().contains("ada byron"));
+    git(&lane.wt, &["reset", "-q", "--hard", "HEAD~1"], &[]);
+    // At the start of a line, where a colour the owner's git always gives would stand before it.
+    git(&lane.wt, &["config", "color.ui", "always"], &[]);
+    let text = ("lib.rs", &b"secret-app\n"[..]);
+    git(&lane.wt, &["commit", "-qam", "x"], &[text]);
+    assert!(titled("t").1["message"].to_string().contains("secret-app"));
+    git(&lane.wt, &["config", "--unset", "color.ui"], &[]);
     git(&lane.wt, &["reset", "-q", "--hard", "HEAD~1"], &[]);
     // Typed in a merge, and taken out by the next commit.
     let tip = git(&lane.wt, &["rev-parse", "HEAD"], &[]);

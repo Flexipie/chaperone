@@ -52,7 +52,10 @@ pub fn names(ledger: &Ledger) -> Result<BTreeMap<String, Names>, CliError> {
     };
     let of = |(repo, [keys, authors]): (String, [BTreeSet<String>; 2])| {
         let people = paths.get(&repo);
-        let people = people.and_then(|path| committers(Path::new(path)));
+        let people = match repo.is_empty() {
+            true => Some(BTreeSet::new()),
+            false => people.and_then(|path| committers(Path::new(path))),
+        };
         let keys = keys.iter().filter_map(start).collect();
         let names = Names {
             keys,
