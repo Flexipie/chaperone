@@ -62,6 +62,10 @@ fn help_matches_snapshots() {
             &["bots", "numbers"],
             include_str!("snapshots/bots-numbers.txt"),
         ),
+        (
+            &["bots", "propose"],
+            include_str!("snapshots/bots-propose.txt"),
+        ),
         (&["bots", "run"], include_str!("snapshots/bots-run.txt")),
         (&["bots", "pause"], include_str!("snapshots/bots-pause.txt")),
         (

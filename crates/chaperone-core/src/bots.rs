@@ -23,16 +23,25 @@ pub struct Bot {
     pub id: &'static str,
     pub title: &'static str,
     pub task: &'static str,
-    /// It reads what was recorded for every repo, on every machine: the numbers of each are sent to where it runs.
+    /// It reads what was recorded for every repo, on every machine: the numbers of each are sent to where it runs,
+    /// and what a run posts is checked for the others' names.
     pub reads_every_repo: bool,
 }
 
-pub const BOTS: &[Bot] = &[Bot {
-    id: "checks",
-    title: "Turn a written rule into a check",
-    task: include_str!("../../../pipelines/bots/checks.md"),
-    reads_every_repo: false,
-}];
+pub const BOTS: &[Bot] = &[
+    Bot {
+        id: "checks",
+        title: "Turn a written rule into a check",
+        task: include_str!("../../../pipelines/bots/checks.md"),
+        reads_every_repo: false,
+    },
+    Bot {
+        id: "changes",
+        title: "Fix one thing a change to Chaperone made worse",
+        task: include_str!("../../../pipelines/bots/changes.md"),
+        reads_every_repo: true,
+    },
+];
 
 pub fn named(id: &str) -> Result<&'static Bot, Refusal> {
     let bot = BOTS.iter().find(|b| b.id.eq_ignore_ascii_case(id));
@@ -58,6 +67,13 @@ pub fn of_key(key: &str) -> Option<&str> {
     let timed = at.len() == 15 && at.chars().all(|c| c.is_ascii_digit());
     (source.eq_ignore_ascii_case(SOURCE) && timed && repo_slug_ok(repo) && !id.is_empty())
         .then_some(id)
+}
+
+/// Whether `item` is a run of a bot that reads every repo.
+pub fn reads_every_repo(item: &WorkItem) -> bool {
+    let id = item.source_id.as_deref().and_then(of_key);
+    let bot = id.filter(|_| item.source == SOURCE).map(named);
+    bot.is_some_and(|bot| bot.is_ok_and(|bot| bot.reads_every_repo))
 }
 
 /// What a create under a run's key makes, whatever its caller says the work is.

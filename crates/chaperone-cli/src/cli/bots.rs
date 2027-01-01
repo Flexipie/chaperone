@@ -18,7 +18,8 @@ pub enum BotsCmd {
     /// What a bot compares: per machine, for every repo, the lanes merged in the last days with their
     /// times in minutes, tokens and what judged them, those not merged, the silent ones, the questions and
     /// the last runs of the bots that read every repo. Another machine's are asked for, or are what it sent
-    /// last, with their `age_secs`; `not_read` names one that was not read. Read-only without --scan-reverts
+    /// last, with their `age_secs`; `not_read` names one that was not read, and `cannot_post` says why a run
+    /// of such a bot could post nothing now. Read-only without --scan-reverts
     Numbers {
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..=365))]
         days: u16,
@@ -26,6 +27,17 @@ pub enum BotsCmd {
         /// without it `reverts_unknown` says that a lane with none in `escapes` may have one
         #[arg(long)]
         scan_reverts: bool,
+    },
+    /// Open the one issue of a run that reads every repo, in its own repo, unless the text names another repo, a key
+    /// or a person of one. The same run again gives the issue it opened. Queues nothing
+    Propose {
+        #[arg(long)]
+        title: String,
+        /// The issue's text
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[command(flatten)]
+        actor: ActorArgs,
     },
     /// On stdin the numbers of another machine, from its timer
     #[command(hide = true)]
