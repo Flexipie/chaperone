@@ -10,7 +10,7 @@ the repo as `key`, until that ran or `decide answered:<id>`.
 
 `attention record`: write.
 
-`inbox`: read, unpaged, with `source_freshness`, lines without `--json`; asks GitHub for the merge queue state of lanes in review.
+`inbox`: read (stores yeses), unpaged, with `source_freshness`, lines without `--json`; asks GitHub for the merge queue state of lanes in review.
 A question's row has `cause`, why the work exists: `stored: "..."`, `from the issue: "..."` or `not known: ...`, cut to one line.
 Questions and PRs ready to merge have `decide`: `asks`, `where`, `why`, `checked`, `yes` (what a yes does),
 `advice` and `by_hand`, each text, and `plan`, true if the answer approves or holds a plan. An unknown
