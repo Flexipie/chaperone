@@ -141,7 +141,14 @@ fn lacks(dir: &Path, argv: &[String]) -> Option<String> {
     if !executable(dir, tool) {
         return Some(format!("{tool} is not on PATH"));
     }
-    let sub = args.iter().find(|a| !a.starts_with(['+', '-']))?;
+    let mut args = args.iter();
+    let sub = loop {
+        match args.next()?.as_str() {
+            "--color" | "--config" | "--explain" | "-C" | "-Z" => _ = args.next(),
+            option if option.starts_with(['+', '-']) => {}
+            sub => break sub,
+        }
+    };
     if tool != "cargo" {
         return None;
     }
