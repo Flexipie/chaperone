@@ -40,6 +40,10 @@ fn help_matches_snapshots() {
         ),
         (&["work", "words"], include_str!("snapshots/work-words.txt")),
         (
+            &["work", "captures"],
+            include_str!("snapshots/work-captures.txt"),
+        ),
+        (
             &["work", "handoffs"],
             include_str!("snapshots/work-handoffs.txt"),
         ),

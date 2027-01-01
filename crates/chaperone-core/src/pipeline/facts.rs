@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 /// harness's results on that commit (`commit.code_lines`, `tests.passed`,
 /// `review.complete`, ...) are set only with it.
 pub const FACTS: &[&str] = &[
+    "captures.current",
+    "captures.due",
     "commit.changes_code",
     "commit.code_lines",
     "commit.removed_code",
