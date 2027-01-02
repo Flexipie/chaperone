@@ -96,11 +96,6 @@ failed = "* [*] (*) * {name}"
 [ci]
 tests = ["fmt", "clippy", "test (linux)", "doc"]
 
-# Every other day it looks for what a change to Chaperone made worse (docs/bots.md, #895).
-[bots.changes]
-every_days = 2
-token_limit = 3000000
-
 # Text a command writes. A merge of the base that conflicts only in these keeps the lane's review:
 # the tests, which compare the snapshots and build with `--locked`, still run on it (#716).
 [generated]
@@ -137,8 +132,6 @@ high = [
   "crates/chaperone-core/migrations/**",
   "crates/chaperone-cli/src/hook.rs",
   "crates/chaperone-cli/src/merge.rs",
-  "crates/chaperone-cli/src/numbers.rs",
-  "crates/chaperone-cli/src/private.rs",
   "crates/chaperone-core/src/engine.rs",
   "crates/chaperone-core/src/ledger/projection.rs",
   "crates/chaperone-core/src/ledger/write.rs",

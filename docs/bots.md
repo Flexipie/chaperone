@@ -7,7 +7,6 @@ a bot from the table below, never a command.
 | Bot | What a run does |
 | --- | --- |
 | `checks` | Turns one written rule or test of the repo into a type, a lint rule or a CI check, or removes one test that cannot fail or repeats another, in at most one small PR. Meant to run weekly ([the task](../pipelines/bots/checks.md)) |
-| `changes` | Compares, over every repo and machine, the lanes before and after what changed in Chaperone, and fixes or undoes the one change that made them worse, in one small PR or one issue, or says that nothing is worth it. Meant for Chaperone's own repo, every other day ([the task](../pipelines/bots/changes.md)) |
 
 ## Switch one on
 
@@ -94,32 +93,13 @@ the questions, of a lane or (with no `work_id`) of a repo, with who asked them (
 - **Ready** is the first time a lane was handed off ready: what came after it, a fix, a high-risk review or a Mac's suite, is in `ready_to_merged_min`.
 - **The machine with a `machines.toml`** asks the others. One that does not answer is in `not_read`, and its last numbers stay, with their `age_secs`.
 - **A machine that is connected to** can ask none. The timer of the one that connects out sends it the last 30 days, every 6 hours, while a bot that reads
-  every repo is on there (`reads_every_repo` in `bots list`).
+  every repo is on there (`reads_every_repo` in `bots list`). Chaperone ships none yet, so nothing is sent.
 - **Of a repo `[repos]` does not let run there** only numbers and times are sent: no name, key, title or question.
 - **Reverts** are in a lane's `escapes` once scanned for: the timer does before it sends, `bots numbers` with `--scan-reverts`. `reverts_unknown` says why a
   lane with none may have one.
-- **They are kept** in `machines-last/`, beside the ledger, with `names`: per repo its issue keys' starts, its issues' authors and its people, which `bots numbers`
-  leaves out and the check below needs. `people` null: they could not be read, or no checkout is known (a repo not at `auto`).
+- **They are kept** in `machines-last/`, beside the ledger, with `names`: per repo its issue keys' starts and its people, which `bots numbers`
+  leaves out and a check on what such a bot posts needs (#901). `people` null: they could not be read, or no checkout is known (a repo not at `auto`).
 - **`note`** says when no other machine is known.
-- **`cannot_post`** says why the check below would now refuse whatever a run posts. Null: it can.
-
-## What a bot that reads every repo may not post
-
-`changes` reads what was recorded for every repo and posts in one, which may be public. Before anything of its run leaves the machine, its
-branch, commits (also what a later one took out), PR text and issue are checked for
-
-- the name or the owner of another repo in the ledgers;
-- a key like one of its issues', or of a lane with no repo recorded;
-- the full name, email or login of who committed there in the last year or wrote an issue, unless they commit in the bot's own repo too.
-
-One that is found stops the push. So do names that cannot be read: a machine in `machines.toml` whose numbers never came, a file of them that
-does not parse, or a repo whose people no machine could read. `verify` opens the run's PR and `bots propose` its one issue, both after
-the check. A Bash command of its session with a `git push` or a writing `gh` anywhere in it is denied; what a script file or another tool runs is not read. `work captures` pushes nothing of it, as no check reads a picture.
-
-The check does not know a first name alone, a repo name under four letters without its owner, quoted text, or a repo that was not named to
-this machine, so the task tells the bot to use its own words.
-
-**What the last runs found** is what their last handoff says, in `runs`, from every machine, also of a run that was stopped or ended without a PR.
 
 ## What `bots list` shows
 

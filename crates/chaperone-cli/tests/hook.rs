@@ -1195,13 +1195,9 @@ fn a_bots_run_past_its_token_limit_is_stopped() {
 
 /// Lane 2, a run of a bot with a limit of 10 tokens, in the folder `wt`.
 fn run_of_a_bot() -> Lane {
-    run_of("checks")
-}
-
-fn run_of(bot: &str) -> Lane {
     let lane = Lane::new();
     let wt = lane.dir.path().join("wt");
-    let run = lane.cli(&["bots", "run", bot, "--repo", "o/r"]);
+    let run = lane.cli(&["bots", "run", "checks", "--repo", "o/r"]);
     let key = run["key"].as_str().unwrap();
     let limit = "UPDATE events SET payload_json = json_set(payload_json, '$.token_limit', 10)
         WHERE kind = 'queue.added'";
@@ -1456,51 +1452,4 @@ fn past_its_limit(event: &str) {
     let run = lane.cli(&["bots", "list"])["items"][0]["runs"][0].take();
     assert_eq!(run["result"], "stopped past its token limit");
     assert_eq!((&run["ok"], &run["tokens"]), (&json!(false), &json!(20)));
-}
-
-#[test]
-fn a_run_that_reads_every_repo_posts_only_by_what_checks_its_text() {
-    let denied = |lane: &Lane, command: &str| {
-        let input = json!({"tool_input": {"command": command}});
-        lane.hook(Some("2"), "pre-bash", input)
-            .contains("bots propose")
-    };
-    let (changes, checks) = (run_of("changes"), run_of_a_bot());
-    for command in [
-        "git push origin HEAD",
-        "git -C wt push",
-        "cd wt && gh issue create --title t --body b",
-        "gh pr comment 5 --body-file f",
-        "gh api repos/o/r/issues -f title=t",
-        "gh api -XPOST repos/o/r/issues --input f",
-        "bash -c 'gh gist create f'",
-        "timeout 120 git push origin HEAD",
-        "until git push; do sleep 5; done",
-        "if ! git push; then echo no; fi",
-        "for i in 1 2; do gh issue create --title t --body-file f && break; done",
-        "env GH_PAGER= gh pr comment 5 --body-file f",
-        "/usr/bin/gh issue create --title t --body-file f",
-        "{ git push; }",
-        "git -c 'a.b=c;d' push",
-        "gh -R o/r issue create --title t --body-file f",
-        "gh api repos/o/r/issues \\\n  -f title=t",
-        "gh api 'repos/o/r/issues?a=1&b=2' -iXPOST",
-        "cat > x.sh <<'EOF'\ngit push\nEOF\nbash x.sh",
-    ] {
-        assert!(denied(&changes, command), "{command}");
-        assert!(!denied(&checks, command), "{command}");
-    }
-    for command in [
-        "gh pr view 5 --comments",
-        "gh issue list -R o/r",
-        "gh api repos/o/r/pulls/5",
-        "git log --oneline",
-        "timeout 60 gh pr checks 5 --watch",
-        "git stash push",
-        "command -v gh",
-        "git commit -m 'gh issue create is denied'",
-        "chaperone bots propose --title t --file f",
-    ] {
-        assert!(!denied(&changes, command), "{command}");
-    }
 }

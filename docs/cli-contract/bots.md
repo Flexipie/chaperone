@@ -4,8 +4,6 @@
 
 `bots numbers`: read, calls ssh. `--scan-reverts`: write, calls gh.
 
-`bots propose`: write, calls gh.
-
 `bots take`: write, no actor. Hidden.
 
 `bots send`: write to other machines. Hidden.
