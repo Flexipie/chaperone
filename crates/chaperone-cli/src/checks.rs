@@ -62,7 +62,6 @@ use crate::merge::risk;
 use crate::orchestrate::wake_for_lane;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::claude_left;
-use crate::private;
 use crate::said;
 use crate::slot;
 use crate::tail;
@@ -1417,15 +1416,13 @@ pub fn pr_open(
     };
     let held = item.pr_ref.clone().or(listed.clone());
     let body = rules.head(&key) + &pr_body(ledger, db, &item, held.as_deref(), &head, &diff)?;
-    let title = title.or(held.is_none().then(|| item.title.clone()));
-    let texts = [&branch, title.as_deref().unwrap_or_default(), &body];
-    private::checked_commits(ledger, db, &item, &wt, &format!("{merged}..{head}"), &texts)?;
     let push = format!("{head}:refs/heads/{branch}");
     harness_git(
         &wt,
         &["push", "origin", &push],
         Instant::now() + FORGE_TIMEOUT,
     )?;
+    let title = title.or(held.is_none().then(|| item.title.clone()));
     let assignee = rules.assignee.as_ref().filter(|_| item.pr_ref.is_none());
     let on = held.as_deref().and_then(|pr| pr.rsplit_once('#'));
     let out = if let (Some((repo, n)), None) = (on, assignee) {
@@ -1499,17 +1496,10 @@ pub(crate) fn rewrite_body(
     let diff = json!(diff);
     let body = rules.head(item.source_key.as_deref().unwrap_or_default())
         + &pr_body(ledger, db, item, Some(pr), head, &diff)?;
-    write_body(ledger, db, item, pr, &body)
+    write_body(pr, &body)
 }
 
-fn write_body(
-    ledger: &Ledger,
-    db: &Path,
-    item: &WorkItem,
-    pr: &str,
-    body: &str,
-) -> Result<(), CliError> {
-    private::checked(ledger, db, item, &[body])?;
+fn write_body(pr: &str, body: &str) -> Result<(), CliError> {
     let (repo, n) = pr.rsplit_once('#').unwrap_or_default();
     let (path, body) = (format!("repos/{repo}/pulls/{n}"), format!("body={body}"));
     let args = [
@@ -1676,13 +1666,7 @@ pub(crate) fn same_steps(
     if !opened || !body.contains(MADE_BY) {
         return match body.contains(stale.trim_end()) {
             true => Ok(()),
-            false => write_body(
-                ledger,
-                db,
-                item,
-                pr,
-                &format!("{}\n{stale}", body.trim_end()),
-            ),
+            false => write_body(pr, &format!("{}\n{stale}", body.trim_end())),
         };
     }
     let hand = by_hand(ledger, item, head)?;

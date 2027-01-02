@@ -21,7 +21,6 @@ use crate::machines::{self, Machines, unread};
 use crate::merge::from_another;
 use crate::numbers;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
-use crate::private;
 use crate::update::fetched;
 use crate::work::{items, resolve_repo};
 use crate::worktree::REPO_PROFILE;
@@ -95,9 +94,6 @@ pub fn run(
         }
         BotsCmd::Take => return numbers::take(machines),
         BotsCmd::Send => return numbers::send(ledger, machines),
-        BotsCmd::Propose { title, file, .. } => {
-            return private::propose(ledger, machines, &title, &file);
-        }
         BotsCmd::Run { repo, bot } => ("run", bot, Some(repo)),
         BotsCmd::Pause(bot) => ("pause", bot, None),
         BotsCmd::Resume(bot) => ("resume", bot, None),

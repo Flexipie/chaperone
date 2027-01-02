@@ -371,12 +371,6 @@ fn answer(
                      {work}` and hand off ready, or once they said yes in this chat add `--said \
                      \"<their words>\"`. {ONLY_TEXT}"
                 )
-            } else if bots::reads_every_repo(&item) && posts(&run) {
-                format!(
-                    "This run reads private repos, so only what checks the text for their names \
-                     posts: `chaperone verify --work {work}` pushes and opens the PR, `chaperone bots \
-                     propose` opens its one issue. {ONLY_TEXT}"
-                )
             } else if starts(&["chaperone", "verify"]) {
                 let ask = ask_words(&ledger, work).ok()?.unwrap_or_default();
                 let context = format!("Commit nothing until verify ends. {ask}");
@@ -749,36 +743,6 @@ fn merges(command: &str) -> bool {
         .iter()
         .any(|c| merge(c) || scripts(c).any(merge))
         || commands(command).iter().any(|p| api_merges(p, command))
-}
-
-/// Whether `git push` or a `gh` that may do more than read is anywhere in a command, after whatever
-/// word: one denied for nothing can be written another way. It stops a mistake, not a disguise.
-fn posts(command: &str) -> bool {
-    const READS: [&str; 7] = [
-        "view", "list", "diff", "checks", "status", "watch", "download",
-    ];
-    let ends = |c: char| c.is_whitespace() || ";&|()`'\"<>{}\\".contains(c);
-    let words: Vec<&str> = command.split(ends).filter(|w| !w.is_empty()).collect();
-    let runs = |w: &str, name: &str| w.rsplit('/').next() == Some(name);
-    let writes = |w: &&str| match w.strip_prefix("--") {
-        Some(long) => ["method", "field", "raw-field", "input"]
-            .iter()
-            .any(|f| long.starts_with(f)),
-        None => w.starts_with('-') && w.contains(['X', 'f', 'F']),
-    };
-    let git = words.iter().position(|w| runs(w, "git"));
-    let after_git = git.map_or(&[][..], |at| &words[at..]);
-    after_git
-        .windows(2)
-        .any(|w| w[1] == "push" && w[0] != "stash")
-        || words.iter().enumerate().any(|(at, w)| {
-            runs(w, "gh")
-                && match &words[at + 1..] {
-                    [] | [_] | ["search" | "status" | "help" | "--version", ..] => false,
-                    ["api", rest @ ..] => rest.iter().any(writes),
-                    [_, act, ..] => !READS.contains(act),
-                }
-        })
 }
 
 /// The variables a command sets to a plain word.

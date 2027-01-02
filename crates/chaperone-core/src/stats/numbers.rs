@@ -114,8 +114,7 @@ impl Ledger {
         Ok(by)
     }
 
-    /// Every repo of a lane or the queue, with the issue keys and the issues' authors known of it. Under
-    /// the empty name, those of the lanes with no repo recorded.
+    /// Every repo of a lane or the queue, with the issue keys and the issues' authors known of it.
     pub fn repo_names(&self) -> Result<BTreeMap<String, [BTreeSet<String>; 2]>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {LANE_REPO}, source_id, (SELECT payload_json ->> '$.source_text.author' FROM events
@@ -126,7 +125,9 @@ impl Ledger {
         let mut rows = stmt.query([])?;
         let mut names: BTreeMap<String, [BTreeSet<String>; 2]> = BTreeMap::new();
         while let Some(r) = rows.next()? {
-            let repo = r.get::<_, Option<String>>(0)?.unwrap_or_default();
+            let Some(repo) = r.get::<_, Option<String>>(0)?.filter(|r| !r.is_empty()) else {
+                continue;
+            };
             let of = names.entry(repo.to_lowercase()).or_default();
             for (n, set) in of.iter_mut().enumerate() {
                 set.extend(r.get::<_, Option<String>>(n + 1)?);

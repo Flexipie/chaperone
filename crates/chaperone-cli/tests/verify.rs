@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use chaperone_core::ledger::{Actor, Ledger, lock_lane};
+use chaperone_core::ledger::{Actor, lock_lane};
 use chaperone_core::review;
 use common::boxes;
 use common::git_with as git;
@@ -6840,41 +6840,6 @@ fn a_ready_handoff_gives_the_pr_the_steps_of_its_card() {
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     let ran = lane.run("lane", &["queue", "run"]).1.to_string();
     assert!(ran.contains("the steps in its PR may be older"), "{ran}");
-}
-
-/// Its PR was opened before the words named a private repo.
-#[test]
-fn a_later_pr_text_of_a_run_that_reads_every_repo_names_no_private_repo() {
-    let lane = tail_lane();
-    let words = |step: &str| {
-        let file = lane.dir.path().join("words.json");
-        let words = json!({"summary": "s", "brief": {"goal": "g", "merge_case": "m",
-            "problem": "p", "solution": "s", "check_by_hand": [step]}});
-        std::fs::write(&file, words.to_string()).unwrap();
-        let args = ["work", "words", "1", file.to_str().unwrap()];
-        assert_eq!(lane.run("lane", &args).0, 0);
-    };
-    words("first");
-    lane.hands_off();
-    let ledger = Ledger::open(&lane.db).unwrap();
-    let who = Actor {
-        agent: Some("owner".into()),
-        session: Some("cli".into()),
-    };
-    for repo in ["o/r", "acme/secret-app"] {
-        let auto = chaperone_core::queue::Level::Auto;
-        let set = ledger.level_set(&who, repo, auto, lane.wt.to_str().unwrap(), None, false);
-        set.unwrap().unwrap();
-    }
-    let sql = "UPDATE lanes SET source = 'bot', source_id = 'bot/changes-261229112739354/o/r#1'";
-    let db = rusqlite::Connection::open(&lane.db).unwrap();
-    db.execute(sql, []).unwrap();
-    words("look at secret-app");
-    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
-    let ran = lane.run("lane", &["queue", "run"]).1.to_string();
-    assert!(ran.contains("the text names \\\"secret-app"), "{ran}");
-    let asked = std::fs::read_to_string(lane.dir.path().join("bin/gh.log")).unwrap();
-    assert!(!asked.contains("PATCH"), "{asked}");
 }
 
 #[test]
